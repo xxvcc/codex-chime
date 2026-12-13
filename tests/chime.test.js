@@ -103,6 +103,33 @@ test('themes are portable and custom files are validated before importing', t =>
     assert.throws(() => unpackSounds(file, home));
 });
 
+test('upgrading preserves failure sound preferences and accepts three-event packs', async t => {
+    const home = temp(t);
+    const defaults = readSettings(home);
+    assert.equal(Object.keys(defaults.events).length, 12);
+    assert.equal(defaults.events.failed.sound, 'failed');
+    assert.equal(defaults.events.failed.enabled, true);
+    assert.equal(defaults.events.allDone.enabled, false);
+    assert.equal(validPolicy('idleMinutes', 15), true);
+    const original = { failureSound: false, repeatSeconds: 60, voice: true,
+        events: { complete: { volume: 27 }, question: { sound: 'glass-pair' } } };
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify(original));
+    const migrated = await updateSettings(home, settings => {
+        settings.events.stalled.desktop = true;
+        settings.events.stalled.voice = false;
+    });
+    assert.deepEqual(migrated.events.failed, { enabled: true, ring: false, volume: 27, sound: 'wood', voice: false });
+    assert.equal(migrated.events.timeout.enabled, true);
+    assert.equal(migrated.events.timeout.sound, 'glass-pair');
+    assert.deepEqual(readSettings(home), migrated);
+    const file = path.join(home, 'pack.json');
+    fs.writeFileSync(file, packSounds(migrated.events));
+    assert.deepEqual(unpackSounds(file, home), migrated.events);
+    const { complete, approval, question } = defaults.events;
+    fs.writeFileSync(file, packSounds({ complete, approval, question }));
+    assert.deepEqual(unpackSounds(file, home), { complete, approval, question });
+});
+
 test('read state and pending state are independent, including across reloads', t => {
     const dir = temp(t);
     const id = require('node:crypto').randomUUID();

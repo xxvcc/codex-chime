@@ -1,6 +1,6 @@
 # Background-only work runs before entering the shared playback queue.
-function Read-ChimePolicy {
-    $file = Join-Path $chimeDirectory 'settings.json'
+function Read-ChimeJson([string]$Name) {
+    $file = Join-Path $chimeDirectory $Name
     if (-not [IO.File]::Exists($file)) { return }
     # Polling workers should not block the settings editor's atomic rename.
     $stream = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete')
@@ -9,6 +9,30 @@ function Read-ChimePolicy {
         try { return ConvertFrom-Json -InputObject $reader.ReadToEnd() }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+function Read-ChimePolicy {
+    return Read-ChimeJson 'settings.json'
+}
+
+function Read-ChimeLive {
+    try {
+        $live = Read-ChimeJson 'live.json'
+        if ($live.monitor.status -eq 'listening' -and $live.owner -and
+            (Get-Process -Id $live.owner -ErrorAction SilentlyContinue)) { return $live }
+    } catch { return }
+}
+
+function Test-ChimeStalled($Notice, $Settings) {
+    if ($Settings.monitor -eq $false -or $Settings.idleMinutes -notin @(3,5,10,15,30)) { return $false }
+    $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 60000 * $Settings.idleMinutes
+    if (-not $Notice.activityAt -or $Notice.activityAt -gt $cutoff) { return $false }
+    $live = Read-ChimeLive
+    foreach ($task in $live.tasks) {
+        if ($live.routes.($task.id).session -ne $Notice.route.session) { continue }
+        return $task.running -and -not $task.pendingCount -and $task.lastActivity -eq $Notice.activityAt
+    }
+    return $false
 }
 
 function Test-ChimePresentation {
@@ -50,19 +74,13 @@ function Wait-ChimeAway($Job) {
 }
 
 function Test-ChimeProjectBusy([string]$Directory) {
-    $file = Join-Path $chimeDirectory 'live.json'
     # When the monitor is disconnected there is no evidence the group is idle.
-    if (-not [IO.File]::Exists($file)) { return $true }
-    try {
-        $live = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
-        if ($live.monitor.status -ne 'listening' -or -not (Get-Process -Id $live.owner -ErrorAction SilentlyContinue)) {
-            return $true
-        }
-        foreach ($task in $live.tasks) {
-            if ($task.stale -or (-not $task.running -and -not $task.pendingCount)) { continue }
-            if ($live.routes.($task.id).project -eq $Directory) { return $true }
-        }
-    } catch { return $true }
+    $live = Read-ChimeLive
+    if (-not $live) { return $true }
+    foreach ($task in $live.tasks) {
+        if ($task.stale -or (-not $task.running -and -not $task.pendingCount)) { continue }
+        if ($live.routes.($task.id).project -eq $Directory) { return $true }
+    }
     return $false
 }
 
@@ -113,7 +131,7 @@ function Wait-ChimeBatch($Job, [string]$Directory) {
     while ($clock.Elapsed.TotalSeconds -lt 60) {
         Start-Sleep -Milliseconds 500
         $settings = Read-ChimePolicy
-        if ((Test-ChimeDelayMuted $settings $Job) -or
+        if ((Test-ChimeDelayMuted $settings $Job) -or (Test-ChimeAllDone $settings) -or
             ($Job.settleSeconds -and $settings.settleSeconds -ne $Job.settleSeconds) -or
             ($Job.batchSeconds -and $settings.batchSeconds -ne $Job.batchSeconds)) {
             $cancel = 'quiet'

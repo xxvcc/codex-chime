@@ -60,13 +60,25 @@
     <div class="card">
       <div class="strip">
         <label for="theme" data-text="theme"></label>
-        <select id="theme"></select>
+        <select id="theme" aria-describedby="themeHint"></select>
         <div class="actions">
           <button id="import" data-text="import"></button>
           <button id="export" data-text="export"></button>
         </div>
       </div>
-      <div id="rows"></div>
+      <p class="themeHint" id="themeHint" data-text="themeHint"></p>
+      <details class="eventGroup" open>
+        <summary><span data-text="commonAlerts"></span><span class="groupCount"></span></summary>
+        <div id="rows"></div>
+      </details>
+      <details class="eventGroup">
+        <summary><span data-text="exceptionAlerts"></span><span class="groupCount"></span></summary>
+        <div id="exceptions"></div>
+      </details>
+      <details class="eventGroup">
+        <summary><span data-text="otherAlerts"></span><span class="groupCount"></span></summary>
+        <div id="others"></div>
+      </details>
     </div>
     <p id="scopeHint" class="note"></p>
     <button class="link" id="setupApproval" data-text="setupApproval" hidden></button>
@@ -107,7 +119,7 @@
     <div class="card">
       <div class="rule">
         <div><label for="completionPolicy" data-text="completionPolicy"></label><p id="completionHint"></p></div>
-        <select id="completionPolicy"></select>
+        <select id="completionPolicy" aria-describedby="completionHint"></select>
       </div>
       <div class="rule" id="mergeRule">
         <div><label for="mergeComplete" data-text="mergeComplete"></label><p data-text="mergeHint"></p></div>
@@ -125,12 +137,8 @@
         <select id="approvalDelay"></select>
       </div>
       <div class="rule">
-        <div><label for="repeatSeconds" data-text="repeatSeconds"></label><p data-text="repeatHint"></p></div>
+        <div><label for="repeatSeconds" data-text="repeatSeconds"></label><p id="repeatHint"></p></div>
         <select id="repeatSeconds"></select>
-      </div>
-      <div class="rule">
-        <div><label for="failureSound" data-text="failureSound"></label><p data-text="failureHint"></p></div>
-        <label class="toggle"><input id="failureSound" type="checkbox"><span></span></label>
       </div>
       <div class="rule">
         <div><label for="idleMinutes" data-text="idleMinutes"></label><p data-text="idleHint"></p></div>
@@ -311,15 +319,23 @@
     <div class="identity"><div class="glyph" aria-hidden="true"></div><h2></h2></div>
     <div class="sound">
       <select></select>
-      <label class="ring">
-        <input type="checkbox" role="switch">
-        <span aria-hidden="true"></span>
-        <span data-text="ring"></span>
-      </label>
+      <div class="soundControls">
+        <label class="ring">
+          <input type="checkbox" role="switch">
+          <span aria-hidden="true"></span>
+          <span data-text="ring"></span>
+        </label>
+        <button class="channelOptions" aria-expanded="false" data-text="eventChannels"></button>
+      </div>
     </div>
     <div class="level"><input type="range" min="0" max="100" step="1"><output></output></div>
     <button class="play"><i></i><span data-text="preview"></span></button>
-    <label class="toggle"><input type="checkbox"><span></span></label>
+    <label class="toggle"><input type="checkbox" role="switch"><span></span></label>
+    <p class="eventHint" hidden></p>
+    <div class="eventChannels" hidden>
+      <label><span data-text="voice"></span><select data-field="voice"></select></label>
+      <label><span data-text="desktop"></span><select data-field="desktop"></select></label>
+    </div>
   </div>
 </template>
 <script src="{{media}}/panel.js"></script>

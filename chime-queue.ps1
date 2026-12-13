@@ -20,7 +20,7 @@ function Enter-ChimePlayback {
     # Sort by arrival, giving questions and approvals a five-second head start.
     # Older completions eventually precede newly arriving prompts.
     $start = Get-ChimeQueueTime
-    $rank = if ($Kind -eq 'complete') { $start + 5000 } else { $start }
+    $rank = if ($Kind -in @('approval','question','timeout')) { $start } else { $start + 5000 }
     $name = '{0:D16}_{1}_{2}_{3}.wait' -f $rank, $start, $group, [guid]::NewGuid().ToString('N')
     $path = Join-Path $queue $name
     $ticket = @{ status = 'expired'; count = 1; lease = $null }

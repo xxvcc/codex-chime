@@ -96,34 +96,37 @@ function Register-ChimeTurn {
     return Add-ChimeEntry 'recent-turns.txt' (Get-ChimeDigest $key) -Unique
 }
 
+function Get-ChimeFinishCounts($Notification) {
+    # Native notify and the session monitor race. Only wait for a decision
+    # when the monitor is alive and the user enabled the final group alert.
+    $key = Get-ChimeDigest ($Notification.'thread-id' + '/' + $Notification.'turn-id')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $live = Read-ChimeLive
+        if (-not $live) { return }
+        foreach ($finish in $live.finishes) {
+            if ($finish.key -ceq $key) { return $finish.counts }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.ElapsedMilliseconds -lt 1600)
+}
+
 . (Join-Path $PSScriptRoot 'chime-audio.ps1')
 . (Join-Path $PSScriptRoot 'chime-modes.ps1')
 
 function Invoke-ChimeEvent {
     param($Notification, [string]$Kind, [string]$Directory)
 
-    $settingsPath = Join-Path $chimeDirectory 'settings.json'
-    $settings = $null
-    if (Test-Path -LiteralPath $settingsPath) {
-        $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    }
+    $settings = Read-ChimePolicy
     # A nested project may have its own sounds inside the originating workspace.
     $ruleDirectory = $Directory
     $cwd = ([string]$Notification.cwd).Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
     if ($Directory -and $cwd.StartsWith("$Directory\", [StringComparison]::OrdinalIgnoreCase)) {
         $ruleDirectory = $cwd
     }
-    $profile = Get-ChimeProfile $settings $ruleDirectory
-    $delivery.ruleDirectory = $ruleDirectory
-    $rule = if ($Kind -eq 'failed') { $profile.events.complete } else { $profile.events.$Kind }
-    if ($profile.displayName) { $delivery.label = $profile.displayName }
-    if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
-        if ($Kind -eq 'failed') {
-            if (-not $FromLog -or -not $Notification.'turn-id' -or -not $Notification.'thread-id') { return 'invalid' }
-            if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
-        } elseif ($Kind -eq 'complete') {
+        if ($Kind -eq 'complete') {
             $skipReason = 'unknown'
             $path = $null
             if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
@@ -133,10 +136,11 @@ function Invoke-ChimeEvent {
             $delivery.durationMs = $state.duration
             if ($state.questions.Count -or (-not $state.asked -and
                 (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }
-            if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
-            if ($settings.minSeconds -gt 0 -and $null -ne $state.duration -and
-                $state.duration -ge 0 -and $state.duration -lt 1000 * $settings.minSeconds) { return 'short' }
-        } else {
+            if (-not $FromLog -and (Test-ChimeAllDone $settings)) {
+                $delivery.counts = Get-ChimeFinishCounts $Notification
+                if ($delivery.counts) { $Kind = 'allDone' }
+            }
+        } elseif ($Kind -in @('approval','question','timeout')) {
             if (-not $Notification -or -not ($Notification.session_id -or $Notification.tool_use_id -or
                 $Notification.tool_name -or $Notification.tool_input)) { return 'invalid' }
             if (-not $FromLog -and -not $repeat -and $Notification.session_id) {
@@ -144,15 +148,42 @@ function Invoke-ChimeEvent {
                 $skipReason = 'unknown'
                 if (-not (Test-CodexMainTurn $origin ([ref]$skipReason)) -and $skipReason -eq 'child') { return 'child' }
             }
+            $promptKind = $Kind
             if ($repeat) {
+                $promptKind = $Notification.kind
                 $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $Notification.at
                 if ($settings.repeatSeconds -notin @(30, 60, 120, 300) -or
                     $elapsed -lt 1000 * $settings.repeatSeconds -or $elapsed -gt 360000 -or
-                    -not (Test-ChimePending $Notification $Kind)) { return }
+                    -not (Test-ChimePending $Notification $promptKind)) { return }
             }
-            if (-not (Register-ChimePrompt $Notification $Kind $repeat)) { return 'duplicate' }
+            if (-not (Register-ChimePrompt $Notification $promptKind $repeat)) { return 'duplicate' }
+        } else {
+            if (-not $FromLog -or -not $Notification.'turn-id' -or -not $Notification.'thread-id') { return 'invalid' }
+            if ($Kind -eq 'allDone') { $delivery.counts = $Notification.counts }
         }
+        if ($Kind -eq 'allDone' -and -not (Test-ChimeCounts $delivery.counts)) { return 'invalid' }
+        if ($Kind -in @('complete','failed','allDone') -or
+            ($Kind -in @('disconnected','quota') -and $Notification.terminal -eq $true)) {
+            if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
+        }
+        if ($Kind -eq 'complete' -and $settings.minSeconds -gt 0 -and $null -ne $state.duration -and
+            $state.duration -ge 0 -and $state.duration -lt 1000 * $settings.minSeconds) { return 'short' }
+    }
+    if ($Kind -eq 'allDone') {
+        $ruleDirectory = $Directory = ''
+        $delivery.label = (Get-ChimeTitles $settings.language).allDone
+        $delivery.route = $null
+        $delivery.durationMs = $null
+    }
+    $delivery.kind = $Kind
+    $profile = Get-ChimeProfile $settings $ruleDirectory
+    $delivery.ruleDirectory = $ruleDirectory
+    $rule = Get-ChimeRule $settings $profile $Kind $Notification.kind
+    if ($profile.displayName) { $delivery.label = $profile.displayName }
+    if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
+    if (-not $Preview) {
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
+        if ($repeat -and $profile.events.($Notification.kind).enabled -eq $false) { return 'disabled' }
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
         $delivery.mode = Get-ChimeMode $settings $profile $Kind
         if ($delivery.mode -in @('quiet','silent')) { return 'quiet' }
@@ -162,23 +193,18 @@ function Invoke-ChimeEvent {
         } elseif (Test-ChimeFocusQuiet $settings $delivery.route $Kind) { return 'focus' }
     }
 
-    $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
-    $sound = if ($Kind -eq 'failed') { 'wood' } else { $rule.sound }
-    if (-not $sound) {
-        $sound = if ($Kind -eq 'complete') { 'complete' } else { 'approval' }
-    }
+    $volume = $rule.volume
     if ($Preview) {
-        if ($volume -gt 0) { Play-ChimeSound $sound $volume }
+        if ($volume -gt 0) { Play-ChimeSound $rule.sound $volume }
         return
     }
 
-    $delivery.clip = $sound
-    $ring = if ($Kind -eq 'failed') { $settings.failureSound -eq $true } else { $rule.ring -ne $false }
-    if ($volume -gt 0 -and $delivery.mode -ne 'meeting' -and $ring) { $delivery.sound = 'pending' }
-    if ($settings.desktop) { $delivery.desktop = 'pending' }
-    if ($settings.flash -and $delivery.mode -ne 'meeting') { $delivery.flash = 'pending' }
+    $delivery.clip = $rule.sound
+    if ($volume -gt 0 -and $delivery.mode -ne 'meeting' -and $rule.ring) { $delivery.sound = 'pending' }
+    if ($rule.desktop) { $delivery.desktop = 'pending' }
+    if ($settings.flash -and $Kind -ne 'allDone' -and $delivery.mode -ne 'meeting') { $delivery.flash = 'pending' }
     $delivery.voiceVolume = if ($null -ne $settings.voiceVolume) { [int]$settings.voiceVolume } else { $volume }
-    if ($Kind -ne 'failed' -and $settings.voice -and $delivery.voiceVolume -gt 0 -and $delivery.mode -eq 'normal') { $delivery.voice = 'pending' }
+    if ($rule.voice -and $delivery.voiceVolume -gt 0 -and $delivery.mode -eq 'normal') { $delivery.voice = 'pending' }
     try {
         Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
     } catch {
@@ -197,6 +223,14 @@ function Invoke-ChimeEvent {
 switch ($Signal) {
     'TurnComplete'      { $kind = 'complete' }
     'Failed'            { $kind = 'failed' }
+    'Stalled'           { $kind = 'stalled' }
+    'Timeout'           { $kind = 'timeout' }
+    'AllDone'           { $kind = 'allDone' }
+    'Disconnected'      { $kind = 'disconnected' }
+    'Quota'             { $kind = 'quota' }
+    'Recovered'         { $kind = 'recovered' }
+    'Started'           { $kind = 'started' }
+    'Cancelled'         { $kind = 'cancelled' }
     'PermissionRequest' { $kind = 'approval' }
     'Question'          { $kind = 'question' }
     'Repeat'            { $kind = 'repeat' }
@@ -219,13 +253,14 @@ if (-not $Preview) {
     if ($kind -eq 'approval' -and $notification.hook_event_name -eq 'PreToolUse') {
         $kind = 'question'
     }
+    if ($kind -eq 'timeout') { return }
     if ($kind -eq 'repeat') {
-        $kind = $notification.kind
-        if ($kind -notin @('approval', 'question')) { return }
+        if ($notification.kind -notin @('approval', 'question')) { return }
+        $kind = 'timeout'
     }
     $Project = [string]$notification.cwd
     if ($FromLog) {
-        if ($kind -notin @('complete','question','failed') -or -not $notification.route) { return }
+        if ($kind -in @('approval','timeout') -or -not $notification.route) { return }
         $delivery.route = $notification.route
         $delivery.route.id = $delivery.id
         $Project = $delivery.route.project
@@ -252,6 +287,7 @@ try {
 }
 if (-not $Preview -and $reason) {
     if ($FromLog -and $reason -eq 'duplicate') { return }
+    if ($delivery.kind) { $kind = $delivery.kind }
     try {
         $entry = [ordered]@{
             id = $delivery.id
@@ -259,7 +295,7 @@ if (-not $Preview -and $reason) {
             event = $kind
             project = $delivery.label
             source = $delivery.route.source
-            trigger = if ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($kind -eq 'complete') { 'notify' } else { 'hook' }
+            trigger = if ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
@@ -267,7 +303,7 @@ if (-not $Preview -and $reason) {
         if ($delivery.flash) { $entry.channels.flash = $delivery.flash }
         $waiting = $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
             $reason -in @('played','silent','error','muted','quiet','focus','deferred')
-        if ($waiting -or ($kind -in @('complete','failed') -and $reason -in @('played','error'))) {
+        if ($waiting -or ($delivery.route.session -and $reason -in @('played','error','repeat'))) {
             $folder = Join-Path $chimeDirectory 'receipts'
             [void][IO.Directory]::CreateDirectory($folder)
             $reference = @{
@@ -275,7 +311,7 @@ if (-not $Preview -and $reason) {
                 waiting = $waiting
                 kind = $kind
                 session_id = $notification.session_id
-                turn_id = if ($kind -in @('complete','failed')) { $notification.'turn-id' } else { $notification.turn_id }
+                turn_id = if ($notification.'turn-id') { $notification.'turn-id' } else { $notification.turn_id }
                 tool_use_id = $notification.tool_use_id
             }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))

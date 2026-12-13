@@ -146,6 +146,98 @@ test('failure alerts are limited to explicit terminal events and deduplicated', 
     assert.deepEqual(s.events.map(e => e.kind), ['failed']);
 });
 
+test('only an observed task start notifies and each cancelled turn ends once', async t => {
+    const s = setup(t, { includeLifecycle: true, includeFailures: true });
+    fs.writeFileSync(s.file, meta(s.thread) + start('old') + done('old'));
+    await s.restart();
+    await s.append(line('turn_context', { turn_id: 'one' }));
+    assert.deepEqual(s.events, []);
+    await s.append(start('one') + start('one') + line('event_msg', { type: 'turn_aborted', reason: 'interrupted' }));
+    await s.append(done('one') + start('two') + done('two', { status: 'cancelled' }) +
+        line('event_msg', { type: 'turn_failed' }));
+    assert.deepEqual(s.events.map(e => e.kind), ['started', 'cancelled', 'started', 'cancelled']);
+    assert.equal(s.events[1].terminal, true);
+    assert.equal(s.tasks()[0].status, 'cancelled');
+});
+
+test('retries, free text and utilization percentages cannot trigger terminal alerts', async t => {
+    const s = setup(t, { includeLifecycle: true, includeFailures: true });
+    const error = { message: 'usage_limit_exceeded', codexErrorInfo: { responseStreamDisconnected: {} } };
+    await s.restart();
+    await s.append(meta(s.thread) + start('work') + prompt('ask', 'request_user_input') +
+        line('event_msg', { type: 'error', willRetry: true, error }) +
+        line('event_msg', { type: 'error', will_retry: true, error }) +
+        line('event_msg', { type: 'stream_error', codex_error_info: 'rate_limit_exceeded' }) +
+        line('event_msg', { type: 'token_count', rate_limits: { primary: { used_percent: 100 } } }));
+    assert.equal(s.tasks()[0].running, true);
+    assert.deepEqual(s.tasks()[0].questionIds, ['ask']);
+    await s.append(output('ask', {}) + done('work') + start('bad') + done('bad', { error: { message: error.message } }));
+    assert.deepEqual(s.events.map(e => e.kind), ['started', 'question', 'complete', 'started', 'failed']);
+    assert.doesNotMatch(JSON.stringify(s.events), /usage_limit_exceeded/);
+});
+
+test('typed failures produce one alert and recovery needs a new assistant output in the same thread', async t => {
+    const s = setup(t, { includeLifecycle: true, includeFailures: true });
+    const interrupted = done('one', { error: { codex_error_info: { response_stream_disconnected: {} } } });
+    const response = line('response_item', { type: 'message', role: 'assistant' });
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + interrupted + line('event_msg', { type: 'task_failed' }));
+    assert.equal(s.tasks()[0].status, 'failed');
+    const other = randomUUID();
+    fs.writeFileSync(s.fileFor(other), meta(other) + start('other') + response);
+    await s.append(response + start('two') + line('event_msg', { type: 'user_message', message: 'continue' }));
+    assert.equal(s.events.some(event => event.kind === 'recovered'), false);
+    await s.append(response + response + done('two'));
+    await s.append(start('three') + done('three', { error: { codex_error_info: 'usage_limit_exceeded' } }) +
+        line('event_msg', { type: 'turn_aborted' }));
+    await s.append(start('four') + line('event_msg', { type: 'error', willRetry: false,
+        error: { codexErrorInfo: 'projectSpendLimitExceeded' } }) + done('four', { status: 'failed' }));
+    const events = s.events.filter(event => event.kind !== 'started');
+    assert.deepEqual(events.map(e => e.kind), ['disconnected', 'recovered', 'complete', 'quota', 'quota']);
+    assert.deepEqual(events.filter(e => e.terminal).map(e => e.turnId), ['one', 'two', 'three', 'four']);
+    assert.equal(s.tasks().find(task => task.threadId === s.thread).status, 'failed');
+});
+
+test('restarting does not replay an old outage and old subscribers retain failure semantics', async t => {
+    const s = setup(t, { includeLifecycle: true });
+    const error = { codex_error_info: { http_connection_failed: {} } };
+    fs.writeFileSync(s.file, meta(s.thread) + start('past') + done('past', { error }));
+    await s.restart();
+    await s.append(start('new') + line('event_msg', { type: 'agent_message' }) + done('new'));
+    assert.deepEqual(s.events.map(e => e.kind), ['started', 'complete']);
+    const legacy = setup(t, { includeFailures: true });
+    await legacy.restart();
+    await legacy.append(meta(legacy.thread) + start('old') + done('old', { error }));
+    assert.deepEqual(legacy.events.map(e => e.kind), ['failed']);
+});
+
+test('a budget interruption cannot sound again when a rewritten rollout reports a generic failure', async t => {
+    const s = setup(t, { includeLifecycle: true, includeFailures: true });
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + line('event_msg', { type: 'turn_aborted', reason: 'budget_limited' }));
+    assert.equal(s.tasks()[0].status, 'failed');
+    fs.writeFileSync(s.file, meta(s.thread) + start('one') + done('one', { status: 'failed' }));
+    await s.refresh();
+    assert.deepEqual(s.events.map(e => e.kind), ['started', 'quota']);
+});
+
+test('one scan publishes its final task snapshot before a stable, chronological event batch', async t => {
+    const batches = [];
+    const s = setup(t, { includeLifecycle: true, onEvents: batch => batches.push([batch, s.tasks()]) });
+    await s.restart();
+    assert.deepEqual(batches, [[[], []]]);
+    const stamp = new Date(Date.now() + 100).toISOString();
+    const other = randomUUID();
+    fs.writeFileSync(s.file, meta(s.thread) + line('event_msg', { type: 'task_started', turn_id: 'late' }, stamp) +
+        line('event_msg', { type: 'task_complete', turn_id: 'late' }, stamp));
+    fs.writeFileSync(s.fileFor(other), meta(other) + start('early'));
+    await s.refresh();
+    const [events, tasks] = batches[1];
+    assert.deepEqual(events.map(e => e.turnId), ['early', 'late', 'late']);
+    assert.deepEqual(events.map(e => e.kind), ['started', 'started', 'complete']);
+    assert.deepEqual(tasks.map(t => t.status), ['completed', 'running']);
+});
+
 test('handles rewritten and rotated files, concurrent scans and imported old records', async t => {
     const s = setup(t);
     await s.restart();

@@ -109,7 +109,117 @@ try {
     $player = Join-Path $root 'codex-sound.ps1'
     & $player -Signal Failed -FromLog -EventJson (ConvertTo-Json $payload -Depth 3 -Compress)
     $event = Get-Content -LiteralPath (Join-Path $chimeDirectory 'history.jsonl') -Tail 1 | ConvertFrom-Json
-    if ($event.event -ne 'failed' -or $event.reason -ne 'silent') { throw 'Failure alerts are opt-in' }
+    if ($event.event -ne 'failed' -or $event.reason -ne 'silent') { throw 'Older profiles keep silent failure alerts' }
+
+    foreach ($kind in 'stalled','timeout','allDone','started','cancelled','quota','disconnected','recovered') {
+        if ((Get-ChimeRule $null $null $kind).enabled) { throw "Unexpected default alert for $kind" }
+        if (-not (Get-ChimeTitles 'en')[$kind] -or -not (Get-ChimeTitles 'zh')[$kind]) { throw "Missing title for $kind" }
+    }
+    $fresh = Get-ChimeRule $null $null 'failed'
+    if (-not $fresh.enabled -or -not $fresh.ring -or $fresh.sound -ne 'failed') { throw 'New failure defaults' }
+    $legacy = @{ voice=$true; desktop=$true; failureSound=$true; events=@{complete=@{volume=37}} }
+    $prior = Get-ChimeRule $legacy $legacy 'failed'
+    if ($prior.voice -or -not $prior.desktop -or -not $prior.ring -or $prior.volume -ne 37) { throw 'Legacy failure channels' }
+    $profile = @{events=@{failed=@{desktop=$false;voice=$true;ring=$false};allDone=@{enabled=$true}}}
+    $custom = Get-ChimeRule $legacy $profile 'failed'
+    if ($custom.desktop -or -not $custom.voice -or $custom.ring) { throw 'Project channel overrides' }
+    if ((Get-ChimeRule $legacy $profile 'allDone').enabled) { throw 'Project must not enable global summary' }
+
+    # A queued idle warning must still refer to the same period without activity.
+    $idle = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 910000
+    $live.routes.row = $route
+    $live.tasks[0] = @{id='row';running=$true;lastActivity=$idle;pendingCount=0}
+    $notice = @{kind='stalled';route=$route;activityAt=$idle}
+    $policy = @{idleMinutes=15}
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (-not (Test-ChimeStalled $notice $policy)) { throw 'Idle warning missed' }
+    $live.tasks[0].pendingCount = 1
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (Test-ChimeStalled $notice $policy) { throw 'Waiting for input is not a stall' }
+    $live.tasks[0].pendingCount = 0
+    $live.tasks[0].lastActivity++
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (Test-ChimeStalled $notice $policy) { throw 'Activity should cancel the queued alert' }
+
+    # Native completion and the log-based summary share one terminal receipt.
+    $counts = @{total=3;completed=1;failed=1;cancelled=1}
+    if ((Format-ChimeCounts $counts 'en') -ne '3 tasks ended, 1 completed, 1 failed, 1 cancelled') { throw 'Summary text' }
+    if (Test-ChimeCounts @{total=2;completed=1;failed=2;cancelled=0}) { throw 'Invalid total accepted' }
+    $live.finishes = @(@{key=(Get-ChimeDigest "$session/example");counts=$counts})
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    $settings = @{events=@{allDone=@{enabled=$true;ring=$false};complete=@{ring=$false}}}
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 4))
+    $payload.type = 'agent-turn-complete'
+    $payload.'turn-id' = 'example'
+    $payload.counts = $counts
+    $json = ConvertTo-Json $payload -Depth 4 -Compress
+    & $player -Signal TurnComplete -EventJson $json
+    & $player -Signal AllDone -FromLog -EventJson $json
+    $events = Get-Content -LiteralPath (Join-Path $chimeDirectory 'history.jsonl') -Encoding utf8 | ConvertFrom-Json
+    if ($events.Count -ne 2 -or $events[-1].event -ne 'allDone' -or $events[-1].reason -ne 'silent' -or
+        $events[-1].trigger -ne 'notify') {
+        throw 'Native and log completion must produce one summary'
+    }
+    $settings.batchSeconds = 5
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 4))
+    $batchJob = @{id=[guid]::NewGuid().ToString();batchSeconds=5;notice=@{kind='complete'}}
+    if ((Wait-ChimeBatch $batchJob $sandbox) -ne 'quiet') { throw 'Final summary should supersede an old batch' }
+    $settings.monitor = $false
+    if (Test-ChimeAllDone $settings) { throw 'Grouping should remain available without the monitor' }
+
+    $payload.'turn-id' = 'multiple-signals'
+    $json = ConvertTo-Json $payload -Depth 4 -Compress
+    foreach ($signalName in 'Started','Disconnected','Recovered','Stalled','AllDone') {
+        & $player -Signal $signalName -FromLog -EventJson $json
+    }
+    $events = Get-Content -LiteralPath (Join-Path $chimeDirectory 'history.jsonl') -Encoding utf8 | ConvertFrom-Json
+    if ($events.Count -ne 7 -or $events[-1].event -ne 'allDone') { throw 'Non-terminal alerts suppressed completion' }
+
+    # Preview follows the project rule even when the event and ringing are disabled.
+    $customSound = Join-Path $sandbox 'independent.wav'
+    $settings.projects = @(@{path=$sandbox;events=@{
+        timeout=@{enabled=$false;ring=$false;sound=$customSound;volume=42}
+    }})
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
+    function Play-ChimeSound([string]$Sound, [int]$Volume) { return "$Sound/$Volume" }
+    $Preview = $true
+    if ((Invoke-ChimeEvent $null 'timeout' $sandbox) -ne "$customSound/42") { throw 'Wrong custom preview' }
+    $Preview = $false
+
+    # Keep the original question pending while deciding whether to send its repeat.
+    $settings.repeatSeconds = 30
+    $prompt = [pscustomobject]@{
+        session_id=$session; turn_id='example'; kind='question'; tool_use_id='delayed'
+        at=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 32000)
+        chimeId=(Get-ChimeDigest 'delayed')
+    }
+    $request = @{type='response_item';payload=@{type='function_call';call_id='delayed';name='request_user_input_async'}}
+    $source = Join-Path $sessions "rollout-test-$session.jsonl"
+    [IO.File]::AppendAllText($source, (ConvertTo-Json $request -Compress) + [Environment]::NewLine)
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
+    $Signal = 'Repeat'
+    if ((Invoke-ChimeEvent $prompt 'timeout' $sandbox) -ne 'disabled') { throw 'Disabled timeout played' }
+    $timeout = $settings.projects[0].events.timeout
+    $timeout.enabled = $timeout.ring = $true
+    $timeout.voice = $true
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
+    $request.payload.call_id = $prompt.tool_use_id = 'other'
+    $prompt.chimeId = Get-ChimeDigest 'other'
+    [IO.File]::AppendAllText($source, (ConvertTo-Json $request -Compress) + [Environment]::NewLine)
+    function Start-ChimeNotification {}
+    if ((Invoke-ChimeEvent $prompt 'timeout' $sandbox) -ne 'repeat' -or
+        $delivery.clip -ne $customSound -or $delivery.voice -ne 'pending' -or $delivery.sound -ne 'pending') {
+        throw 'Repeat must use the independent timeout sound and channels'
+    }
+    if ((Invoke-ChimeEvent $prompt 'timeout' $sandbox) -ne 'duplicate') { throw 'Repeated twice' }
+    $prompt.kind = 'approval'
+    $prompt.tool_use_id = 'approval'
+    $prompt.chimeId = Get-ChimeDigest 'approval'
+    if (Invoke-ChimeEvent $prompt 'timeout' $sandbox) { throw 'Resolved approval was repeated' }
+    $queued = @{notice=@{kind='timeout';session_id=$session;turn_id='example';promptKind='question';tool_use_id='other'}}
+    $request.payload.type = 'function_call_output'
+    [IO.File]::AppendAllText($source, (ConvertTo-Json $request -Compress) + [Environment]::NewLine)
+    if ((Get-ChimeDeliveryBlock $queued @{}) -ne 'resolved') { throw 'Answered question was repeated' }
     Write-Output 'Codex Chime delivery checks passed'
 } finally {
     $env:CODEX_HOME = $previousHome

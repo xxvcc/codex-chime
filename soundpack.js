@@ -1,36 +1,43 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { builtins, signals, checkWave, validateWave } = require('./settings');
+const { builtins, signals, coreSignals, checkWave, validateWave } = require('./settings');
 
 function packSounds(events) {
     const rules = {};
     const audio = {};
     for (const name of Object.keys(signals)) {
-        const { enabled, volume, sound } = events[name];
+        if (!events[name] && !Object.hasOwn(coreSignals, name)) continue;
+        const { enabled, volume, sound, voice, desktop } = events[name];
         let id = sound;
         if (!builtins.includes(sound)) {
             const bytes = checkWave(sound);
             id = createHash('sha256').update(bytes).digest('hex');
             audio[id] = bytes.toString('base64');
         }
-        rules[name] = { enabled, volume, sound: id, ring: events[name].ring !== false };
+        rules[name] = { enabled, volume, sound: id, ring: events[name].ring !== false, voice, desktop };
     }
     return JSON.stringify({ format: 'codex-chime/1', events: rules, audio }, null, 2);
 }
 
 function unpackSounds(file, directory) {
     const invalid = new Error('无效的 Codex Chime 音效包。');
-    if (fs.statSync(file).size > 17 * 1024 * 1024) throw invalid;
+    // Each event may hold a distinct 4 MiB WAV, encoded as base64.
+    if (fs.statSync(file).size > 65 * 1024 * 1024) throw invalid;
     const pack = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     if (pack?.format !== 'codex-chime/1') throw invalid;
     const imported = {};
     const files = new Map();
     for (const name of Object.keys(signals)) {
+        if (!Object.hasOwn(coreSignals, name) && !Object.hasOwn(pack.events || {}, name)) continue;
         const { enabled, volume, sound } = pack.events?.[name] || {};
         if (typeof enabled !== 'boolean' || !Number.isInteger(volume) || volume < 0 || volume > 100
             || typeof sound !== 'string') throw invalid;
         imported[name] = { enabled, volume, sound, ring: pack.events[name].ring !== false };
+        for (const channel of ['voice', 'desktop']) {
+            const value = pack.events[name][channel];
+            if (typeof value === 'boolean') imported[name][channel] = value;
+        }
         if (builtins.includes(sound)) continue;
         if (!/^[0-9a-f]{64}$/.test(sound) || typeof pack.audio?.[sound] !== 'string') throw invalid;
         const bytes = Buffer.from(pack.audio[sound], 'base64');

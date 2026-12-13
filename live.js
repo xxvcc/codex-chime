@@ -47,7 +47,8 @@ function snapshot(directory, live, settings, entries, references) {
         const waiting = entry.pending && (!current || sameTurn || entry.at >= current.startedAt ||
             (entry.event === 'question' && current.questionIds?.includes(ref.tool_use_id)));
         const completion = sameTurn && ((entry.event === 'complete' && current.status === 'completed') ||
-            (entry.event === 'failed' && current.status === 'failed'));
+            (['failed', 'disconnected', 'quota'].includes(entry.event) && current.status === 'failed') ||
+            (entry.event === 'cancelled' && current.status === 'cancelled'));
         if (!waiting && !completion) continue;
         if (waiting && sameTurn && ['completed', 'failed', 'cancelled'].includes(current.status)) continue;
         if (waiting) {
@@ -89,15 +90,16 @@ function snapshot(directory, live, settings, entries, references) {
         row.waitingSince = row.pendingCount ? Math.min(...pending.values()) : null;
         row.remaining = current?.remaining || 0;
         row.running = current?.running ?? row.status === 'running';
-        row.stale = row.running && (current?.restored === true || (settings.idleMinutes > 0 &&
-            Date.now() - (current?.lastActivity || row.updatedAt) >= settings.idleMinutes * 60000));
+        row.lastActivity = current?.lastActivity || row.updatedAt;
+        row.stale = row.running && !row.pendingCount && (current?.restored === true || (settings.idleMinutes > 0 &&
+            Date.now() - row.lastActivity >= settings.idleMinutes * 60000));
         row.pinned = preference?.pinned === true;
         row.round = createHash('sha256').update(String(current?.turnId || references.get(row.id)?.turn_id || row.id)).digest('hex');
         row.hidden = preference?.dismissed === row.round;
     }
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
         Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
-    return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language,
+    return { owner: process.pid, monitor: live.monitor, tasks, routes, finishes: live.finishes || [], language: settings.language,
         floating: settings.floating === true && !settings.presentation };
 }
 
@@ -175,4 +177,4 @@ function floatingPanel({ directory, powershell, extensionPath, action }) {
     };
 }
 
-module.exports = { snapshot, shareTasks, floatingPanel };
+module.exports = { snapshot, shareTasks, floatingPanel, projectRule };

@@ -41,56 +41,105 @@ function answer(questions, text) {
     }
 }
 
+// Only classify typed terminal errors. A retryable rate limit, quota percentage
+// or free-form message does not establish that a usage allowance is exhausted.
+const usageLimits = new Set([
+    'usage_limit_exceeded', 'session_budget_exceeded', 'api_key_spend_limit_exceeded',
+    'project_spend_limit_exceeded', 'organization_spend_limit_exceeded', 'gateway_spend_limit_exceeded'
+]);
+const connectionErrors = new Set([
+    'http_connection_failed', 'response_stream_connection_failed', 'response_stream_disconnected',
+    'response_too_many_failed_attempts'
+]);
+
+function failureKind(item) {
+    const error = item.error || item;
+    const info = error.codex_error_info ?? error.codexErrorInfo;
+    const tag = typeof info === 'string' ? info : Object.keys(info || {})[0];
+    const code = tag?.replace(/[A-Z]/g, letter => '_' + letter.toLowerCase());
+    if (usageLimits.has(code) || item.reason === 'budget_limited') return 'quota';
+    return connectionErrors.has(code) ? 'disconnected' : 'failed';
+}
+
+function finish(state, item, timestamp, cancelled) {
+    const kind = cancelled && !item.error && item.reason !== 'budget_limited' ? 'cancelled' : failureKind(item);
+    state.status = kind === 'cancelled' ? 'cancelled' : 'failed';
+    state.terminal = true;
+    state.updatedAt = timestamp;
+    state.questions.clear();
+    if (state.turnId) return { kind, callId: '', terminal: true };
+}
+
 function applyRecord(state, record, modified) {
     const item = record?.payload;
     if (!item || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
     const type = record.type === 'turn_context' ? record.type : item.type;
-    const turnId = typeof item.turn_id === 'string' ? item.turn_id : undefined;
+    const turn = item.turn_id ?? item.turnId;
+    const turnId = typeof turn === 'string' ? turn : undefined;
     const timestamp = Date.parse(record.timestamp) || (item.started_at * 1000) || modified;
     const questions = state.questions;
-    if (type === 'task_started' || type === 'turn_context') {
+    const started = record.type === 'event_msg' && type === 'task_started';
+    if (started || type === 'turn_context') {
         if (typeof item.cwd === 'string') state.cwd = item.cwd;
-        if (!turnId || turnId === state.turnId) return;
+        if (!turnId) return;
+        if (turnId === state.turnId) {
+            if (started && !state.terminal) return { kind: 'started', callId: '' };
+            return;
+        }
         // Async prompts can remain open after task_complete and into the next turn.
         for (const [key, request] of questions) {
             if (!request.async) questions.delete(key);
         }
         state.turnId = turnId;
+        state.terminal = false;
         state.status = 'running';
         state.startedAt = timestamp;
         state.updatedAt = timestamp;
+        if (started) return { kind: 'started', callId: '' };
         return;
     }
     if (turnId && state.turnId && turnId !== state.turnId) return;
+    // Recovery requires new model output in a later turn of this same thread.
+    if (state.awaitingResponse && state.status === 'running' && (
+        type === 'agent_message' || (type === 'message' && item.role === 'assistant') ||
+        (type === 'item_completed' && item.item?.type === 'AgentMessage'))) {
+        state.awaitingResponse = false;
+        state.updatedAt = timestamp;
+        return { kind: 'recovered', callId: '' };
+    }
     const id = item.call_id;
     switch (type) {
         case 'turn_aborted':
         case 'task_aborted':
         case 'turn_cancelled':
         case 'task_cancelled':
+            if (state.terminal) return;
+            return finish(state, item, timestamp, true);
         case 'error':
-            state.status = /aborted|cancelled/.test(type) ? 'cancelled' : 'failed';
+            if (state.terminal || item.will_retry === true || item.willRetry === true) return;
+            if (item.will_retry === false || item.willRetry === false) return finish(state, item, timestamp, false);
+            // Legacy standalone errors lack a terminal marker. Show state but wait for confirmation.
+            state.status = 'failed';
             questions.clear();
             break;
         case 'turn_failed':
         case 'task_failed':
         case 'task_complete':
         case 'turn_complete':
-            if (state.status === 'cancelled') return;
-            if (type.endsWith('failed') || ['failed', 'cancelled', 'interrupted'].includes(item.status) || item.error) {
-                state.status = type.endsWith('failed') || item.status === 'failed' || item.error ? 'failed' : 'cancelled';
-                questions.clear();
-                state.updatedAt = timestamp;
-                if (state.status === 'failed' && state.turnId) return { kind: 'failed', callId: '' };
-                break;
-            }
-            if (state.status === 'failed' || state.status === 'cancelled') return;
+            if (state.terminal) return;
             if (!state.turnId) state.turnId = turnId;
             if (!state.turnId) return;
+            const cancelled = ['cancelled', 'interrupted'].includes(item.status);
+            if (type.endsWith('failed') || item.status === 'failed' || item.error || cancelled) {
+                return finish(state, item, timestamp, cancelled);
+            }
+            if (state.status === 'failed') return;
+            state.terminal = true;
+            state.awaitingResponse = false;
             state.status = 'completed';
             state.startedAt ??= timestamp - Math.max(0, Number(item.duration_ms) || 0);
             state.updatedAt = timestamp;
-            if (!questions.size) return { kind: 'complete', callId: '' };
+            if (!questions.size) return { kind: 'complete', callId: '', terminal: true };
             break;
         case 'custom_tool_call':
         case 'function_call': {
@@ -219,8 +268,8 @@ async function readRecords(handle, state, size, modified, observe) {
     }
 }
 
-function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, onError = () => {},
-    onHealth = () => {}, includeSummary = false, includeFailures = false }) {
+function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
+    onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
     const seen = new Set();
@@ -235,7 +284,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
     let previousHealth;
     let queue = Promise.resolve();
 
-    async function update(file, initial) {
+    async function update(file, initial, batch) {
         const threadId = path.basename(file).match(filename)?.[1];
         if (!threadId) return;
         const previous = cursors.get(file);
@@ -277,18 +326,24 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
             if (state.main) {
                 const priorActivity = state.lastActivity;
                 await readRecords(handle, state, size, modified, (event, lastMessage) => {
-                    const key = JSON.stringify([threadId, event.turnId, event.kind, event.callId]);
+                    if (!includeLifecycle) {
+                        if (event.kind === 'disconnected' || event.kind === 'quota') event.kind = 'failed';
+                        if (!['complete', 'failed', 'question'].includes(event.kind)) return;
+                    }
+                    // A rewritten rollout may describe the same terminal error more generically.
+                    const key = JSON.stringify([threadId, event.turnId, event.terminal ? 'terminal' : event.kind, event.callId]);
                     if (seen.has(key)) return;
                     seen.add(key);
                     if (seen.size > 2048) seen.delete(seen.values().next().value);
                     if (initial || event.updatedAt < started || (event.kind === 'failed' && !includeFailures)) return;
+                    if (event.kind === 'disconnected') state.awaitingResponse = true;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
                         event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');
                     }
                     events.push(event);
                 });
-                if (initial) state.restored = true;
+                if (initial || state.lastActivity < started) state.restored = true;
                 else if (state.lastActivity !== priorActivity) state.restored = false;
             }
             if (state.parsed) lastParsed = Date.now();
@@ -302,6 +357,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
         for (const event of events) {
             if (disposed) return;
             if (event.kind === 'question' && !state.questions.has(event.callId)) continue;
+            batch.push(event);
             onEvent(event);
         }
     }
@@ -363,9 +419,10 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
     async function scan(changed, initial) {
         if (disposed) return;
         let errorSeen = false;
+        const batch = [];
         for (const file of changed ?? await listFiles()) {
             if (disposed) return;
-            try { await update(file, initial); } catch (error) {
+            try { await update(file, initial, batch); } catch (error) {
                 if (error.code === 'ENOENT') cursors.delete(file);
                 else {
                     errorSeen = true;
@@ -384,6 +441,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
             onHealth(health);
         }
         publish();
+        if (!disposed && onEvents) onEvents(batch.sort((a, b) => a.updatedAt - b.updatedAt));
     }
 
     function refresh(changed, initial = false) {

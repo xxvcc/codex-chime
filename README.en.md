@@ -1,17 +1,17 @@
 # Codex Chime
 
-[中文](README.md) · [Download Windows prerelease v0.9.11](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.11) · [Privacy](PRIVACY.md)
+[中文](README.md) · [Download Windows prerelease v1.0.0](https://github.com/xxvcc/codex-chime/releases/tag/v1.0.0) · [Privacy](PRIVACY.md)
 
 One chime marks a completed Codex turn. Two chimes signal a question, or an approval request if you opt in. Customize sounds by project, track progress in **Tasks** or the floating panel, and click a task to return to its conversation.
 
-![Earlier version of Chime with example projects](docs/preview.gif)
+![Grouped alerts with sample settings in the Chinese interface](docs/sounds.png)
 
-The animation and screenshots show an earlier version. [Sounds](docs/sounds.png) · [Rules](docs/rules.png)
+[Earlier demo](docs/preview.gif) · [Earlier rules panel](docs/rules.png)
 
 ## Install or upgrade
 
 1. Use Windows 10 or 11, Windows PowerShell 5.1, VS Code 1.95 or newer and a version of Codex that writes local session logs. Speech requires an installed Windows voice.
-2. Download `codex-chime-0.9.11.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
+2. Download `codex-chime-1.0.0.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
 3. Open a trusted local project, click **Chime** in the status bar and select **English**. **Setup → Monitor session logs** is on by default. Completion and question alerts work without editing `config.toml` or trusting hooks. Run **Setup → Runtime → Test all channels**, then check live alerts in a new conversation.
 
 For **optional approval alerts** on a fresh install, choose **Setup → Add approval alerts** and confirm. Chime backs up any existing `config.toml` and adds only `PermissionRequest`. Review and trust this command in **Codex Settings → Hooks** or the CLI’s `/hooks`. Two chimes mean the hook received a request. Automatic review can trigger it too. Check the decision in Codex. Your permission and approval policies still apply.
@@ -38,6 +38,23 @@ Under **Sounds → Scope**, add a project and set separate display and spoken na
 - Project profiles start with a copy of the global sounds. The most specific matching folder wins. Set each event’s switch, chime, volume and sound independently. You can pause a project’s completion alerts for 30 minutes. **Use defaults** removes that project’s overrides.
 - Choose Classic, Marimba or Glass chimes or a local 16-bit mono or stereo PCM WAV up to 3 seconds and 4 MB. Previews bypass snooze. Exported JSON sound packs include custom audio.
 
+## Choose your alerts
+
+In **Sounds**, the switch on the right controls all alerts for the event. The smaller one controls its chime. Expand the voice and card controls to override the global settings for either channel. Themes affect the original three events. Importing a three-event pack preserves the other rules.
+
+| Group | Events |
+| --- | --- |
+| Common | Turn complete, approval request, question, task failed, all tasks done |
+| Issues and recovery | Possibly stalled, wait timeout, connection failure, quota exhausted, conversation responding again |
+| Other | Task started, task cancelled |
+
+Fresh installs enable the first four events. Upgrades preserve previous failure chime and repeat preferences. Starts, cancellations, failures, stalls, completion summaries and connection events require the session log monitor.
+
+- **All tasks done** is a global option. When two or more observed conversations overlap, the last alert becomes a summary of completed, failed and cancelled tasks. Voice and cards can report the counts. While active, this option uses per-turn alerts and suspends timed grouping. Restored tasks are excluded.
+- **Possibly stalled** alerts once after 3, 5, 10, 15 or 30 minutes without logs from a running task. The initial default is 5 minutes. Waiting for approvals and replies is excluded. New progress resets the timer. A long command can also have a quiet log.
+- **Wait timeout** checks for unresolved requests before sending one extra reminder. The initial default is 60 seconds. Adjust the global delay in Rules.
+- **Connection and quota** alerts rely on structured terminal errors. When disabled, these failures use the normal failure rule. Temporary retries and usage percentages do not trigger a dedicated alert. Recovery means that a later turn in the same conversation produced assistant output after a connection failure. Availability depends on the local Codex log format.
+
 ## Rules
 
 | Mode | Effect on enabled channels |
@@ -53,7 +70,7 @@ Quiet hours use local time and can cross midnight. Clear either time or set both
 - **Events**. Chime detects main turn completions, `request_user_input` and `request_user_input_async`. It filters subagent and unverified completions. Pending questions can span turns and suppress completion sounds until answered. A long-running command alone never triggers an approval alert.
 - **Completion alerts** default to each turn. Group completions by project or across projects over 5 or 10 seconds. Project summaries expire if the live monitor cannot confirm 60 seconds into the wait that the project has settled. Cross-project summaries show only the total. Approval requests and questions stay separate and take priority.
 - **Timing**. Set an approval recheck delay of 1–3 seconds to skip resolved requests. **Alert after leaving** holds pending alerts while you view the conversation. It checks again after 15, 30 or 60 seconds away and expires after five minutes. You can also request one more reminder after 30, 60, 120 or 300 seconds.
-- **Failures and inactivity**. Enable a sound for confirmed failures. Cancellations stay quiet. **No recent activity** flags conversations to check in Codex when progress logs have been quiet for a while.
+- **No recent activity** flags conversations to check in Codex. You can enable an additional alert in Sounds.
 - **Voice alerts**. Expand **Voice, speed and phrases** to select a local voice and adjust speed and volume. Test each event separately. Use `{project}`, `{event}`, `{duration}` and `{time}` in phrases. Leave a phrase blank to restore its default.
 - **Titles and cards**. Optionally include conversation titles in speech. Cards use the primary monitor by default. You can target the source window’s monitor with a fallback to the primary display. Adjust width (280–520 px) and display time (3–60 seconds) or extend approval and question cards. Optional completion summaries show up to the first 100 characters of the reply.
 

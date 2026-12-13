@@ -73,7 +73,7 @@ async function testChannel(context, channel, language, selected, kind) {
     if (kind) args.push('-TestKind', kind);
     try {
         const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 95000 });
-        if (channel === 'all') return 'allDone';
+        if (channel === 'all') return 'channelsDone';
         if (channel === 'voice') return 'speechDone';
         const result = stdout.trim();
         if (result === 'activated') return 'activated';
@@ -141,11 +141,12 @@ function activate(context) {
             panel?.webview.postMessage({ type: 'fault', message: status.tooltip });
             return;
         }
-        live = service.sync(settings.monitor);
+        live = service.sync(settings.monitor, settings.events.allDone.enabled);
         const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
         const references = new Map();
         const entries = history(directory, references);
         snapshot = shared.sync(live, settings, entries, references);
+        if (settings.idleMinutes) service.checkIdle(snapshot, settings);
         floating.sync(live.leader && snapshot.floating && !settings.presentation);
         pending = entries.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.running && !task.stale).length;
@@ -242,6 +243,7 @@ function activate(context) {
         const { kind, field } = message;
         let value = message.value;
         const selected = scope;
+        if (kind === 'allDone' && selected) return;
         if (field === 'sound' && value === 'custom') {
             const paths = await vscode.window.showOpenDialog({
                 title: tr('选择 3 秒内的 16 位 PCM 音效', 'Choose a 16-bit PCM sound, up to 3 seconds'),
@@ -253,10 +255,17 @@ function activate(context) {
         } else if (field === 'sound' && !builtins.includes(value)) return;
         else if (field === 'volume' && (!Number.isInteger(value) || value < 0 || value > 100)) return;
         else if (['enabled', 'ring'].includes(field) && typeof value !== 'boolean') return;
-        if (!['volume', 'enabled', 'sound', 'ring'].includes(field)) return;
+        else if (['voice', 'desktop'].includes(field) && value !== null && typeof value !== 'boolean') return;
+        if (!['volume', 'enabled', 'sound', 'ring', 'voice', 'desktop'].includes(field)) return;
         await edit(next => {
-            const target = selected ? next.projects.find(item => item.path === selected) : next;
-            if (target) target.events[kind][field] = value;
+            const target = scoped(next, selected);
+            if (!target) return;
+            if (value === null) delete target.events[kind][field];
+            else target.events[kind][field] = value;
+            if (field === 'enabled' && value) {
+                if (kind === 'stalled' && !next.idleMinutes) next.idleMinutes = 5;
+                if (kind === 'timeout' && !next.repeatSeconds) next.repeatSeconds = 60;
+            }
         });
     }
 
@@ -303,7 +312,9 @@ function activate(context) {
                 defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-sounds.json')), filters
             });
             if (!output) return;
-            const contents = packSounds(scoped(settings, selected).events);
+            const events = { ...scoped(settings, selected).events };
+            if (selected) delete events.allDone;
+            const contents = packSounds(events);
             await vscode.workspace.fs.writeFile(output, Buffer.from(contents));
         } else {
             const files = await vscode.window.showOpenDialog({ filters, canSelectMany: false });
@@ -316,7 +327,8 @@ function activate(context) {
             const events = unpackSounds(files[0].fsPath, directory);
             await edit(next => {
                 const target = scoped(next, selected);
-                if (target) target.events = events;
+                if (selected) delete events.allDone;
+                if (target) Object.assign(target.events, events);
             });
         }
     }
@@ -360,6 +372,9 @@ function activate(context) {
             case 'policy':
                 if (!validPolicy(message.field, message.value)) return refresh();
                 await edit(next => {
+                    if (message.field === 'repeatSeconds' && message.value && !next.repeatSeconds) {
+                        next.events.timeout.enabled = true;
+                    }
                     next[message.field] = message.value;
                     if (message.field === 'settleSeconds' && message.value) next.batchSeconds = 0;
                     if (message.field === 'batchSeconds' && message.value) next.settleSeconds = 0;
@@ -542,7 +557,8 @@ function activate(context) {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
             }).catch(() => refresh());
         }
-        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(t => t.running && !t.stale)) refresh();
+        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(task => task.running && !task.pendingCount &&
+            !task.stale && Date.now() - task.lastActivity >= settings.idleMinutes * 60000)) refresh();
     }, 5000);
     context.subscriptions.push(
         status,

@@ -3,11 +3,16 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { sessionPreferences } = require('./identity');
 
-const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
+const coreSignals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
+const extraSignals = {
+    failed: 'Failed', allDone: 'AllDone', stalled: 'Stalled', timeout: 'Timeout',
+    disconnected: 'Disconnected', quota: 'Quota', recovered: 'Recovered', started: 'Started', cancelled: 'Cancelled'
+};
+const signals = { ...coreSignals, ...extraSignals };
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
-const builtins = Object.values(themes).flat();
+const builtins = [...Object.values(themes).flat(), ...Object.keys(extraSignals)];
 const defaults = {
-    presentation: false, failureSound: false, cardScreen: 'primary', idleMinutes: 0,
+    presentation: false, cardScreen: 'primary', idleMinutes: 0,
     awaySeconds: 0, settleSeconds: 0, batchSeconds: 0,
     monitor: true, flash: false, floating: false, approvalDelay: 0, speakTitle: false,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
@@ -20,7 +25,7 @@ const ranges = { voiceRate: [-10, 10], voiceVolume: [0, 100], cardSeconds: [3, 6
 function validPolicy(name, value) {
     if (name === 'awaySeconds') return [0, 15, 30, 60].includes(value);
     if (name === 'settleSeconds' || name === 'batchSeconds') return [0, 5, 10].includes(value);
-    if (name === 'idleMinutes') return [0, 3, 5, 10, 30].includes(value);
+    if (name === 'idleMinutes') return [0, 3, 5, 10, 15, 30].includes(value);
     if (name === 'cardScreen') return ['primary', 'source'].includes(value);
     if (name === 'approvalDelay') return [0, 1, 2, 3].includes(value);
     if (name === 'language') return ['zh', 'en'].includes(value);
@@ -40,18 +45,31 @@ function validPolicy(name, value) {
     return Object.hasOwn(defaults, name) && typeof defaults[name] === 'boolean' && typeof value === 'boolean';
 }
 
-function normalizeEvents(events) {
+function normalizeEvents(events, legacy) {
     const result = {};
     for (const name of Object.keys(signals)) {
         const item = events?.[name];
         const sound = item?.sound;
-        result[name] = {
-            enabled: item?.enabled !== false,
+        const core = Object.hasOwn(coreSignals, name);
+        const fallback = core ? (name === 'complete' ? 'complete' : 'approval') : name;
+        const rule = {
+            enabled: typeof item?.enabled === 'boolean' ? item.enabled : core || name === 'failed',
             ring: item?.ring !== false,
             volume: Number.isInteger(item?.volume) ? Math.min(100, Math.max(0, item.volume)) : 100,
-            sound: builtins.includes(sound) || isLocalWave(sound)
-                ? sound : (name === 'complete' ? 'complete' : 'approval')
+            sound: builtins.includes(sound) || isLocalWave(sound) ? sound : fallback
         };
+        for (const channel of ['voice', 'desktop']) {
+            if (typeof item?.[channel] === 'boolean') rule[channel] = item[channel];
+        }
+        result[name] = rule;
+    }
+    // Older releases used the completion rule for failures, with a separate sound preference.
+    if (legacy && !events?.failed) {
+        const { enabled, volume } = result.complete;
+        result.failed = { enabled, volume, sound: 'wood', ring: legacy.failureSound === true, voice: false };
+    }
+    if (!events?.timeout && legacy?.repeatSeconds > 0) {
+        result.timeout = { ...result.question, enabled: true };
     }
     return result;
 }
@@ -63,7 +81,8 @@ function isLocalWave(file) {
 function readSettings(directory) {
     const file = path.join(directory, 'settings.json');
     let source = {};
-    if (fs.existsSync(file)) {
+    const existing = fs.existsSync(file);
+    if (existing) {
         source = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     }
     const policies = { ...defaults, focusWait: source.focusQuiet === true };
@@ -77,13 +96,13 @@ function readSettings(directory) {
         color: /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
         spokenName: cleanName(project.spokenName),
         muteUntil: Number.isSafeInteger(project.muteUntil) ? project.muteUntil : 0,
-        events: normalizeEvents(project.events)
+        events: normalizeEvents(project.events, source)
     }));
     return {
         ...policies,
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
-        events: normalizeEvents(source.events),
+        events: normalizeEvents(source.events, existing ? source : null),
         sessions: sessionPreferences(source.sessions),
         projects
     };
@@ -130,7 +149,7 @@ function history(directory, references) {
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
             const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
-            if ((Object.hasOwn(signals, event) || event === 'failed') && Number.isFinite(at)) {
+            if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
                 const item = { at, event, project, reason, durationMs, source };
                 if (['log', 'hook', 'notify', 'repeat'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
@@ -214,4 +233,5 @@ function markRead(directory, id) {
     if (reference(directory, id)) fs.writeFileSync(path.join(directory, 'receipts', id + '.read'), '');
 }
 
-module.exports = { readSettings, updateSettings, history, reference, markRead, checkWave, validateWave, signals, themes, builtins, validPolicy };
+module.exports = { readSettings, updateSettings, history, reference, markRead, checkWave, validateWave,
+    signals, coreSignals, extraSignals, themes, builtins, validPolicy };

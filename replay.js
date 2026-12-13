@@ -54,14 +54,12 @@ async function simulateRules(scenario, settings, project) {
 
         // Use a synthetic project path. Names, speech templates, WAV paths and
         // conversation preferences are unnecessary for determining the channels.
-        const rule = (project || settings).events[kind === 'failed' ? 'complete' : kind];
-        const profile = { events: { [kind === 'failed' ? 'complete' : kind]: {
-            enabled: rule.enabled, ring: rule.ring, volume: rule.volume
-        } } };
+        const { enabled: active, ring, volume, voice: speech, desktop: card } = (project || settings).events[kind];
+        const profile = { events: { [kind]: { enabled: active, ring, volume, voice: speech, desktop: card } } };
         const { enabled, mode, muteUntil, minSeconds, followDnd, quietStart, quietEnd,
-            presentation, desktop, flash, voice, voiceVolume, failureSound } = settings;
+            presentation, desktop, flash, voice, voiceVolume } = settings;
         const config = { enabled, mode, muteUntil, minSeconds, followDnd, quietStart, quietEnd,
-            presentation, desktop, flash, voice, voiceVolume, failureSound, ...profile };
+            presentation, desktop, flash, voice, voiceVolume, ...profile };
         if (project) config.projects = [{ path: root, muteUntil: project.muteUntil, ...profile }];
         await fs.writeFile(path.join(directory, 'settings.json'), JSON.stringify(config));
         const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', simulate], {

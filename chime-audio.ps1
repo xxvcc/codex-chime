@@ -3,7 +3,8 @@ function Play-ChimeSound {
 
     if ($Sound -in @('complete', 'approval')) {
         $Sound = Join-Path $PSScriptRoot "codex-sound-$Sound.wav"
-    } elseif ($Sound -in @('wood', 'wood-pair', 'glass', 'glass-pair')) {
+    } elseif ($Sound -in @('wood', 'wood-pair', 'glass', 'glass-pair', 'failed', 'stalled', 'timeout',
+            'allDone', 'disconnected', 'quota', 'recovered', 'started', 'cancelled')) {
         $Sound = Join-Path $PSScriptRoot "sounds\$Sound.wav"
     } elseif ($Sound -notmatch '^[A-Za-z]:[\\/].+\.wav$') {
         throw 'Select a local WAV file.'

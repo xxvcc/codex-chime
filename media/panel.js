@@ -2,9 +2,18 @@ const vscode = acquireVsCodeApi();
 const byId = id => document.getElementById(id);
 const send = (type, args = {}) => vscode.postMessage({ type, ...args });
 const events = {
-    complete: { hook: 'notify', symbol: '✓' },
-    approval: { hook: 'PermissionRequest', symbol: '◇' },
-    question: { hook: 'PreToolUse', symbol: '?' }
+    complete: { group: 'rows', hook: 'notify', symbol: '✓' },
+    approval: { group: 'rows', hook: 'PermissionRequest', symbol: '◇' },
+    question: { group: 'rows', hook: 'PreToolUse', symbol: '?' },
+    failed: { group: 'rows', label: 'taskFailed', symbol: '!' },
+    allDone: { group: 'rows', symbol: '✓✓' },
+    stalled: { group: 'exceptions', symbol: '…' },
+    timeout: { group: 'exceptions', symbol: '◷' },
+    disconnected: { group: 'exceptions', symbol: '↯' },
+    quota: { group: 'exceptions', symbol: '⊘' },
+    recovered: { group: 'exceptions', symbol: '↺' },
+    started: { group: 'others', symbol: '▷' },
+    cancelled: { group: 'others', label: 'taskCancelled', symbol: '■' }
 };
 const themes = {
     original: ['complete', 'approval'],
@@ -30,10 +39,8 @@ const text = {
     batchHint: ['将此时段内不同项目的完成提醒合为一次。', 'Combine completions across projects during the selected period.'],
     approvalDelay: ['审批复核延迟', 'Approval recheck delay'],
     approvalDelayHint: ['审批请求可能自动处理。稍后复核，已处理就跳过提醒。', 'Allow time for automatic review. Skip alerts for resolved requests.'],
-    failureSound: ['任务失败提示音', 'Failure sound'],
-    failureHint: ['任务明确失败时响铃，主动取消保持静音。', 'Play a sound for confirmed failures. Cancellations stay quiet.'],
     idleMinutes: ['长时间无新记录', 'No recent activity'],
-    idleHint: ['超过设定时间，在任务中心标记需要查看的会话。', 'Flag conversations for review after this period without activity.'],
+    idleHint: ['超过设定时间，在任务中心标记需要查看的会话。在声音设置中开启“任务疑似卡住”可同时收到提醒。', 'Flag inactive conversations for review. Turn on “Possibly stalled” in Sounds to receive an alert too.'],
     speakTitle: ['同时朗读会话名称', 'Include conversation titles in speech'],
     cardScreen: ['卡片显示位置', 'Display cards on'],
     primary: ['主屏幕', 'Primary monitor'],
@@ -109,6 +116,41 @@ const text = {
     channelSkipped: ['已跳过', 'Skipped'],
     channelUnknown: ['未确认', 'Unconfirmed'],
     theme: ['声音主题', 'Sound theme'],
+    themeHint: ['主题用于主任务完成、审批请求和等待回复。', 'Themes apply to turn completion, approval requests and questions.'],
+    commonAlerts: ['常用提醒', 'Common alerts'],
+    exceptionAlerts: ['异常提醒', 'Issues and recovery'],
+    otherAlerts: ['其他提醒', 'Other alerts'],
+    groupCount: ['已开启 {active} / {total}', '{active} of {total} on'],
+    eventChannels: ['语音与卡片', 'Voice & card'],
+    useGlobal: ['跟随全局', 'Use global'],
+    channelOn: ['开启', 'On'],
+    taskFailed: ['任务失败', 'Task failed'],
+    allDone: ['全部任务完成', 'All tasks done'],
+    allDoneHint: ['与日志监听同时开启时，逐轮提醒并用汇总替代最后一次完成提醒，暂时停用项目收尾和跨项目汇总。', 'With log monitoring on, alert each turn and summarize the final results in place of the last completion alert. Project and cross-project grouping pause.'],
+    allDonePolicy: ['“全部任务完成”正在控制提醒方式。并行任务逐轮提醒，最后汇总。关闭该项后恢复原设置。', '“All tasks done” is active. Parallel tasks alert each turn and end with a summary. Turn it off to restore your previous setting.'],
+    stalled: ['任务疑似卡住', 'Possibly stalled'],
+    stalledDefault: ['开启时会将“长时间无新记录”设为全局 5 分钟。', 'Turning this on sets “No recent activity” to 5 minutes for all projects.'],
+    stalledActive: ['运行中连续 {value} 分钟无新记录时提醒一次，等待审批或回复时跳过。', 'Alert once after {value} min without activity, except while waiting for approval or a reply.'],
+    stalledOff: ['请在智能提醒中设置“长时间无新记录”的时长。', 'Set a duration for “No recent activity” in Rules.'],
+    timeout: ['等待超时', 'Wait timeout'],
+    timeoutDefault: ['开启时会将“再次提醒”设为全局 60 秒。', 'Turning this on sets “Remind me again” to 60 seconds for all projects.'],
+    timeoutActive: ['等待审批或回复超过 {value} 秒时，再提醒一次。', 'Remind once more if an approval or reply is still pending after {value} sec.'],
+    timeoutOff: ['请在智能提醒中设置“再次提醒”的时长。', 'Set a duration for “Remind me again” in Rules.'],
+    disconnected: ['连接异常', 'Connection lost'],
+    quota: ['额度不足', 'Quota limit'],
+    recovered: ['会话恢复响应', 'Responding again'],
+    recoveredHint: ['连接异常后，同一会话再次收到模型输出时提醒。', 'Alert when the same conversation receives model output again after a connection error.'],
+    started: ['任务开始', 'Task started'],
+    taskCancelled: ['任务取消', 'Task cancelled'],
+    failedTone: ['低沉双音', 'Low double chime'],
+    allDoneTone: ['上行四音', 'Rising four notes'],
+    stalledTone: ['缓慢三音', 'Slow triple chime'],
+    timeoutTone: ['明亮双音', 'Bright double chime'],
+    disconnectedTone: ['短促降调', 'Short falling tone'],
+    quotaTone: ['下行三音', 'Falling three notes'],
+    recoveredTone: ['柔和单音', 'Soft single chime'],
+    startedTone: ['轻快短音', 'Light ping'],
+    cancelledTone: ['低声短音', 'Low ping'],
     original: ['经典清铃', 'Classic'],
     wood: ['木琴', 'Marimba'],
     glass: ['玻璃风铃', 'Glass chimes'],
@@ -128,7 +170,7 @@ const text = {
     voiceVolume: ['朗读音量', 'Voice volume'],
     voiceTokens: ['可用变量为 {project} 项目、{event} 事件、{duration} 耗时、{time} 时间。留空恢复默认，每项最多 200 字。', 'Use {project}, {event}, {duration} and {time}. Leave empty for the default phrase. Limit 200 characters.'],
     tryVoice: ['试读', 'Test'],
-    ring: ['响铃', 'Play chime'],
+    ring: ['响铃', 'Chime'],
     cardOptions: ['卡片大小和显示方式', 'Card size and behavior'],
     cardWidth: ['卡片宽度', 'Card width'],
     cardSeconds: ['显示时长', 'Display time'],
@@ -142,7 +184,7 @@ const text = {
     volume: ['音量', 'Volume'],
     alert: ['开启提醒', 'Enable alert'],
     globalHint: ['添加项目后可单独设置显示名、朗读名和声音。其余项目使用全局默认设置。', 'Add a project to customize its display name, spoken name and sounds. Other projects use global defaults.'],
-    projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。', 'These settings apply to this folder and its subfolders. Nested projects use their own settings.'],
+    projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。“全部任务完成”可在全局默认中设置。', 'Settings apply to this folder and its subfolders. Nested projects use their own settings. Set “All tasks done” under Global defaults.'],
     wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
     allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
     mode: ['提醒模式', 'Alert mode'],
@@ -173,6 +215,7 @@ const text = {
     seconds: ['秒', 'sec'],
     repeatSeconds: ['再次提醒', 'Remind me again'],
     repeatHint: ['到时若确认仍在等待审批或回复，再提醒一次。', 'Send one more alert if an approval or answer is still pending.'],
+    timeoutDisabled: ['请在“声音设置 → 异常提醒”中开启“等待超时”。', 'Turn on “Wait timeout” in Sounds → Issues and recovery.'],
     noRepeat: ['关闭', 'Off'],
     desktop: ['桌面通知', 'Desktop alerts'],
     desktopHint: ['点击 Windows 通知，返回对应的项目窗口。', 'Click a Windows notification to return to the project window.'],
@@ -222,7 +265,7 @@ const text = {
     privacy: ['最近 100 条记录保存在本机。', 'The last 100 entries stay on this device.'],
     connection: ['Codex 接入', 'Codex integration'],
     monitor: ['自动监听会话日志', 'Monitor session logs'],
-    monitorHint: ['在本机识别任务完成和等待回复，安装后即可使用。', 'Detect completed turns and questions locally. Works out of the box.'],
+    monitorHint: ['读取本机会话日志，识别任务进度、等待回复和异常事件。', 'Read local session logs to detect task progress, questions and errors.'],
     starting: ['启动中', 'Starting'],
     listening: ['监听中', 'Listening'],
     monitorOff: ['监听已关闭', 'Monitor off'],
@@ -239,7 +282,7 @@ const text = {
     unavailable: ['不可用', 'Unavailable'],
     missing: ['缺少运行文件', 'Missing files'],
     installed: ['已接入', 'Connected'],
-    disconnected: ['未接入', 'Not connected'],
+    notConnected: ['未接入', 'Not connected'],
     review: ['需核对信任', 'Review trust'],
     untrusted: ['待信任', 'Awaiting trust'],
     modified: ['待重新信任', 'Review changes'],
@@ -254,7 +297,7 @@ const text = {
     testSpeech: ['试听语音', 'Test voice'],
     testAll: ['完整测试', 'Test all channels'],
     allRunning: ['正在测试铃声、语音和桌面卡片…', 'Testing sound, speech and desktop card…'],
-    allDone: ['完整测试已结束。', 'Channel test finished.'],
+    channelsDone: ['完整测试已结束。', 'Channel test finished.'],
     allFailure: ['完整测试未通过，请分别检查各提醒方式。', 'Check each channel separately to identify the issue.'],
     exportDiagnostics: ['导出诊断', 'Export diagnostics'],
     output: ['音频输出', 'Audio output'],
@@ -294,11 +337,12 @@ let taskTimer;
 let lastHistory;
 let openResult = 'openResult';
 const t = key => text[key][language === 'en' ? 1 : 0];
+const eventName = kind => t(events[kind]?.label || kind);
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
 const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
-    'monitor', 'flash', 'floating', 'failureSound', 'speakTitle'];
-const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 30] };
+    'monitor', 'flash', 'floating', 'speakTitle'];
+const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 15, 30] };
 const sources = {
     workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession', editor: 'sourceEditor',
     sidebar: 'sourceSidebar', ambiguous: 'sourceAmbiguous', manual: 'sourceManual'
@@ -336,18 +380,23 @@ function localize(locale) {
     setOptions(byId('completionPolicy'), [['immediate', t('immediate')], ...grouping], 'immediate');
     setOptions(byId('cardScreen'), [['primary', t('primary')], ['source', t('sourceScreen')]], 'primary');
     const choices = ['complete', 'question', 'approval', 'pending', 'duplicate', 'failed'];
-    setOptions(byId('scenario'), choices.map(key => [key, t(key)]), byId('scenario').value || 'complete');
+    setOptions(byId('scenario'), choices.map(key => [key, eventName(key)]), byId('scenario').value || 'complete');
     const filters = ['visible', 'waiting', 'running', 'hidden'];
     setOptions(byId('liveFilter'), filters.map(key => [key, t(key)]), byId('liveFilter').value || 'visible');
     byId('searchTasks').placeholder = t('searchTasks');
     for (const kind of Object.keys(events)) {
         const row = byId(kind);
-        row.querySelector('h2').textContent = t(kind);
-        row.querySelector('select').setAttribute('aria-label', t(kind) + ' · ' + t('sounds'));
-        row.querySelector('[type=range]').setAttribute('aria-label', t(kind) + ' · ' + t('volume'));
-        row.querySelector('.toggle input').setAttribute('aria-label', t(kind) + ' · ' + t('alert'));
-        row.querySelector('.ring input').setAttribute('aria-label', t(kind) + ' · ' + t('ring'));
-        row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + t(kind));
+        const title = eventName(kind);
+        row.querySelector('h2').textContent = title;
+        row.querySelector('.sound select').setAttribute('aria-label', title + ' · ' + t('soundLabel'));
+        row.querySelector('[type=range]').setAttribute('aria-label', title + ' · ' + t('volume'));
+        row.querySelector('.toggle input').setAttribute('aria-label', title + ' · ' + t('alert'));
+        row.querySelector('.ring input').setAttribute('aria-label', title + ' · ' + t('ring'));
+        row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + title);
+        row.querySelector('.channelOptions').setAttribute('aria-label', title + ' · ' + t('eventChannels'));
+        for (const select of row.querySelectorAll('[data-field]')) {
+            select.setAttribute('aria-label', title + ' · ' + t(select.dataset.field));
+        }
     }
     for (const field of templates) {
         byId(field).placeholder = language === 'en' ? '{project}, {event}' : '{project}，{event}';
@@ -381,16 +430,30 @@ for (const field of ['displayName', 'spokenName']) {
     };
 }
 
-function createRow(kind, symbol) {
+function createRow(kind, { group, symbol }) {
     const row = byId('eventRow').content.firstElementChild.cloneNode(true);
     row.id = kind;
     row.querySelector('.glyph').textContent = symbol;
     const sendEdit = (field, value) => send('event', { kind, field, value });
-    const sound = row.querySelector('select');
+    const sound = row.querySelector('.sound select');
     const volume = row.querySelector('[type=range]');
     const enabled = row.querySelector('.toggle input');
     const ring = row.querySelector('.ring input');
-    const play = row.querySelector('button');
+    const play = row.querySelector('.play');
+    const options = row.querySelector('.channelOptions');
+    const channels = row.querySelector('.eventChannels');
+    const hint = row.querySelector('.eventHint');
+    hint.id = kind + 'Hint';
+    enabled.setAttribute('aria-describedby', hint.id);
+    channels.id = kind + 'Channels';
+    options.setAttribute('aria-controls', channels.id);
+    options.onclick = () => {
+        channels.hidden = !channels.hidden;
+        options.setAttribute('aria-expanded', String(!channels.hidden));
+    };
+    for (const select of channels.querySelectorAll('select')) {
+        select.onchange = () => sendEdit(select.dataset.field, select.value === '' ? null : select.value === 'on');
+    }
     sound.onchange = () => sendEdit('sound', sound.value);
     enabled.onchange = () => sendEdit('enabled', enabled.checked);
     ring.onchange = () => sendEdit('ring', ring.checked);
@@ -402,9 +465,28 @@ function createRow(kind, symbol) {
         play.classList.add('playing');
         send('preview', { kind });
     };
-    byId('rows').append(row);
+    byId(group).append(row);
 }
-for (const [kind, event] of Object.entries(events)) createRow(kind, event.symbol);
+for (const [kind, event] of Object.entries(events)) createRow(kind, event);
+
+function eventHint(kind, settings, enabled) {
+    if (kind === 'allDone' || kind === 'recovered') return t(kind + 'Hint');
+    if (kind !== 'stalled' && kind !== 'timeout') return '';
+    const duration = kind === 'stalled' ? settings.idleMinutes : settings.repeatSeconds;
+    if (!duration) return t(kind + (enabled ? 'Off' : 'Default'));
+    return t(kind + 'Active').replace('{value}', duration);
+}
+
+function updateChannels(row, rule, settings) {
+    const button = row.querySelector('.channelOptions');
+    button.classList.toggle('customized', rule.voice != null || rule.desktop != null);
+    for (const select of row.querySelectorAll('[data-field]')) {
+        const field = select.dataset.field;
+        const inherited = t('useGlobal') + ' · ' + t(settings[field] ? 'channelOn' : 'channelOff');
+        const selected = rule[field] == null ? '' : rule[field] ? 'on' : 'off';
+        setOptions(select, [['', inherited], ['on', t('channelOn')], ['off', t('channelOff')]], selected);
+    }
+}
 
 function updateSounds(settings, scope) {
     const projects = settings.projects.map(p => [p.path, p.displayName ? p.displayName + ' · ' + p.path : p.path]);
@@ -439,15 +521,21 @@ function updateSounds(settings, scope) {
     if (!activeTheme) choices.unshift(['', t('mixed')]);
     setOptions(byId('theme'), choices, activeTheme || '');
     byId('theme').options[0].disabled = !activeTheme;
+    const builtins = Object.entries(themes).flatMap(([key, [single, pair]]) => [
+        [single, t(key) + ' · ' + t('single')], [pair, t(key) + ' · ' + t('pair')]
+    ]);
+    for (const [kind, event] of Object.entries(events)) {
+        if (!event.hook) builtins.push([kind, t(kind + 'Tone')]);
+    }
     for (const kind of Object.keys(events)) {
         const rule = rules[kind];
         const row = byId(kind);
-        const sounds = Object.entries(themes).flatMap(([key, [single, pair]]) => [
-            [single, t(key) + ' · ' + t('single')], [pair, t(key) + ' · ' + t('pair')]
-        ]);
+        row.hidden = !rule || (kind === 'allDone' && !!project);
+        if (row.hidden) continue;
+        const sounds = [...builtins];
         if (!sounds.some(([key]) => key === rule.sound)) sounds.push([rule.sound, rule.sound.split(/[\\/]/).pop()]);
         sounds.push(['custom', t('choose')]);
-        const select = row.querySelector('select');
+        const select = row.querySelector('.sound select');
         setOptions(select, sounds, rule.sound);
         select.title = select.selectedOptions[0].text;
         const volume = row.querySelector('[type=range]');
@@ -459,6 +547,15 @@ function updateSounds(settings, scope) {
         row.querySelector('.toggle input').checked = rule.enabled;
         row.querySelector('.ring input').checked = rule.ring !== false;
         row.classList.toggle('inactive', !rule.enabled);
+        updateChannels(row, rule, settings);
+        const hint = row.querySelector('.eventHint');
+        hint.textContent = eventHint(kind, settings, rule.enabled);
+        hint.hidden = !hint.textContent;
+    }
+    for (const group of document.querySelectorAll('.eventGroup')) {
+        const rows = group.querySelectorAll('.event:not([hidden])');
+        const active = [...rows].filter(row => rules[row.id].enabled).length;
+        group.querySelector('.groupCount').textContent = t('groupCount').replace('{active}', active).replace('{total}', rows.length);
     }
 }
 
@@ -475,12 +572,17 @@ function updateRules(settings, diagnostics) {
     byId('scheduleHint').textContent = t('quietHint') + (overnight ? ' · ' + t('overnight') : '');
     if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
     for (const field of Object.keys(timings)) byId(field).value = settings[field] || 0;
+    byId('repeatHint').textContent = t(settings.repeatSeconds && !settings.events.timeout?.enabled ? 'timeoutDisabled' : 'repeatHint');
     byId('cardScreen').value = settings.cardScreen || 'primary';
     const grouping = settings.settleSeconds ? 'settleSeconds' : settings.batchSeconds ? 'batchSeconds' : '';
-    byId('completionPolicy').value = grouping ? grouping + '-' + settings[grouping] : 'immediate';
-    byId('completionHint').textContent = t(grouping === 'settleSeconds' ? 'settleHint' : grouping ? 'batchHint' : 'immediateHint');
-    byId('mergeRule').hidden = !!grouping;
-    byId('completionPolicy').onchange = event => {
+    const summarize = settings.monitor !== false && settings.events.allDone?.enabled === true;
+    const policy = byId('completionPolicy');
+    policy.disabled = summarize;
+    policy.value = grouping && !summarize ? grouping + '-' + settings[grouping] : 'immediate';
+    const hint = grouping === 'settleSeconds' ? 'settleHint' : grouping ? 'batchHint' : 'immediateHint';
+    byId('completionHint').textContent = t(summarize ? 'allDonePolicy' : hint);
+    byId('mergeRule').hidden = summarize || !!grouping;
+    policy.onchange = event => {
         const value = event.target.value;
         if (value === 'immediate') return send('policy', { field: grouping, value: 0 });
         const [field, amount] = value.split('-');
@@ -722,7 +824,7 @@ function historyRow(entry, time, played, task = false) {
     row.className = 'entry ' + entry.event;
     const info = document.createElement('div');
     info.className = 'entryInfo';
-    info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', t(entry.event)));
+    info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', eventName(entry.event)));
     const source = sources[entry.source];
     const details = [time, triggerLabel(entry), source && t(source)];
     if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
@@ -830,8 +932,8 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
     results.replaceChildren();
     const approvalOnly = connection.optional || connection.approvalOnly;
     for (const [kind, { hook }] of Object.entries(events)) {
-        if (approvalOnly && kind !== 'approval') continue;
-        let status = 'disconnected';
+        if (!hook || (approvalOnly && kind !== 'approval')) continue;
+        let status = 'notConnected';
         if (connection[kind]) {
             if (!connection.script) status = 'missing';
             else if (kind === 'complete') status = 'installed';
@@ -864,7 +966,7 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
         appendRow(env, [t('output'), t(diagnostics.output ? 'available' : 'unavailable')], diagnostics.output ? 'ok' : 'warning');
         appendRow(env, [t('queue'), String(diagnostics.queue ?? 0)], '');
         const { lastEvent, lastError } = diagnostics;
-        const eventLabel = lastEvent && [clock(lastEvent.at), lastEvent.project, t(lastEvent.event), triggerLabel(lastEvent)].filter(Boolean).join(' · ');
+        const eventLabel = lastEvent && [clock(lastEvent.at), lastEvent.project, eventName(lastEvent.event), triggerLabel(lastEvent)].filter(Boolean).join(' · ');
         const errorLabel = lastError && [clock(lastError.at), Object.hasOwn(text, lastError.reason) ? t(lastError.reason) : lastError.reason].join(' · ');
         appendRow(env, [t('lastEvent'), eventLabel || t('none')], 'details');
         appendRow(env, [t('lastError'), errorLabel || t('none')], lastError ? 'details warning' : 'details');
@@ -931,7 +1033,7 @@ window.addEventListener('message', ({ data }) => {
     byId('setupApproval').hidden = !data.connection.optional;
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
-    updateSounds(settings, scope);
+    if (tab === 'sounds' || pendingEdits.size) updateSounds(settings, scope);
     updateRules(settings, data.diagnostics);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
