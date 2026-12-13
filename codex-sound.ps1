@@ -186,7 +186,8 @@ function Invoke-ChimeEvent {
     $delivery.clip = $sound
     if ($volume -gt 0 -and $delivery.mode -ne 'meeting' -and $rule.ring -ne $false) { $delivery.sound = 'pending' }
     if ($settings.desktop) { $delivery.desktop = 'pending' }
-    if ($settings.voice -and $volume -gt 0 -and $delivery.mode -eq 'normal') { $delivery.voice = 'pending' }
+    $delivery.voiceVolume = if ($null -ne $settings.voiceVolume) { [int]$settings.voiceVolume } else { $volume }
+    if ($settings.voice -and $delivery.voiceVolume -gt 0 -and $delivery.mode -eq 'normal') { $delivery.voice = 'pending' }
     try {
         Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
     } catch {

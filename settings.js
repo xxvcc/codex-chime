@@ -7,14 +7,24 @@ const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair']
 const builtins = Object.values(themes).flat();
 const defaults = {
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
-    mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: ''
+    mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
+    voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',
+    cardSeconds: 7, cardWidth: 340, keepWaiting: false, showSummary: false
 };
+const ranges = { voiceRate: [-10, 10], voiceVolume: [0, 100], cardSeconds: [3, 60], cardWidth: [280, 520] };
 
 function validPolicy(name, value) {
     if (name === 'language') return ['zh', 'en'].includes(value);
     if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
     if (name === 'repeatSeconds') return [0, 30, 60, 120, 300].includes(value);
     if (name === 'mode') return ['normal', 'office', 'meeting', 'focus', 'silent'].includes(value);
+    if (Object.hasOwn(ranges, name)) {
+        const [min, max] = ranges[name];
+        return Number.isInteger(value) && value >= min && value <= max;
+    }
+    if (['voiceName', 'voiceComplete', 'voiceApproval', 'voiceQuestion'].includes(name)) {
+        return typeof value === 'string' && value.length <= 200 && !/[\x00-\x1f]/.test(value);
+    }
     if (name === 'quietStart' || name === 'quietEnd') {
         return typeof value === 'string' && (value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value));
     }
@@ -28,6 +38,7 @@ function normalizeEvents(events) {
         const sound = item?.sound;
         result[name] = {
             enabled: item?.enabled !== false,
+            ring: item?.ring !== false,
             volume: Number.isInteger(item?.volume) ? Math.min(100, Math.max(0, item.volume)) : 100,
             sound: builtins.includes(sound) || isLocalWave(sound)
                 ? sound : (name === 'complete' ? 'complete' : 'approval')

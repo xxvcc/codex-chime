@@ -76,6 +76,9 @@ input::placeholder { color: var(--muted); }
     gap: clamp(12px, 2.3vw, 24px); padding: 25px 22px; align-items: center;
 }
 .event, .line + .line, .rule + .rule { border-top: 1px solid var(--line); }
+.sound { display: grid; gap: 7px; min-width: 0; }
+.ring { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); width: fit-content; cursor: pointer; }
+.ring input { accent-color: var(--accent); margin: 0; cursor: pointer; }
 .glyph {
     color: var(--accent); background: color-mix(in srgb, currentColor 12%, transparent);
     width: 35px; height: 35px; display: grid; place-items: center; border-radius: 10px;
@@ -120,6 +123,8 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 .duration input { width: 78px; cursor: text; }
 .line { display: grid; grid-template-columns: 1fr 1.4fr 1fr; padding: 18px 22px; gap: 14px; align-items: center; }
 #environment .line { grid-template-columns: 1fr auto; }
+#environment .details { grid-template-columns: max-content 1fr; }
+#environment .details span:last-child { white-space: normal; overflow-wrap: anywhere; }
 .line span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #log, #results span:nth-child(2) { color: var(--muted); }
 #tasks:not(:has(.entry)), #log:not(:has(.entry)) { padding: 48px 12px; text-align: center; color: var(--muted); }
@@ -133,6 +138,16 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 details { margin-top: 20px; }
 summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 12px; width: fit-content; }
 summary:hover { color: var(--accent); }
+.card details { margin: 0; background: var(--well); }
+.card summary { width: 100%; margin: 0; padding: 12px 22px; font-size: 13px; border-top: 1px solid var(--line); }
+.card summary:focus-visible { outline-offset: -3px; }
+.card details .rule { padding-block: 12px; }
+#voiceName, #voiceOptions .level { width: 55%; }
+.templates { padding: 16px 22px; border-top: 1px solid var(--line); }
+.templates .note { margin-top: 0; }
+.template { display: grid; align-items: center; grid-template-columns: 118px 1fr auto; gap: 12px; margin-top: 12px; }
+.template input { background: var(--surface); }
+.template + #voiceResult { margin-top: 12px; }
 #clear { margin-top: 12px; }
 .entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; padding: 16px 22px; font-size: 13px; }
 .entry + .entry { border-top: 1px solid var(--line); }
@@ -185,6 +200,10 @@ summary:hover { color: var(--accent); }
     .entry .actions { grid-column: 2; margin-top: 3px; }
     .schedule { flex-wrap: wrap; }
     .schedule .times { max-width: 100%; }
+    .template { grid-template-columns: 1fr auto; gap: 6px; }
+    .template label { grid-column: 1/-1; }
+    .card summary, .templates { padding: 14px; }
+    #voiceName { width: 66%; }
     .channels { gap: 3px 12px; }
     .strip { flex-wrap: wrap; }
     .level { min-width: 98px; max-width: 120px; }

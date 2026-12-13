@@ -38,6 +38,9 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path $history -Parent))
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settingsData), $encoding)
     . $scriptPath -Signal 'CheckOnly'
+    $templateTest = @{ language = 'en'; template = '{project} / {event} / {duration}'; durationMs = 91000 }
+    $spoken = Format-ChimeSpeech $templateTest 'First' 'Done'
+    if ($spoken -ne 'First / Done / 1 min 31 sec') { throw 'Speech template failed' }
     Write-Record 'session_meta' @{id=$session;source='vscode';thread_source='user'}
     Write-Record 'event_msg' @{type='task_started';turn_id=$turn}
     Assert-Event 'PermissionRequest' $prompt 'disabled'

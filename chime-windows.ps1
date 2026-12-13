@@ -1,6 +1,6 @@
 ﻿param(
     [switch]$ChimeDispatch,
-    [ValidateSet('desktop', 'voice')][string]$TestChannel,
+    [ValidateSet('desktop', 'voice', 'all')][string]$TestChannel,
     [string]$TestProject,
     [ValidateSet('complete','approval','question')][string]$TestKind,
     [ValidateSet('zh', 'en')][string]$TestLanguage = 'zh'
@@ -134,6 +134,37 @@ function Save-ChimeReceipt {
     } catch { }
 }
 
+function Get-ChimeTitles($Language) {
+    if ($Language -eq 'en') {
+        return @{ complete = 'Task complete'; approval = 'Approval requested'; question = 'Waiting for your reply' }
+    }
+    return @{ complete = '任务已完成'; approval = '等待你审批'; question = '等待你回复' }
+}
+
+function Format-ChimeDuration($Milliseconds, $Language) {
+    if ($null -eq $Milliseconds -or $Milliseconds -lt 0) { return '' }
+    $total = [long][Math]::Floor($Milliseconds / 1000)
+    $minutes = [long][Math]::Floor($total / 60)
+    $seconds = $total % 60
+    if ($Language -eq 'en') { return "$minutes min $seconds sec" }
+    return "$minutes 分 $seconds 秒"
+}
+
+function Format-ChimeSpeech($Job, $Name, $Title) {
+    $template = $Job.template
+    if (-not $template) { $template = if ($Job.language -eq 'en') { '{project}, {event}' } else { '{project}，{event}' } }
+    $values = @{
+        project = $Name
+        event = $Title
+        duration = Format-ChimeDuration $Job.durationMs $Job.language
+        time = (Get-Date).ToString('HH:mm')
+    }
+    return [regex]::Replace($template, '\{(project|event|duration|time)\}', {
+        param($match)
+        return [string]$values[$match.Groups[1].Value]
+    })
+}
+
 function Show-ChimeCard {
     param([string]$Directory, [string]$Title, [string]$Project, [string]$UnavailableHint)
 
@@ -145,96 +176,149 @@ function Show-ChimeCard {
     $window.ShowInTaskbar = $false
     $window.ShowActivated = $false
     $window.Topmost = $true
-    $window.Width = 340
-    $window.Height = 112
-    $window.Left = [Windows.SystemParameters]::WorkArea.Right - $window.Width - 18
-    $window.Top = [Windows.SystemParameters]::WorkArea.Bottom - $window.Height - 18
-    $window.Background = '#172226'
-    $window.BorderThickness = 1
-    $window.BorderBrush = '#41605D'
-    $panel = [Windows.Controls.StackPanel]::new()
-    $panel.Margin = '18,12'
-    $window.Content = $panel
-    foreach ($text in @('Codex Chime', $Title, $Project)) {
-        $label = [Windows.Controls.TextBlock]::new()
-        $label.Text = $text
-        $label.TextTrimming = 'CharacterEllipsis'
-        $label.Foreground = '#CEE1DF'
-        $label.FontSize = 14
-        $label.Margin = '0,0,0,4'
-        [void]$panel.Children.Add($label)
+    $window.Width = if ($Job.width -ge 280 -and $Job.width -le 520) { $Job.width } else { 340 }
+    $window.Height = if ($Job.summary) { 154 } else { 116 }
+    $area = [Windows.SystemParameters]::WorkArea
+    $slots = [Math]::Max(1, [int][Math]::Floor(($area.Height - 18) / 166))
+    for ($slot = 0; $slot -lt $slots; $slot++) {
+        $position = [Threading.Mutex]::new($false, "Local\CodexChimeCard-$slot")
+        try { $locked = $position.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $locked = $true }
+        if ($locked) { break }
+        $position.Dispose()
     }
-    $panel.Children[0].Foreground = '#64E0BB'
-    $panel.Children[1].FontSize = 18
-    $panel.Children[1].FontWeight = 'SemiBold'
-    $panel.Children[1].Foreground = 'White'
+    if (-not $locked) { throw 'No free notification space.' }
+    try {
+        $window.Left = [Windows.SystemParameters]::WorkArea.Right - $window.Width - 18
+        $window.Top = $area.Bottom - $window.Height - 18 - 166 * $slot
+        $window.Background = '#172226'
+        $window.BorderThickness = 1
+        $window.BorderBrush = '#41605D'
+        $panel = [Windows.Controls.StackPanel]::new()
+        $panel.Margin = '18,12'
+        $window.Content = $panel
+        $duration = Format-ChimeDuration $Job.durationMs $Job.language
+        $heading = 'Codex Chime    ' + (Get-Date).ToString('HH:mm')
+        if ($duration) { $heading += "    $duration" }
+        foreach ($text in @($heading, $Title, $Project)) {
+            $label = [Windows.Controls.TextBlock]::new()
+            $label.Text = $text
+            $label.TextTrimming = 'CharacterEllipsis'
+            $label.Foreground = '#CEE1DF'
+            $label.FontSize = 14
+            $label.Margin = '0,0,0,4'
+            [void]$panel.Children.Add($label)
+        }
+        $panel.Children[0].Foreground = '#64E0BB'
+        if ($Job.notice.kind -eq 'approval') { $panel.Children[0].Foreground = '#FFBF69' }
+        if ($Job.notice.kind -eq 'question') { $panel.Children[0].Foreground = '#85C9FF' }
+        $window.BorderBrush = $panel.Children[0].Foreground
+        $symbol = switch ($Job.notice.kind) {
+            'approval' { '◇' }
+            'question' { '?' }
+            'complete' { '✓' }
+        }
+        if ($symbol) { $panel.Children[0].Text = "$symbol  $heading" }
+        $panel.Children[1].FontSize = 18
+        $panel.Children[1].FontWeight = 'SemiBold'
+        $panel.Children[1].Foreground = 'White'
+        if ($Job.summary) {
+            $summary = [Windows.Controls.TextBlock]::new()
+            $summary.Text = $Job.summary
+            $summary.TextWrapping = 'Wrap'
+            $summary.TextTrimming = 'CharacterEllipsis'
+            $summary.Foreground = '#CEE1DF'
+            $summary.FontSize = 13
+            $summary.MaxHeight = 38
+            [void]$panel.Children.Add($summary)
+        }
 
-    $target = $null
-    try {
-        Initialize-ChimeWindows
-        $target = [ChimeWindows]::Find($Directory)
-    } catch {
-        # A restricted host can still display a passive card.
-    }
-    $window.Tag = 'unavailable'
-    $route = $Job.notice.route
-    $canRoute = $route.windowId -and $route.session
-    if ($canRoute -or $null -ne $target) {
-        $window.Tag = 'dismissed'
-        $window.Cursor = 'Hand'
-    } elseif ($UnavailableHint) {
-        $panel.Children[2].Text = $UnavailableHint
-    }
-    $window.Add_MouseLeftButtonUp({
-        $window.Tag = 'unavailable'
+        $target = $null
         try {
-            if ($canRoute) {
-                if (Request-ChimeOpen $route) { $window.Tag = 'activated' }
-            } elseif ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
+            Initialize-ChimeWindows
+            $target = [ChimeWindows]::Find($Directory)
+        } catch {
+            # A restricted host can still display a passive card.
+        }
+        $window.Tag = 'unavailable'
+        $route = $Job.notice.route
+        $canRoute = $route.windowId -and $route.session
+        if ($canRoute -or $null -ne $target) {
+            $window.Tag = 'dismissed'
+            $window.Cursor = 'Hand'
+        } elseif ($UnavailableHint) {
+            $panel.Children[2].Text = $UnavailableHint
+        }
+        $window.Add_MouseLeftButtonUp({
+            $window.Tag = 'unavailable'
+            try {
+                if ($canRoute) {
+                    if (Request-ChimeOpen $route) { $window.Tag = 'activated' }
+                } elseif ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
+            } finally {
+                $window.Close()
+            }
+        })
+        $window.Add_MouseRightButtonUp({ $window.Close() })
+        $frame = [Windows.Threading.DispatcherFrame]::new()
+        $window.Add_Closed({ $frame.Continue = $false })
+        $timer = [Windows.Threading.DispatcherTimer]::new()
+        $seconds = if ($Job.seconds -ge 3 -and $Job.seconds -le 60) { $Job.seconds } else { 7 }
+        $persistent = $Job.keepWaiting -and $Job.notice.kind -in @('approval','question')
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        if ($persistent) {
+            $timer.Interval = [TimeSpan]::FromSeconds(4)
+            $timer.Add_Tick({
+                $done = Join-Path $chimeDirectory "receipts\$($Job.id).done"
+                if (($Job.delay -gt 0 -and $elapsed.Elapsed.TotalSeconds -ge $Job.delay) -or
+                    $elapsed.Elapsed.TotalHours -gt 24 -or [IO.File]::Exists($done) -or
+                    (Test-ChimeResolved $Job.notice)) { $window.Close() }
+            })
+        } else {
+            if ($Job.delay -gt 0) { $seconds = [Math]::Min([int]$seconds, [int]$Job.delay) }
+            $timer.Interval = [TimeSpan]::FromSeconds($seconds)
+            $timer.Add_Tick({ $window.Close() })
+        }
+        $poll = [Windows.Threading.DispatcherTimer]::new()
+        $poll.Interval = [TimeSpan]::FromMilliseconds(100)
+        $poll.Add_Tick({
+            if (Complete-ChimeSpeech $speech $channels $Job $ticket) { $poll.Stop() }
+        })
+        try {
+            $window.Show()
+            if ($Job.id) {
+                $channels.desktop = 'ok'
+                Save-ChimeReceipt $Job $channels
+            }
+            $timer.Start()
+            if ($speech) { $poll.Start() }
+            [Windows.Threading.Dispatcher]::PushFrame($frame)
         } finally {
-            $window.Close()
+            $timer.Stop()
+            $poll.Stop()
         }
-    })
-    $window.Add_MouseRightButtonUp({ $window.Close() })
-    $frame = [Windows.Threading.DispatcherFrame]::new()
-    $window.Add_Closed({ $frame.Continue = $false })
-    $timer = [Windows.Threading.DispatcherTimer]::new()
-    $timer.Interval = [TimeSpan]::FromSeconds(7)
-    $timer.Add_Tick({ $window.Close() })
-    $poll = [Windows.Threading.DispatcherTimer]::new()
-    $poll.Interval = [TimeSpan]::FromMilliseconds(100)
-    $poll.Add_Tick({
-        if (Complete-ChimeSpeech $speech $channels $Job $ticket) { $poll.Stop() }
-    })
-    try {
-        $window.Show()
-        if ($Job.id) {
-            $channels.desktop = 'ok'
-            Save-ChimeReceipt $Job $channels
-        }
-        $timer.Start()
-        if ($speech) { $poll.Start() }
-        [Windows.Threading.Dispatcher]::PushFrame($frame)
+        return $window.Tag
     } finally {
-        $timer.Stop()
-        $poll.Stop()
+        $position.ReleaseMutex()
+        $position.Dispose()
     }
-    return $window.Tag
 }
 
 function Start-ChimeSpeech {
-    param([string]$Language, [string]$Text, [int]$Volume, [switch]$Async)
+    param([string]$Language, [string]$Text, [int]$Volume, [switch]$Async, [string]$VoiceName, [int]$Rate)
 
     Add-Type -AssemblyName System.Speech
     $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
     $prompt = $null
     try {
         $voice = $synth.GetInstalledVoices() | Where-Object {
-            $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $Language
+            $_.Enabled -and (($_.VoiceInfo.Name -eq $VoiceName -and $VoiceName) -or
+                (-not $VoiceName -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $Language))
         } | Select-Object -First 1
         if (-not $voice) { throw 'No matching Windows voice installed.' }
         $synth.SelectVoice($voice.VoiceInfo.Name)
         $synth.Volume = $Volume
+        $synth.Rate = $Rate
         if ($Async) {
             $prompt = $synth.SpeakAsync($Text)
             return @{ synth = $synth; prompt = $prompt }
@@ -264,11 +348,7 @@ function Invoke-ChimeWorker {
     $notice = $Job.notice
     $directory = if ($notice.chimeProject) { $notice.chimeProject } else { $notice.cwd }
     $projectName = if ($Job.label) { $Job.label } else { [IO.Path]::GetFileName($directory) }
-    $titles = if ($Job.language -eq 'en') {
-        @{ complete = 'Task complete'; approval = 'Approval requested'; question = 'Waiting for your reply' }
-    } else {
-        @{ complete = '任务已完成'; approval = '等待你审批'; question = '等待你回复' }
-    }
+    $titles = Get-ChimeTitles $Job.language
     $title = $titles[$notice.kind]
     $speech = $null
     $ticket = $null
@@ -304,7 +384,8 @@ function Invoke-ChimeWorker {
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
         if ($Job.spoken) { $spokenName = $Job.spoken }
         try {
-            $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async
+            $text = Format-ChimeSpeech $Job $spokenName $title
+            $speech = Start-ChimeSpeech $Job.language $text $Job.voiceVolume -Async -VoiceName $Job.voiceName -Rate $Job.rate
             $speech.clock = [Diagnostics.Stopwatch]::StartNew()
         }
         catch { $channels.voice = 'error' }
@@ -337,6 +418,11 @@ function Start-ChimeNotification {
     if (-not ($Settings.desktop -or $voice -or $ring -or $delay)) { return }
 
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
+    $summary = ''
+    if ($Kind -eq 'complete' -and $Settings.showSummary -eq $true) {
+        $short = ([string]$Notification.'last-assistant-message' -replace '\s+', ' ').Trim()
+        $summary = $short.Substring(0, [Math]::Min(100, $short.Length))
+    }
     $job = @{
         id = $delivery.id
         label = $delivery.label
@@ -344,6 +430,15 @@ function Start-ChimeNotification {
         ring = $ring
         clip = $delivery.clip
         merge = $Settings.mergeComplete -eq $true
+        template = $Settings.("voice" + $Kind)
+        voiceName = $Settings.voiceName
+        voiceVolume = $delivery.voiceVolume
+        rate = [int]$Settings.voiceRate
+        width = $Settings.cardWidth
+        seconds = $Settings.cardSeconds
+        keepWaiting = $Settings.keepWaiting
+        durationMs = $delivery.durationMs
+        summary = $summary
         voice = $voice
         language = if ($Settings.language -eq 'en') { 'en' } else { 'zh' }
         volume = $Volume
@@ -388,21 +483,36 @@ if ($TestChannel -or $ChimeDispatch) {
     . (Join-Path $PSScriptRoot 'chime-audio.ps1')
 }
 if ($TestChannel) {
-    if ($TestChannel -eq 'voice') {
+    $settingsPath = Join-Path $chimeDirectory 'settings.json'
+    $settings = $null
+    if ([IO.File]::Exists($settingsPath)) { $settings = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json }
+    $project = $settings.projects | Where-Object { $_.path -eq $TestProject } | Select-Object -First 1
+    $name = [IO.Path]::GetFileName($TestProject)
+    if ($project.displayName) { $name = $project.displayName }
+    if (-not $name) { $name = 'Codex Chime' }
+    $job = @{
+        width = $settings.cardWidth
+        seconds = $settings.cardSeconds
+        durationMs = 86000
+        language = $TestLanguage
+    }
+    if ($TestChannel -eq 'all') {
+        $sound = $settings.events.complete.sound
+        if (-not $sound) { $sound = 'complete' }
+        Play-ChimeSound $sound 70
+    }
+    if ($TestChannel -in @('voice','all')) {
         $text = if ($TestLanguage -eq 'en') { 'Codex Chime. Voice alert test.' } else { '叮咚，语音播报测试。' }
         if ($TestKind) {
-            $settingsPath = Join-Path $chimeDirectory 'settings.json'
-            if ([IO.File]::Exists($settingsPath)) {
-                $settings = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json
-                $project = $settings.projects | Where-Object { $_.path -eq $TestProject } | Select-Object -First 1
-            }
-            $name = [IO.Path]::GetFileName($TestProject)
-            if ($project.displayName) { $name = $project.displayName }
+            $job.template = $settings.("voice" + $TestKind)
             if ($project.spokenName) { $name = $project.spokenName }
-            $text = if ($TestLanguage -eq 'en') { "$name, Task complete" } else { "$name，任务已完成" }
+            $titles = Get-ChimeTitles $TestLanguage
+            $text = Format-ChimeSpeech $job $name $titles[$TestKind]
         }
-        Start-ChimeSpeech $TestLanguage $text 75
-    } else {
+        $level = if ($null -ne $settings.voiceVolume) { [int]$settings.voiceVolume } else { 75 }
+        Start-ChimeSpeech $TestLanguage $text $level -VoiceName $settings.voiceName -Rate ([int]$settings.voiceRate)
+    }
+    if ($TestChannel -in @('desktop','all')) {
         $title = if ($TestLanguage -eq 'en') { 'Test notification' } else { '桌面通知测试' }
         $hint = if ($TestLanguage -eq 'en') { 'Click to return to VS Code' } else { '点击返回对应的 VS Code 窗口' }
         $unavailable = if ($TestLanguage -eq 'en') { 'No unique VS Code window found' } else { '未找到唯一匹配的 VS Code 窗口' }

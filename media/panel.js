@@ -33,8 +33,8 @@ const text = {
     spokenName: ['语音朗读名', 'Spoken name'],
     testName: ['试听项目名', 'Test name'],
     projectMute: ['暂停 30 分钟', 'Pause for 30 min'],
-    projectMuteHint: ['仅暂停此项目的完成音', 'Pause this project’s completion sound'],
-    projectMuted: ['此项目的完成音已暂停至', 'Completion sound paused until'],
+    projectMuteHint: ['暂停此项目的完成提醒', 'Pause completion alerts for this project'],
+    projectMuted: ['此项目的完成提醒已暂停至', 'Completion alerts paused until'],
     cardLabel: ['卡片', 'Card'],
     voiceLabel: ['语音', 'Voice'],
     soundLabel: ['铃声', 'Sound'],
@@ -61,7 +61,21 @@ const text = {
     approval: ['等待审批', 'Approval'],
     question: ['等待回复', 'Question'],
     voice: ['语音播报', 'Voice alerts'],
-    voiceHint: ['使用与界面语言匹配的本机语音，读出项目名称和提醒类型。', 'Read the project name and event using a local voice in the selected language.'],
+    voiceHint: ['用 Windows 本机语音朗读项目提醒。', 'Read alerts aloud with an installed Windows voice.'],
+    voiceOptions: ['音色、语速和播报文案', 'Voice, speed and phrases'],
+    voiceName: ['朗读声音', 'Voice'],
+    voiceDefault: ['跟随界面语言', 'Match interface language'],
+    voiceRate: ['语速', 'Speed'],
+    voiceVolume: ['朗读音量', 'Voice volume'],
+    voiceTokens: ['可用变量为 {project} 项目、{event} 事件、{duration} 耗时、{time} 时间。留空恢复默认，每项最多 200 字。', 'Use {project}, {event}, {duration} and {time}. Leave empty for the default phrase. Limit 200 characters.'],
+    tryVoice: ['试读', 'Test'],
+    ring: ['响铃', 'Play chime'],
+    cardOptions: ['卡片大小和显示方式', 'Card size and behavior'],
+    cardWidth: ['卡片宽度', 'Card width'],
+    cardSeconds: ['显示时长', 'Display time'],
+    keepWaiting: ['延长审批和回复卡片的显示时间', 'Keep approval and question cards visible for longer'],
+    showSummary: ['完成卡片显示回复摘要', 'Show a summary on completion cards'],
+    summaryHint: ['摘要可能包含项目内容，屏幕共享时其他人也能看到。', 'Summaries may reveal project details during screen sharing.'],
     preview: ['试听', 'Play'],
     single: ['单音', 'Single'],
     pair: ['双音', 'Double'],
@@ -84,7 +98,7 @@ const text = {
     focusModeHint: ['关闭完成铃声和语音，保留审批和回复提醒。', 'Mute completion audio and keep approval and question alerts.'],
     silentHint: ['暂停全部提醒。', 'Pause all alerts.'],
     followDnd: ['跟随 Windows 免打扰', 'Follow Windows Do Not Disturb'],
-    followDndHint: ['按系统免打扰状态暂停提醒。', 'Pause alerts when Windows Do Not Disturb is active.'],
+    followDndHint: ['在支持读取免打扰状态的 Windows 上，跟随系统暂停提醒。', 'Pause alerts when Windows reports Do Not Disturb is active.'],
     quietHours: ['定时免打扰', 'Quiet hours'],
     quietStart: ['免打扰开始时间', 'Start of quiet hours'],
     quietEnd: ['免打扰结束时间', 'End of quiet hours'],
@@ -129,7 +143,7 @@ const text = {
     disabled: ['提醒已关闭', 'Alerts off'],
     duplicate: ['重复事件', 'Duplicate'],
     error: ['播放失败', 'Playback failed'],
-    silent: ['音量为零', 'Zero volume'],
+    silent: ['通道静音', 'Channels muted'],
     pending: ['仍在等待回复', 'Awaiting input'],
     short: ['短任务静音', 'Short turn'],
     focus: ['前台静音', 'In focus'],
@@ -157,9 +171,20 @@ const text = {
     environment: ['运行环境', 'Runtime'],
     testDesktop: ['测试桌面通知', 'Test desktop alert'],
     testSpeech: ['试听语音', 'Test voice'],
+    testAll: ['完整测试', 'Test all channels'],
+    allRunning: ['正在测试铃声、语音和桌面卡片…', 'Testing sound, speech and desktop card…'],
+    allDone: ['完整测试已结束。', 'Channel test finished.'],
+    allFailure: ['完整测试未通过，请分别检查各提醒方式。', 'Check each channel separately to identify the issue.'],
+    exportDiagnostics: ['导出诊断', 'Export diagnostics'],
+    output: ['音频输出', 'Audio output'],
+    queue: ['待播放数量', 'Queued alerts'],
+    lastEvent: ['最近事件', 'Last event'],
+    lastError: ['最近错误', 'Last error'],
+    none: ['暂无', 'None'],
     cardRunning: ['请点击测试卡片，检查能否回到当前项目。', 'Click the test card to return to this project.'],
     speechRunning: ['正在播放测试语音…', 'Playing the test voice…'],
     testBusy: ['上一项测试进行中，稍后再试。', 'A test is already running. Try again shortly.'],
+    saveTimeout: ['未能确认设置已保存，请重试。', 'Could not confirm the save. Please try again.'],
     activated: ['已返回项目窗口。', 'The project window is in front.'],
     dismissed: ['卡片已关闭。再次测试时可点击卡片检查窗口跳转。', 'Card dismissed. Click the card during a test to check window switching.'],
     noTarget: ['已显示卡片，但无法定位或切换到唯一的项目窗口。', 'Card shown. A unique project window could not be activated.'],
@@ -186,6 +211,7 @@ let taskFilter = 'all';
 let activePreview;
 const t = key => text[key][language === 'en' ? 1 : 0];
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
+const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const clock = at => new Date(at).toLocaleTimeString(document.documentElement.lang,
     { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -217,8 +243,15 @@ function localize(locale) {
         row.querySelector('h2').textContent = t(kind);
         row.querySelector('select').setAttribute('aria-label', t(kind) + ' · ' + t('sounds'));
         row.querySelector('[type=range]').setAttribute('aria-label', t(kind) + ' · ' + t('volume'));
-        row.querySelector('[type=checkbox]').setAttribute('aria-label', t(kind) + ' · ' + t('alert'));
+        row.querySelector('.toggle input').setAttribute('aria-label', t(kind) + ' · ' + t('alert'));
+        row.querySelector('.ring input').setAttribute('aria-label', t(kind) + ' · ' + t('ring'));
         row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + t(kind));
+    }
+    for (const field of templates) {
+        byId(field).placeholder = language === 'en' ? '{project}, {event}' : '{project}，{event}';
+    }
+    for (const button of document.querySelectorAll('#voiceOptions [data-kind]')) {
+        button.setAttribute('aria-label', t('tryVoice') + ' · ' + t(button.dataset.kind));
     }
 }
 
@@ -240,7 +273,7 @@ for (const field of ['displayName', 'spokenName']) {
     const input = byId(field);
     input.oninput = previewNames;
     input.onchange = () => {
-        const value = input.value.trim();
+        const value = input.value.replace(/[\x00-\x1f]/g, '').trim();
         pendingEdits.set(field, value);
         send('project', { scope: projectPath, field, value });
     };
@@ -253,10 +286,12 @@ function createRow(kind, symbol) {
     const sendEdit = (field, value) => send('event', { kind, field, value });
     const sound = row.querySelector('select');
     const volume = row.querySelector('[type=range]');
-    const enabled = row.querySelector('[type=checkbox]');
+    const enabled = row.querySelector('.toggle input');
+    const ring = row.querySelector('.ring input');
     const play = row.querySelector('button');
     sound.onchange = () => sendEdit('sound', sound.value);
     enabled.onchange = () => sendEdit('enabled', enabled.checked);
+    ring.onchange = () => sendEdit('ring', ring.checked);
     volume.oninput = () => { row.querySelector('output').textContent = volume.value + '%'; };
     volume.onchange = () => sendEdit('volume', Number(volume.value));
     play.onclick = () => {
@@ -317,13 +352,14 @@ function updateSounds(settings, scope) {
             row.querySelector('output').textContent = rule.volume + '%';
         }
         row.querySelector('.play').disabled = rule.volume === 0;
-        row.querySelector('[type=checkbox]').checked = rule.enabled;
+        row.querySelector('.toggle input').checked = rule.enabled;
+        row.querySelector('.ring input').checked = rule.ring !== false;
         row.classList.toggle('inactive', !rule.enabled);
     }
 }
 
-function updateRules(settings) {
-    for (const key of ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete']) {
+function updateRules(settings, diagnostics) {
+    for (const key of ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting']) {
         byId(key).checked = settings[key] || false;
     }
     byId('focusWaitRule').hidden = !settings.focusQuiet;
@@ -337,6 +373,34 @@ function updateRules(settings) {
     byId('scheduleHint').textContent = t('quietHint') + (overnight ? ' · ' + t('overnight') : '');
     if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
     byId('repeatSeconds').value = settings.repeatSeconds || 0;
+    for (const field of ['cardWidth', 'cardSeconds']) {
+        if (document.activeElement !== byId(field)) byId(field).value = settings[field];
+    }
+    const voices = [['', t('voiceDefault')]];
+    for (const voice of diagnostics?.voices || []) {
+        voices.push([voice.name, [voice.name, voice.language].filter(Boolean).join(' · ')]);
+    }
+    const selected = settings.voiceName || '';
+    if (selected && !voices.some(([name]) => name === selected)) {
+        voices.push([selected, selected + ' · ' + t('unavailable')]);
+    }
+    setOptions(byId('voiceName'), voices, selected);
+    byId('voiceName').title = byId('voiceName').selectedOptions[0].text;
+    for (const field of ['voiceRate', 'voiceVolume']) {
+        const control = byId(field);
+        if (!control.matches(':active')) {
+            control.value = settings[field];
+            updateVoiceLevel(control);
+        }
+    }
+    for (const field of ['voiceRate', 'voiceVolume', 'voiceName']) {
+        if (pendingEdits.get(field) === settings[field]) pendingEdits.delete(field);
+    }
+    for (const field of templates) syncText(field, settings[field] || '');
+}
+
+function updateVoiceLevel(control) {
+    control.nextElementSibling.textContent = control.value + (control.id === 'voiceVolume' ? '%' : '');
 }
 
 function appendRow(parent, values, status) {
@@ -375,7 +439,12 @@ function historyRow(entry, time, played, task = false) {
     row.append(element('div', 'glyph', events[entry.event].symbol), info);
     if (task) {
         row.classList.toggle('unread', !!entry.unread);
-        if (entry.pending) info.append(element('span', 'pending', t('waiting')));
+        if (entry.pending) {
+            const minutes = Math.max(0, Math.floor((Date.now() - entry.at) / 60000));
+            const en = document.documentElement.lang === 'en';
+            const elapsed = minutes ? minutes + (en ? ' min' : ' 分钟') : (en ? '<1 min' : '不足 1 分钟');
+            info.append(element('span', 'pending', t('waiting') + ' · ' + elapsed));
+        }
         if (failed) info.append(element('span', 'failed', reason));
         const actions = document.createElement('div');
         actions.className = 'actions';
@@ -481,6 +550,13 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
         }
         const missing = diagnostics.missing;
         appendRow(env, [t('soundsCheck'), missing ? t('broken') + ' (' + missing + ')' : t('available')], missing ? 'warning' : 'ok');
+        appendRow(env, [t('output'), t(diagnostics.output ? 'available' : 'unavailable')], diagnostics.output ? 'ok' : 'warning');
+        appendRow(env, [t('queue'), String(diagnostics.queue ?? 0)], '');
+        const { lastEvent, lastError } = diagnostics;
+        const eventLabel = lastEvent && [clock(lastEvent.at), lastEvent.project, t(lastEvent.event)].filter(Boolean).join(' · ');
+        const errorLabel = lastError && [clock(lastError.at), Object.hasOwn(text, lastError.reason) ? t(lastError.reason) : lastError.reason].join(' · ');
+        appendRow(env, [t('lastEvent'), eventLabel || t('none')], 'details');
+        appendRow(env, [t('lastError'), errorLabel || t('none')], lastError ? 'details warning' : 'details');
     }
     env.hidden = !diagnostics;
     byId('runtime').textContent = connection.runtimeScript ? t('runtime') + ' · ' + connection.runtimeScript : '';
@@ -526,7 +602,7 @@ window.addEventListener('message', ({ data }) => {
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
     updateSounds(settings, scope);
-    if (tab === 'rules') updateRules(settings);
+    updateRules(settings, data.diagnostics);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
         entries = data.entries;
@@ -543,11 +619,20 @@ for (const button of document.querySelectorAll('[data-channel]')) {
         for (const item of document.querySelectorAll('[data-channel]')) item.disabled = true;
         const { channel, kind } = button.dataset;
         byId(testOutput).textContent = '';
-        testOutput = button.closest('#project') ? 'projectResult' : 'testResult';
-        testStatus = channel === 'desktop' ? 'cardRunning' : 'speechRunning';
+        testOutput = button.closest('#project') ? 'projectResult' : button.closest('#voiceOptions') ? 'voiceResult' : 'testResult';
+        testStatus = { desktop: 'cardRunning', voice: 'speechRunning', all: 'allRunning' }[channel];
         byId(testOutput).textContent = t(testStatus);
-        if (pendingEdits.size) pendingTest = { channel, kind };
-        else send('testChannel', { channel, kind });
+        if (!pendingEdits.size) return send('testChannel', { channel, kind });
+        const test = { channel, kind };
+        pendingTest = test;
+        setTimeout(() => {
+            if (pendingTest !== test) return;
+            pendingTest = undefined;
+            pendingEdits.clear();
+            testStatus = 'saveTimeout';
+            byId(testOutput).textContent = t(testStatus);
+            for (const item of document.querySelectorAll('[data-channel]')) item.disabled = false;
+        }, 4000);
     };
 }
 for (const button of document.querySelectorAll('[data-tab]')) {
@@ -566,16 +651,20 @@ for (const button of document.querySelectorAll('[data-task]')) {
     };
 }
 for (const field of ['language', 'voice', 'desktop', 'focusQuiet', 'minSeconds', 'repeatSeconds',
-    'mode', 'focusWait', 'followDnd', 'mergeComplete', 'quietStart', 'quietEnd']) {
+    'mode', 'focusWait', 'followDnd', 'mergeComplete', 'quietStart', 'quietEnd',
+    'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardWidth', 'cardSeconds', 'keepWaiting', 'showSummary']) {
     const control = byId(field);
+    if (control.type === 'range') control.oninput = () => updateVoiceLevel(control);
     control.onchange = () => {
         let value = control.value;
         if (control.type === 'checkbox') value = control.checked;
         if (field === 'repeatSeconds') value = Number(value);
-        if (field === 'minSeconds') {
-            value = Math.min(300, Math.max(0, Math.round(Number(value))));
+        if (control.type === 'number' || control.type === 'range') {
+            value = Math.min(Number(control.max), Math.max(Number(control.min), Math.round(Number(value))));
             control.value = value;
         }
+        if (templates.includes(field)) value = value.trim();
+        if (field.startsWith('voice') && field !== 'voice') pendingEdits.set(field, value);
         send('policy', { field, value });
     };
 }
@@ -584,5 +673,5 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 byId('theme').onchange = event => send('theme', { value: event.target.value });
 byId('refresh').onclick = () => send('check');
-for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export']) byId(id).onclick = () => send(id);
+for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export', 'exportDiagnostics']) byId(id).onclick = () => send(id);
 send('ready');

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { install, uninstall } = require('../integration');
 const { packSounds, unpackSounds } = require('../soundpack');
-const { readSettings, updateSettings, checkWave, builtins } = require('../settings');
+const { readSettings, updateSettings, checkWave, builtins, history, markRead, validPolicy } = require('../settings');
 
 function temp(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-test-'));
@@ -67,13 +67,45 @@ test('themes are portable and custom files are validated before importing', t =>
         checkWave(path.resolve(__dirname, '..', relative));
     }
     events.complete.sound = path.resolve(__dirname, '../sounds/wood.wav');
+    events.approval.ring = false;
     const pack = packSounds(events);
     assert.ok(!pack.includes('wood.wav'));
     fs.writeFileSync(file, pack);
     const imported = unpackSounds(file, home);
+    assert.equal(imported.approval.ring, false);
     assert.deepEqual(fs.readFileSync(imported.complete.sound), fs.readFileSync(events.complete.sound));
     const modified = JSON.parse(pack);
     modified.events.complete.sound = '../untrusted.wav';
     fs.writeFileSync(file, JSON.stringify(modified));
     assert.throws(() => unpackSounds(file, home));
+});
+
+test('read state and pending state are independent, including across reloads', t => {
+    const dir = temp(t);
+    const id = require('node:crypto').randomUUID();
+    const folder = path.join(dir, 'receipts');
+    fs.mkdirSync(folder);
+    const item = { id, at: Date.now(), reason: 'played', event: 'question' };
+    fs.writeFileSync(path.join(dir, 'history.jsonl'), JSON.stringify(item));
+    fs.writeFileSync(path.join(folder, id + '.ref'), '{"waiting":true}');
+    assert.equal(history(dir)[0].unread, true);
+    markRead(dir, id);
+    assert.equal(history(dir)[0].pending, true);
+    assert.equal(history(dir)[0].unread, false);
+    fs.writeFileSync(path.join(folder, id + '.done'), '');
+    assert.equal(history(dir)[0].pending, false);
+});
+
+test('upgrade keeps existing focus rules and validates new controls', t => {
+    const dir = temp(t);
+    fs.writeFileSync(path.join(dir, 'settings.json'), '{"focusQuiet":true,"voiceRate":30,"cardSeconds":0}');
+    const settings = readSettings(dir);
+    assert.equal(settings.focusWait, true);
+    assert.equal(settings.voiceRate, 0);
+    assert.equal(settings.cardSeconds, 7);
+    assert.equal(settings.showSummary, false);
+    assert.equal(validPolicy('quietStart', '23:30'), true);
+    assert.equal(validPolicy('quietStart', '24:01'), false);
+    assert.equal(validPolicy('voiceComplete', '{project} - {event}'), true);
+    assert.equal(validPolicy('cardWidth', 521), false);
 });

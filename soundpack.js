@@ -14,7 +14,7 @@ function packSounds(events) {
             id = createHash('sha256').update(bytes).digest('hex');
             audio[id] = bytes.toString('base64');
         }
-        rules[name] = { enabled, volume, sound: id };
+        rules[name] = { enabled, volume, sound: id, ring: events[name].ring !== false };
     }
     return JSON.stringify({ format: 'codex-chime/1', events: rules, audio }, null, 2);
 }
@@ -30,7 +30,7 @@ function unpackSounds(file, directory) {
         const { enabled, volume, sound } = pack.events?.[name] || {};
         if (typeof enabled !== 'boolean' || !Number.isInteger(volume) || volume < 0 || volume > 100
             || typeof sound !== 'string') throw invalid;
-        imported[name] = { enabled, volume, sound };
+        imported[name] = { enabled, volume, sound, ring: pack.events[name].ring !== false };
         if (builtins.includes(sound)) continue;
         if (!/^[0-9a-f]{64}$/.test(sound) || typeof pack.audio?.[sound] !== 'string') throw invalid;
         const bytes = Buffer.from(pack.audio[sound], 'base64');

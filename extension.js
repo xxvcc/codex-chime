@@ -14,6 +14,7 @@ const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const { trackWorkspace } = require('./workspace');
+const { inspectAudio, diagnosticReport } = require('./diagnostics');
 
 function translatedIssue(message, language) {
     if (language !== 'en' || !message || !/[\u4e00-\u9fff]/.test(message)) return message;
@@ -46,28 +47,6 @@ async function pickMute(en) {
     return picked?.minutes;
 }
 
-async function inspectAudio(settings) {
-    const localFiles = new Set();
-    for (const group of [settings, ...settings.projects]) {
-        for (const { sound } of Object.values(group.events)) {
-            if (!builtins.includes(sound)) localFiles.add(sound);
-        }
-    }
-    const missing = [...localFiles].filter(file => !fs.existsSync(file)).length;
-    const result = { powershell: fs.existsSync(powershell), voice: false, missing };
-    if (!result.powershell) return result;
-    try {
-        const probe = 'Add-Type -AssemblyName System.Speech\n' +
-            '$synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()\n' +
-            '$synth.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { $_.VoiceInfo.Culture.Name }\n' +
-            '$synth.Dispose()';
-        const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', probe],
-            { windowsHide: true, timeout: 5000 });
-        result.voice = stdout.toLowerCase().split(/\s+/).some(name => name.startsWith(settings.language + '-'));
-    } catch { /* Keep other checks available if speech is not installed. */ }
-    return result;
-}
-
 async function preview(context, kind, project) {
     const player = path.join(context.extensionPath, 'codex-sound.ps1');
     const args = ['-NoProfile', '-NonInteractive', '-File', player, '-Signal', signals[kind], '-Preview'];
@@ -92,13 +71,15 @@ async function testChannel(context, channel, language, selected, kind) {
     if (project) args.push('-TestProject', project);
     if (kind) args.push('-TestKind', kind);
     try {
-        const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 20000 });
+        const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 95000 });
+        if (channel === 'all') return 'allDone';
         if (channel === 'voice') return 'speechDone';
         const result = stdout.trim();
         if (result === 'activated') return 'activated';
         if (result === 'dismissed') return 'dismissed';
         return 'noTarget';
     } catch {
+        if (channel === 'all') return 'allFailure';
         return channel === 'voice' ? 'speechFailure' : 'cardFailure';
     }
 }
@@ -166,7 +147,7 @@ function activate(context) {
         const codex = vscode.extensions.getExtension('openai.chatgpt');
         const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
         const executable = codex && path.join(codex.extensionPath, 'bin', 'windows-' + arch, 'codex.exe');
-        const [checked, audio] = await Promise.all([checkHooks(executable, home, connection.script), inspectAudio(settings)]);
+        const [checked, audio] = await Promise.all([checkHooks(executable, home, connection.script), inspectAudio(settings, directory, powershell)]);
         if (id !== request) return;
         trust = checked;
         diagnostics = audio;
@@ -193,8 +174,8 @@ function activate(context) {
             checkWave(value);
         } else if (field === 'sound' && !builtins.includes(value)) return;
         else if (field === 'volume' && (!Number.isInteger(value) || value < 0 || value > 100)) return;
-        else if (field === 'enabled' && typeof value !== 'boolean') return;
-        if (!['volume', 'enabled', 'sound'].includes(field)) return;
+        else if (['enabled', 'ring'].includes(field) && typeof value !== 'boolean') return;
+        if (!['volume', 'enabled', 'sound', 'ring'].includes(field)) return;
         await edit(next => {
             const target = selected ? next.projects.find(item => item.path === selected) : next;
             if (target) target.events[kind][field] = value;
@@ -326,7 +307,7 @@ function activate(context) {
             case 'openEntry': {
                 const ref = reference(directory, message.id);
                 if (!ref?.route || !await workspace.open(ref.route)) {
-                    vscode.window.showWarningMessage(tr('原窗口已关闭或无法定位。', 'The originating window is unavailable.'));
+                    panel?.webview.postMessage({ type: 'testResult', result: 'openFailed' });
                 }
                 return;
             }
@@ -359,8 +340,22 @@ function activate(context) {
                 try { await preview(context, message.kind, scope); }
                 finally { panel?.webview.postMessage({ type: 'played', kind: message.kind }); }
                 return;
+            case 'exportDiagnostics': {
+                const file = await vscode.window.showSaveDialog({
+                    defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-diagnostics.json')),
+                    filters: { JSON: ['json'] }
+                });
+                if (!file) return;
+                await diagnose();
+                const report = diagnosticReport({
+                    version: context.extension.packageJSON.version, connection, trust,
+                    diagnostics, settings, workspace: workspace.current()
+                });
+                await vscode.workspace.fs.writeFile(file, Buffer.from(JSON.stringify(report, null, 2) + '\n'));
+                return;
+            }
             case 'testChannel': {
-                if (!['desktop', 'voice'].includes(message.channel)) return;
+                if (!['desktop', 'voice', 'all'].includes(message.channel)) return;
                 if (testing) return panel?.webview.postMessage({ type: 'testResult', result: 'testBusy' });
                 testing = true;
                 const source = panel;
@@ -404,6 +399,11 @@ function activate(context) {
     }
 
     refresh();
+    if (settings) {
+        inspectAudio(settings, directory, powershell).then(info => {
+            if (!diagnostics) { diagnostics = info; refresh(); }
+        }).catch(() => {});
+    }
     const files = ['settings.json', 'history.jsonl', 'receipts'].map(file => path.join(directory, file));
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);

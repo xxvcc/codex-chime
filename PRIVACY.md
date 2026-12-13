@@ -2,22 +2,52 @@
 
 ## 中文
 
-Codex Chime 在本机处理提醒。扩展本身不提供遥测、远程推送或云同步。VS Code、Codex 及用户已有的通知程序各自遵循其配置。
+Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云同步。VS Code、Codex 和其他通知程序各自遵循其配置。
 
-- **事件处理**。Codex 会向通知命令传递事件，其中可能有输入和回复。Chime 从会话首行及当前轮次的相关记录判断来源、耗时和等待状态，处理时可能读取提问及回复内容。程序在本机内存中解析，提醒历史仅保存时间、事件、目录名和结果。Windows 可按本机审计策略记录程序命令行。
-- **存储**。默认目录为 `%USERPROFILE%\.codex`，设置 CODEX_HOME 后以该值为准。其下 `codex-chime` 目录保存 settings.json（包括项目与音频路径）、history.jsonl（最近 100 条）、recent-turns.txt 和 recent-prompts.txt（用于去重的摘要及时间）、导入的声音及托管运行文件。导出的音效包包含自选音频，请按需分享。
-- **项目识别**。扩展在 `codex-chime/workspaces` 下按扩展宿主进程号临时保存本地单文件夹路径。提醒脚本在本机核对进程名、父子关系和启动时间，识别发起任务的窗口。正常退出时移除对应记录，异常退出的过期记录由后续启动清理。
-- **可选提醒**。前台识别和点击跳转在本机检查可见窗口标题和对应进程。桌面卡片和语音可显示或读出项目目录名与事件类型。延时提醒使用短时后台进程，以事件标识重新核对等待状态。
-- **移除**。在提醒记录中可以清空列表。要完全停止扩展接入，先在接入检查中撤销本扩展新增的配置，再卸载扩展。已有的外部接入需由原配置管理。确认已停止使用后可自行移除 codex-chime 数据目录。配置备份与原 config.toml 同目录，可能包含用户私有配置，请妥善保管。
+Codex 传来的事件可能包含输入和回复。Chime 读取本机会话元数据和相关轮次记录，判断任务来源、耗时和等待状态。**回复摘要默认关闭**。开启后，Chime 截取一小段回复用于完成卡片显示，摘要不写入 Chime 提醒记录。卡片和语音可能透露项目名称及事件类型。Windows 审计策略可能记录进程命令行。
+
+### 本地存储与窗口跳转
+
+数据保存在 `CODEX_HOME` 下的 `codex-chime` 目录，默认路径为 `%USERPROFILE%\.codex\codex-chime`。
+
+| 文件或目录 | 数据及用途 |
+|---|---|
+| `settings.json` | 项目与音频路径、显示名和朗读名、声音、播报文案及提醒规则。导入的音频和扩展托管的运行文件也保存在本机。 |
+| `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态，以及能识别到的活动 Codex 会话 ID。正常退出时移除，下次启动时检查失效记录。 |
+| `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、事件类型、耗时和通道结果。 |
+| `receipts/` | 按事件保存通道结果、已读和处理状态。用于跳转或检查待处理事项的引用文件可含项目路径、窗口和宿主信息、会话 ID、轮次 ID、工具调用 ID。待处理状态最多跟踪 24 小时，引用文件随对应历史记录清理。 |
+| `recent-turns.txt`、`recent-prompts.txt`、`queue/` | 去重用的哈希值和时间信息，以及协调播放顺序的临时文件。 |
+
+识别来源时，Chime 在本机核对进程名、父子关系和启动时间，必要时读取可见窗口标题。跨窗口跳转使用本机 Windows 命名管道传递宿主、窗口、会话和事件标识及项目路径。原宿主核对身份与工作区路径后才尝试打开对应会话。
+
+### 导出与清理
+
+- **接入检查 → 导出诊断** 仅导出版本、开关、状态码和计数。项目名、路径、会话标识、消息正文、音色名称和原始错误文本均排除。另行导出的音效包包含自选音频。
+- **任务中心 → 诊断记录 → 清空记录** 删除提醒历史和对应的回执、跳转引用、已读及处理标记。设置和用于防止重复播放的缓存单独保存。
+- 卸载前在 **接入检查** 中撤销 Chime 新增的接入。外部转发脚本需单独管理。各入口停用后，可移除 `codex-chime` 数据目录。配置备份与原 `config.toml` 同目录，可能包含私有配置。
 
 ## English
 
-Chime handles notifications locally, without analytics or cloud sync. Codex, VS Code and separately configured notifiers follow their own settings. Codex may pass input and replies in event payloads. Chime reads session metadata and relevant current-turn records, including questions and replies, to check turn status in memory. Windows audit policies may log process arguments.
+Codex Chime processes alerts locally without telemetry, remote push or cloud sync. VS Code, Codex and other notifiers follow their own settings.
 
-Data lives under `codex-chime` in CODEX_HOME, which defaults to `%USERPROFILE%\.codex`. Stored data includes preferences, project and audio paths, imported WAV files, the managed player, recent event digests and timestamps, and up to 100 history entries containing time, event, project folder name and result. Theme exports include selected audio.
+Codex events may contain user input and replies. Chime reads local session metadata and relevant turn records to determine origin, duration and pending status. **Reply summaries are off by default.** When enabled, a short excerpt appears on the completion card only. Chime excludes it from alert history. Cards and speech can reveal project names and event types. Windows audit policies may log process arguments.
 
-For a single local folder, the extension temporarily stores its path in `codex-chime/workspaces` under the extension host process ID. The player checks local process names, parent IDs and start times to identify the originating window. The extension removes entries on normal exit and checks for abandoned entries on startup.
+### Local storage and navigation
 
-Optional focus features inspect local window titles and processes. Cards and speech can reveal project names and event types. A reminder worker temporarily passes event identifiers to recheck pending status.
+Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFILE%\.codex\codex-chime`.
 
-Clear history in the panel. Disconnect before uninstalling. After retiring all integrations, you can remove the codex-chime data folder. Config backups next to config.toml may contain private settings. Keep them private.
+| File or directory | Contents and purpose |
+|---|---|
+| `settings.json` | Project and audio paths, display and spoken names, sounds, speech templates and alert rules. Imported audio and the managed player also reside locally. |
+| `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and the active Codex session ID when available. Chime removes entries on normal exit and checks for stale entries at startup. |
+| `history.jsonl` | The latest 100 events with ID, time, project label, name source, event type, duration and channel results. |
+| `receipts/` | Per-event delivery results and read and resolution markers. References for navigation and pending checks may include project paths, window and host information, session IDs, turn IDs and tool call IDs. Pending checks last up to 24 hours. References are removed with their corresponding history entries. |
+| `recent-turns.txt`, `recent-prompts.txt`, `queue/` | Hashes and timing data for deduplication, plus temporary playback coordination files. |
+
+Chime checks local process names, parent relationships and start times and may inspect visible window titles. Cross-window navigation uses a local Windows named pipe to pass host, window, session and event identifiers and the project path. The original host checks its identity and workspace membership before attempting to open the conversation.
+
+### Export and cleanup
+
+- **Setup → Export diagnostics** includes version, switches, status codes and counts. It excludes project names, paths, session IDs, message text, voice names and raw error text. Separately exported sound packs include selected audio.
+- **Tasks → Diagnostic log → Clear history** removes history and the corresponding delivery receipts, navigation references, read and resolution markers. Settings and deduplication caches are stored separately.
+- Disconnect from **Setup** before uninstalling. Manage external forwarding scripts separately. Once all integrations have stopped, you can remove the `codex-chime` data directory. Backups alongside `config.toml` may contain private settings.

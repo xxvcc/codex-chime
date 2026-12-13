@@ -114,10 +114,71 @@
         <div><label for="desktop" data-text="desktop"></label><p data-text="desktopHint"></p></div>
         <label class="toggle"><input id="desktop" type="checkbox"><span></span></label>
       </div>
+      <details id="cardOptions">
+        <summary data-text="cardOptions"></summary>
+        <div class="rule">
+          <label for="cardSeconds" data-text="cardSeconds"></label>
+          <div class="duration">
+            <input id="cardSeconds" type="number" min="3" max="60" step="1" inputmode="numeric">
+            <span data-text="seconds"></span>
+          </div>
+        </div>
+        <div class="rule">
+          <label for="cardWidth" data-text="cardWidth"></label>
+          <div class="duration">
+            <input id="cardWidth" type="number" min="280" max="520" step="1" inputmode="numeric">
+            <span>px</span>
+          </div>
+        </div>
+        <div class="rule">
+          <label for="keepWaiting" data-text="keepWaiting"></label>
+          <label class="toggle"><input id="keepWaiting" type="checkbox"><span></span></label>
+        </div>
+        <div class="rule">
+          <div><label for="showSummary" data-text="showSummary"></label><p data-text="summaryHint"></p></div>
+          <label class="toggle"><input id="showSummary" type="checkbox"><span></span></label>
+        </div>
+      </details>
+    </div>
+    <div class="card">
       <div class="rule">
         <div><label for="voice" data-text="voice"></label><p data-text="voiceHint"></p></div>
         <label class="toggle"><input id="voice" type="checkbox"><span></span></label>
       </div>
+      <details id="voiceOptions">
+        <summary data-text="voiceOptions"></summary>
+        <div class="rule">
+          <label for="voiceName" data-text="voiceName"></label>
+          <select id="voiceName"></select>
+        </div>
+        <div class="rule">
+          <label for="voiceRate" data-text="voiceRate"></label>
+          <div class="level"><input type="range" min="-10" max="10" id="voiceRate"><output for="voiceRate"></output></div>
+        </div>
+        <div class="rule">
+          <label for="voiceVolume" data-text="voiceVolume"></label>
+          <div class="level"><input type="range" min="0" max="100" id="voiceVolume"><output for="voiceVolume"></output></div>
+        </div>
+        <div class="templates">
+          <p class="note" data-text="voiceTokens"></p>
+          <div class="template">
+            <label for="voiceComplete" data-text="complete"></label>
+            <input type="text" maxlength="200" id="voiceComplete">
+            <button data-channel="voice" data-kind="complete" data-text="tryVoice"></button>
+          </div>
+          <div class="template">
+            <label for="voiceApproval" data-text="approval"></label>
+            <input type="text" maxlength="200" id="voiceApproval">
+            <button data-channel="voice" data-kind="approval" data-text="tryVoice"></button>
+          </div>
+          <div class="template">
+            <label for="voiceQuestion" data-text="question"></label>
+            <input type="text" maxlength="200" id="voiceQuestion">
+            <button data-channel="voice" data-kind="question" data-text="tryVoice"></button>
+          </div>
+          <p class="note" id="voiceResult" role="status"></p>
+        </div>
+      </details>
     </div>
   </section>
   <section id="history" hidden>
@@ -158,8 +219,10 @@
       <p class="note" id="workspace"></p>
       <p class="note" id="runtime"></p>
       <div class="actions channelTests">
+        <button class="primary" data-channel="all" data-text="testAll"></button>
         <button data-channel="desktop" data-text="testDesktop"></button>
         <button data-channel="voice" data-text="testSpeech"></button>
+        <button id="exportDiagnostics" data-text="exportDiagnostics"></button>
       </div>
       <p id="testResult" class="note" role="status" aria-live="polite"></p>
     </div>
@@ -168,7 +231,10 @@
 <template id="eventRow">
   <div class="event">
     <div class="identity"><div class="glyph" aria-hidden="true"></div><h2></h2></div>
-    <select class="sound"></select>
+    <div class="sound">
+      <select></select>
+      <label class="ring"><input type="checkbox"><span data-text="ring"></span></label>
+    </div>
     <div class="level"><input type="range" min="0" max="100" step="1"><output></output></div>
     <button class="play"><i></i><span data-text="preview"></span></button>
     <label class="toggle"><input type="checkbox"><span></span></label>
