@@ -106,6 +106,8 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
             mode: validPolicy('mode', settings.mode) ? settings.mode : 'normal',
             enabled: settings.enabled === true,
             desktop: settings.desktop === true,
+            flash: settings.flash === true,
+            floating: settings.floating === true,
             voice: settings.voice === true,
             focusQuiet: settings.focusQuiet === true,
             focusWait: settings.focusWait === true,

@@ -1,5 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
 const { registrations, routeFor } = require('./workspace');
 
 function projectLabel(settings, root, cwd) {
@@ -56,7 +58,8 @@ function snapshot(directory, live, settings, entries, references) {
         });
     }
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] || b.updatedAt - a.updatedAt);
-    return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language };
+    return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language,
+        floating: settings.floating === true };
 }
 
 function shareTasks(directory) {
@@ -96,4 +99,39 @@ function shareTasks(directory) {
     };
 }
 
-module.exports = { snapshot, shareTasks };
+function floatingPanel({ directory, powershell, extensionPath, action }) {
+    let child;
+    function stop() {
+        const current = child;
+        child = undefined;
+        current?.kill();
+    }
+    return {
+        sync(enabled) {
+            if (!enabled) return stop();
+            if (child) return;
+            const current = spawn(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-File',
+                path.join(extensionPath, 'chime-float.ps1'), '-Directory', directory, '-OwnerPid', String(process.pid)],
+                { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+            child = current;
+            const lines = createInterface({ input: current.stdout });
+            lines.on('line', line => {
+                if (current !== child) return;
+                let message;
+                try { message = JSON.parse(line); } catch { return; }
+                if (message.action === 'close') action('close');
+                else if (['open', 'read'].includes(message.action)) action(message.action, message.id);
+            });
+            current.once('error', () => { /* close handles startup failures too. */ });
+            current.once('close', code => {
+                lines.close();
+                if (current !== child) return;
+                child = undefined;
+                if (code !== 0) action('error');
+            });
+        },
+        dispose: stop
+    };
+}
+
+module.exports = { snapshot, shareTasks, floatingPanel };

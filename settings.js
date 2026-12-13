@@ -6,7 +6,7 @@ const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', quest
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
 const defaults = {
-    monitor: true, flash: false,
+    monitor: true, flash: false, floating: false,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
     voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',

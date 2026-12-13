@@ -15,7 +15,7 @@ const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'
 
 const { trackWorkspace } = require('./workspace');
 const { logService } = require('./log-service');
-const { shareTasks } = require('./live');
+const { shareTasks, floatingPanel } = require('./live');
 const { inspectAudio, diagnosticReport } = require('./diagnostics');
 
 function translatedIssue(message, language) {
@@ -113,6 +113,20 @@ function activate(context) {
     let live;
     const shared = shareTasks(directory);
     let snapshot;
+    const floating = floatingPanel({
+        directory, powershell, extensionPath: context.extensionPath,
+        action(action, id) {
+            if (action === 'error' || action === 'close') {
+                if (action === 'error') vscode.window.showWarningMessage(tr(
+                    'Codex Chime 无法显示悬浮窗，请检查 Windows PowerShell 和 WPF。',
+                    'Codex Chime could not show the floating panel. Check Windows PowerShell and WPF.'));
+                return safeHandle({ type: 'policy', field: 'floating', value: false });
+            }
+            if (snapshot.tasks.some(task => task.id === id)) {
+                return safeHandle({ type: action === 'read' ? 'read' : 'openTask', id });
+            }
+        }
+    });
 
     function refresh() {
         try {
@@ -129,6 +143,7 @@ function activate(context) {
         const references = new Map();
         const entries = history(directory, references);
         snapshot = shared.sync(live, settings, entries, references);
+        floating.sync(live.leader && snapshot.floating);
         pending = entries.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.status === 'running').length;
         const waiting = snapshot.tasks.filter(task => ['approval', 'question'].includes(task.status)).length;
@@ -328,7 +343,8 @@ function activate(context) {
             case 'openEntry': {
                 const route = message.type === 'openTask' ? snapshot.routes[message.id] : reference(directory, message.id)?.route;
                 if (!route || !await workspace.open(route)) {
-                    panel?.webview.postMessage({ type: 'testResult', result: 'openFailed' });
+                    if (panel?.visible) panel.webview.postMessage({ type: 'testResult', result: 'openFailed' });
+                    else vscode.window.showInformationMessage(tr('未找到对应的 VS Code 窗口。', 'No matching VS Code window found.'));
                 }
                 return;
             }
@@ -449,6 +465,7 @@ function activate(context) {
     }, 5000);
     context.subscriptions.push(
         status,
+        floating,
         shared,
         service,
         vscode.commands.registerCommand('codexChime.open', () => open()),
