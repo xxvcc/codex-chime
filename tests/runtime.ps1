@@ -18,10 +18,13 @@ function Write-Record([string]$Group, $Data) {
     [IO.File]::AppendAllText($sessionPath, $line + [Environment]::NewLine, $encoding)
 }
 
-function Assert-Event([string]$Name, $Payload, [string]$Expected) {
+function Assert-Event([string]$Name, $Payload, [string]$Expected, [string]$ExpectedProject) {
     & $scriptPath -Signal $Name -EventJson (ConvertTo-Json $Payload -Compress)
     $last = Get-Content -LiteralPath $history -Tail 1 -Encoding UTF8 | ConvertFrom-Json
     if ($last.reason -ne $Expected) { throw "Expected $Expected, got $($last.reason) ($Name)" }
+    if ($ExpectedProject -and $last.project -ne $ExpectedProject) {
+        throw "Expected $ExpectedProject, got $($last.project) ($Name)"
+    }
 }
 function Send-Answer([int]$Index) {
     $id = ConvertTo-Json -InputObject @('request_user_input_async', 'test-call', $Index) -Compress
@@ -103,6 +106,67 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath (Split-Path $history -Parent) -File) {
         if ([IO.File]::ReadAllText($file.FullName) -match "test-call|$session|$sibling|Continue") { throw 'Unexpected log data' }
     }
+    # Two extension hosts share a main process. Both can resume a thread from a third folder.
+    $registrations = Join-Path $sandbox 'codex-chime\workspaces'
+    $first = Join-Path $sandbox 'First'
+    $second = Join-Path $sandbox 'Second'
+    foreach ($folder in @($registrations, $first, $second)) {
+        [void][IO.Directory]::CreateDirectory($folder)
+    }
+    $firstFile = Join-Path $registrations '101.txt'
+    [IO.File]::WriteAllText($firstFile, $first, $encoding)
+    [IO.File]::WriteAllText((Join-Path $registrations '102.txt'), $second, $encoding)
+    $started = [DateTime]::Now.AddMinutes(-1)
+    $ownerId = 101
+    function Get-CimInstance {
+        $chain = @(
+            @($PID, 201, 'powershell.exe'), @(201, 202, 'codex-computer-use.exe'),
+            @(202, $ownerId, 'codex.exe'), @(101, 100, 'Code.exe'), @(102, 100, 'Code.exe'),
+            @(103, 100, 'pwsh.exe'), @(100, 1, 'Code.exe')
+        )
+        foreach ($row in $chain) {
+            [pscustomobject]@{ ProcessId = [uint32]$row[0]; ParentProcessId = [uint32]$row[1]
+                Name = $row[2]; CreationDate = $started }
+        }
+    }
+    $complete.cwd = Join-Path $sandbox 'Previous'
+    $complete.'turn-id' = 'resumed'
+    Assert-Event 'TurnComplete' $complete 'disabled' 'First'
+    $ownerId = 102
+    $approval.cwd = $complete.cwd
+    $approval.tool_use_id = 'resumed-approval'
+    Assert-Event 'PermissionRequest' $approval 'disabled' 'Second'
+    $prompt.cwd = $complete.cwd
+    $prompt.session_id = $sibling
+    $prompt.turn_id = 'turn-6'
+    $prompt.tool_use_id = 'resumed-question'
+    Write-Record 'event_msg' @{type='task_started';turn_id=$prompt.turn_id}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id=$prompt.tool_use_id}
+    Assert-Event 'Question' $prompt 'disabled' 'Second'
+    $prompt.chimeProject = $second
+    $prompt.chimeId = Get-ChimeDigest $prompt.tool_use_id
+    $ownerId = 101
+    Assert-Event 'Repeat' $prompt 'disabled' 'Second'
+    [IO.File]::SetLastWriteTime($firstFile, $started.AddSeconds(-5))
+    Assert-Event 'TurnComplete' $complete 'duplicate' 'Previous'
+    $ownerId = 103
+    Assert-Event 'TurnComplete' $complete 'duplicate' 'Previous'
+    $ownerId = 102
+    $workspaceSettings = @{
+        enabled = $true
+        events = @{ approval = @{ enabled = $false } }
+        projects = @(
+            @{ path = $second; events = @{ approval = @{ volume = 0 } } }
+            @{ path = "$second\Nested"; events = @{ approval = @{ enabled = $false } } }
+        )
+    }
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $workspaceSettings -Depth 6), $encoding)
+    $approval.tool_use_id = 'workspace-rule'
+    Assert-Event 'PermissionRequest' $approval 'silent' 'Second'
+    $approval.tool_use_id = 'nested-rule'
+    $approval.cwd = "$second\Nested\src".Replace('\', '/')
+    Assert-Event 'PermissionRequest' $approval 'disabled' 'Second'
+
     # A broken custom WAV must not block the other channels or delayed reminders.
     $settingsData.enabled = $true
     $settingsData.desktop = $true

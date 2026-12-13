@@ -13,6 +13,42 @@ const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
+// VS Code's main PID is shared by windows. Codex runs under this window's extension host.
+function trackWorkspace(context) {
+    const hosts = path.join(directory, 'workspaces');
+    const file = path.join(hosts, process.pid + '.txt');
+    function clear() {
+        try { fs.rmSync(file, { force: true }); } catch { /* The player also checks process lifetime. */ }
+    }
+    function update() {
+        const folders = vscode.workspace.workspaceFolders;
+        if (folders?.length !== 1) return clear();
+        const uri = folders[0].uri;
+        if (uri.scheme !== 'file' || !/^[a-z]:\\./i.test(uri.fsPath)) return clear();
+        const temporary = file + '.tmp';
+        try {
+            fs.mkdirSync(hosts, { recursive: true });
+            fs.writeFileSync(temporary, uri.fsPath);
+            fs.renameSync(temporary, file);
+        } catch {
+            clear();
+            try { fs.rmSync(temporary, { force: true }); } catch { /* Read-only profile. */ }
+        }
+    }
+    update();
+    // An abrupt shutdown can skip dispose. Signal zero only checks process existence.
+    try {
+        for (const name of fs.readdirSync(hosts)) {
+            if (!/^[1-9]\d*\.txt$/.test(name)) continue;
+            try { process.kill(parseInt(name, 10), 0); }
+            catch (error) {
+                if (error.code === 'ESRCH') fs.rmSync(path.join(hosts, name), { force: true });
+            }
+        }
+    } catch { /* The registry is optional. */ }
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(update), { dispose: clear });
+}
+
 function translatedIssue(message, language) {
     if (language !== 'en' || !message || !/[\u4e00-\u9fff]/.test(message)) return message;
     if (message.includes('其他 notify')) return 'A different notify command is configured. Review it before connecting.';
@@ -102,6 +138,7 @@ async function testChannel(context, channel, language) {
 
 function activate(context) {
     if (process.platform !== 'win32') return;
+    trackWorkspace(context);
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
     status.name = 'Codex Chime';
     status.command = 'codexChime.open';

@@ -174,7 +174,13 @@ function Invoke-ChimeEvent {
     if (Test-Path -LiteralPath $settingsPath) {
         $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
     }
-    $rule = Get-ChimeRule $settings $Kind $Directory
+    # A nested project may have its own sounds inside the originating workspace.
+    $ruleDirectory = $Directory
+    $cwd = ([string]$Notification.cwd).Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
+    if ($Directory -and $cwd.StartsWith("$Directory\", [StringComparison]::OrdinalIgnoreCase)) {
+        $ruleDirectory = $cwd
+    }
+    $rule = Get-ChimeRule $settings $Kind $ruleDirectory
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
         if ($Kind -eq 'complete') {
@@ -257,6 +263,12 @@ if (-not $Preview) {
         if ($kind -notin @('approval', 'question')) { return }
     }
     $Project = [string]$notification.cwd
+    if ($Signal -eq 'Repeat') {
+        if ($notification.chimeProject) { $Project = $notification.chimeProject }
+    } else {
+        $workspace = Get-ChimeWorkspace
+        if ($workspace) { $Project = $workspace }
+    }
 }
 $Project = $Project.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
 

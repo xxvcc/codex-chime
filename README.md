@@ -1,6 +1,6 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [下载 Windows 版](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.1) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [下载 Windows 版](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.2) · [隐私说明](PRIVACY.md)
 
 在多个 VS Code 项目之间切换时，用声音分辨 Codex 的进度。默认主任务结束响一声，等待审批或回复响两声。子任务结束、重复通知和无法确认来源的完成事件会静音。
 
@@ -9,13 +9,15 @@
 ## 安装与接入
 
 1. 在 Windows 10 或 11 上安装 VS Code 1.95 或更新版本、支持 Hook 的 Codex 和 Windows PowerShell 5.1。语音提醒需要对应的 Windows 本地语音包。
-2. 从 [GitHub Releases](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.1) 下载 VSIX。打开 VS Code 的“扩展”视图，在更多操作中选择“从 VSIX 安装”。升级后若仍显示旧界面，请执行“开发人员: 重新加载窗口”。
+2. 从 [GitHub Releases](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.2) 下载 VSIX。打开 VS Code 的“扩展”视图，在更多操作中选择“从 VSIX 安装”。升级后请在已打开的窗口中执行“开发人员: 重新加载窗口”。
 3. 打开受信任的本地项目，点击状态栏 **Chime**，进入 **接入检查**。首次使用点击“一键接入”，升级时如有提示请点击“更新运行文件”。
 4. 在 Codex 设置的 Hooks 页面或 CLI 的 `/hooks` 中核对并信任本扩展的 `PermissionRequest` 和 `PreToolUse`。新建会话验证提醒。
 
 扩展复用已有的 Codex Chime 入口。首次接入会备份已有的 `config.toml`，并添加缺少的通知配置。若发现其他自定义 `notify` 命令，面板会提示先核对冲突。
 
 ## 按项目设置声音
+
+在只打开一个本地文件夹的 VS Code 窗口里继续旧对话时，语音、卡片和新记录使用发起任务的窗口所打开的文件夹名。切到其他窗口后，后台任务和延时提醒仍归属原窗口。命令行、多根工作区和无法确认来源窗口的事件沿用 Codex 提供的工作目录。
 
 在 **声音设置 → 应用范围** 添加项目，分别配置主任务、审批、回复的音量和音效。提供经典清铃、木琴、玻璃风铃三组单音和双音。自定义声音支持本机单声道或双声道、3 秒以内、最大 4 MB 的 16 位 PCM WAV。
 

@@ -217,7 +217,8 @@ function Start-ChimeSpeech {
 function Invoke-ChimeWorker {
     param($Job)
     $notice = $Job.notice
-    $projectName = [IO.Path]::GetFileName($notice.cwd)
+    $directory = if ($notice.chimeProject) { $notice.chimeProject } else { $notice.cwd }
+    $projectName = [IO.Path]::GetFileName($directory)
     $titles = if ($Job.language -eq 'en') {
         @{ complete = 'Task complete'; approval = 'Approval requested'; question = 'Waiting for your reply' }
     } else {
@@ -230,7 +231,7 @@ function Invoke-ChimeWorker {
         try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async } catch {}
     }
     if ($Job.desktop) {
-        try { [void](Show-ChimeCard $notice.cwd $title $projectName) } catch {}
+        try { [void](Show-ChimeCard $directory $title $projectName) } catch {}
     }
     if ($speech) {
         # Keep the voice alive if a user dismisses the card during playback.
@@ -271,7 +272,8 @@ function Start-ChimeNotification {
         notice = @{
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             kind = $Kind
-            cwd = $Directory
+            cwd = $Notification.cwd
+            chimeProject = $Directory
             session_id = $Notification.session_id
             turn_id = $Notification.turn_id
             tool_use_id = $Notification.tool_use_id

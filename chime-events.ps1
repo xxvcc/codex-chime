@@ -1,3 +1,38 @@
+function Get-ChimeExtensionHost {
+    # notify may go through a helper and hooks may go through a shell.
+    $processes = @{}
+    foreach ($item in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate -ErrorAction Stop)) {
+        $processes[$item.ProcessId] = $item
+    }
+    $child = $processes[[uint32]$PID]
+    for ($depth = 0; $child -and $depth -lt 8; $depth++) {
+        $parent = $processes[$child.ParentProcessId]
+        if (-not $parent -or $parent.CreationDate -gt $child.CreationDate) { return }
+        if ($child.Name -eq 'codex.exe') {
+            if ($parent.Name -in @('Code.exe', 'Code - Insiders.exe')) { return $parent }
+            return
+        }
+        if ($parent.Name -in @('Code.exe', 'Code - Insiders.exe')) { return }
+        $child = $parent
+    }
+}
+
+function Get-ChimeWorkspace {
+    $hosts = Join-Path $chimeDirectory 'workspaces'
+    if (-not [IO.Directory]::Exists($hosts)) { return }
+    try {
+        $owner = Get-ChimeExtensionHost
+        if (-not $owner -or -not $owner.CreationDate) { return }
+        $file = [IO.FileInfo]::new((Join-Path $hosts "$($owner.ProcessId).txt"))
+        # Ignore stale registrations after a crash or PID reuse.
+        if (-not $file.Exists -or $file.LastWriteTimeUtc -lt $owner.CreationDate.ToUniversalTime()) { return }
+        $folder = [IO.File]::ReadAllText($file.FullName).TrimEnd('\')
+        if ($folder -match '^[a-z]:\\.' -and [IO.Directory]::Exists($folder)) { return $folder }
+    } catch {
+        # Missing process information or inaccessible files fall back to the event cwd.
+    }
+}
+
 function Get-ChimeDigest {
     param([string]$Key)
     $sha = [Security.Cryptography.SHA256]::Create()
