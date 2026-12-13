@@ -13,7 +13,10 @@ function validId(value) {
 }
 
 function activeSession(vscode) {
-    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    return sessionId(vscode, vscode.window.tabGroups.activeTabGroup.activeTab?.input);
+}
+
+function sessionId(vscode, input) {
     if (!(input instanceof vscode.TabInputCustom) || input.viewType !== editor) return '';
     const uri = input.uri;
     if (uri.scheme !== 'openai-codex' || uri.authority !== 'route' || !uri.path.startsWith('/local/')) return '';
@@ -65,6 +68,8 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             roots: roots.length === folders.length ? roots : [],
             host: process.pid, windowId,
             focused: vscode.window.state.focused,
+            sessions: (vscode.window.tabGroups.all || []).flatMap(group =>
+                group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean)),
             activeSession: activeSession(vscode)
         };
     }
@@ -172,4 +177,47 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     return { current, open };
 }
 
-module.exports = { trackWorkspace };
+// A background editor can own a resumed session whose original cwd is elsewhere.
+// Directory-only ties are intentionally left unrouted, even if one window has focus.
+function registrations(directory) {
+    const folder = path.join(directory, 'workspaces');
+    const result = [];
+    let names;
+    try { names = fs.readdirSync(folder); } catch { return result; }
+    for (const name of names) {
+        if (!/^[1-9]\d*\.json$/.test(name)) continue;
+        try {
+            const owner = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+            if (owner.host !== parseInt(name, 10) || !validId(owner.windowId) || !Array.isArray(owner.roots)) continue;
+            process.kill(owner.host, 0);
+            result.push(owner);
+        } catch { /* Window closed, or registration still being written. */ }
+    }
+    return result;
+}
+
+function routeFor(owners, session, cwd, id) {
+    const directory = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').replace(/\\+$/, '');
+    const fallback = { session, project: directory, id, source: 'session' };
+    if (!validId(session)) return fallback;
+    const editors = owners.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
+    const candidates = [];
+    for (const owner of editors.length ? editors : owners) {
+        for (const root of owner.roots) {
+            if (typeof root !== 'string' || !/^[a-z]:\\./i.test(root)) continue;
+            if (editors.length && owner.roots.length === 1 ||
+                (directory + '\\').toLowerCase().startsWith(root.toLowerCase() + '\\')) {
+                candidates.push({ owner, root });
+            }
+        }
+    }
+    if (editors.length > 1) return fallback;
+    candidates.sort((a, b) => b.root.length - a.root.length);
+    if (!candidates.length || candidates[0].root.length === candidates[1]?.root.length) return fallback;
+    const { owner, root } = candidates[0];
+    const { host, windowId, focused, activeSession, name } = owner;
+    return { host, windowId, session, project: root, focused, activeSession, name, id,
+        source: owner.roots.length > 1 ? 'multi' : 'workspace' };
+}
+
+module.exports = { trackWorkspace, registrations, routeFor };

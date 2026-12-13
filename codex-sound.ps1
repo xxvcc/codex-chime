@@ -1,6 +1,7 @@
 param(
     [string]$Signal,
     [string]$EventJson,
+    [switch]$FromLog,
     [switch]$Preview,
     [string]$Project
 )
@@ -212,7 +213,7 @@ switch ($Signal) {
 $notification = $null
 if (-not $Preview) {
     # Existing PreToolUse and PermissionRequest hooks invoke the same command.
-    if ($kind -ne 'complete' -and -not $EventJson -and [Console]::IsInputRedirected) {
+    if (($FromLog -or $kind -ne 'complete') -and -not $EventJson -and [Console]::IsInputRedirected) {
         $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
         $read = $reader.ReadToEndAsync()
         if (-not $read.Wait(2000)) { return }
@@ -230,7 +231,13 @@ if (-not $Preview) {
         if ($kind -notin @('approval', 'question')) { return }
     }
     $Project = [string]$notification.cwd
-    if ($Signal -eq 'Repeat') {
+    if ($FromLog) {
+        if ($kind -notin @('complete','question') -or -not $notification.route) { return }
+        $delivery.route = $notification.route
+        $delivery.route.id = $delivery.id
+        $Project = $delivery.route.project
+        Refresh-ChimeRouteFocus $delivery.route
+    } elseif ($Signal -eq 'Repeat') {
         if ($notification.chimeProject) { $Project = $notification.chimeProject }
         $delivery.route = $notification.route
         if ($delivery.route) { $delivery.route.id = $delivery.id }
@@ -251,6 +258,7 @@ try {
     $reason = 'error'
 }
 if (-not $Preview -and $reason) {
+    if ($FromLog -and $reason -eq 'duplicate') { return }
     try {
         $entry = [ordered]@{
             id = $delivery.id
@@ -258,6 +266,7 @@ if (-not $Preview -and $reason) {
             event = $kind
             project = $delivery.label
             source = $delivery.route.source
+            trigger = if ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($kind -eq 'complete') { 'notify' } else { 'hook' }
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
@@ -272,7 +281,7 @@ if (-not $Preview -and $reason) {
                 waiting = $waiting
                 kind = $kind
                 session_id = $notification.session_id
-                turn_id = $notification.turn_id
+                turn_id = if ($kind -eq 'complete') { $notification.'turn-id' } else { $notification.turn_id }
                 tool_use_id = $notification.tool_use_id
             }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))

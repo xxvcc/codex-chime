@@ -84,6 +84,8 @@ function state(home, extensionPath) {
     const question = installedHooks(config, 'question', script).length > 0;
     const managed = text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.startsWith(marker));
     const conflict = callback !== undefined && !complete;
+    const optional = !complete && !approval && !question && !managed;
+    const approvalOnly = approval && !question && !complete;
     const entry = read(script);
     const forwardedTo = entry.trim().match(/^&\s+'([^']+)'\s+@args$/)?.[1];
     const actual = forwardedTo || script;
@@ -92,12 +94,13 @@ function state(home, extensionPath) {
     const needsUpdate = !!(script === runtime && entry && extensionPath
         && (!available || assets.some(name => digest(path.join(path.dirname(runtime), name)) !== digest(path.join(extensionPath, name)))));
     let issue = '';
-    if (conflict) issue = '已有其他 notify 命令，请先手动确认如何合并。';
+    if (optional) issue = '';
+    else if (conflict && !approvalOnly) issue = '已有其他 notify 命令，请先手动确认如何合并。';
     else if (script === legacy && !available) issue = '原有提示音脚本或音频缺失，请检查原接入路径。';
     else if (needsUpdate) issue = '运行文件有更新，请重新接入。';
-    else if (!available || !complete || !approval || !question) issue = '接入尚未完成，可通过一键接入补齐。';
+    else if (!available || (!approvalOnly && (!complete || !approval || !question))) issue = '接入尚未完成，可通过一键接入补齐。';
     const status = {
-        complete, approval, question, managed, issue, needsUpdate,
+        complete, approval, question, managed, issue, optional, approvalOnly, needsUpdate: !optional && needsUpdate,
         script: available ? script : null,
         runtimeScript: available ? actual : null
     };
@@ -224,21 +227,22 @@ function stageRuntime(runtime, extensionPath) {
     }
 }
 
-function install(home, extensionPath = __dirname) {
+function install(home, extensionPath = __dirname, { approvalOnly = false } = {}) {
     const original = state(home, extensionPath);
     const { status, script, runtime, helper, config } = original;
-    if (original.conflict || (script !== runtime && !status.script)) throw new Error(status.issue);
-    if (!status.issue) return status;
+    if (original.conflict && !approvalOnly) throw new Error('已有其他 notify 命令，请先手动确认如何合并。');
+    if (script !== runtime && !status.script) throw new Error(status.issue);
+    if (!status.issue && status.approval && (approvalOnly || (status.complete && status.question))) return status;
     const newline = original.text.includes('\r\n') ? '\r\n' : '\n';
     let text = original.text;
-    if (!status.complete) {
+    if (!approvalOnly && !status.complete) {
         const notify = command(script, 'TurnComplete');
         const next = helper ? [...helper, '--previous-notify', JSON.stringify(notify)] : notify;
         text = replaceNotify(text, config.notify, next, newline);
         config.notify = next;
     }
     for (const [name, key] of Object.entries(hookNames)) {
-        if (status[name]) continue;
+        if (status[name] || (approvalOnly && name !== 'approval')) continue;
         const block = hookBlock(name, script, newline);
         if (text && !text.endsWith('\n')) text += newline;
         text += block;

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
-const { install, uninstall } = require('../integration');
+const { inspect, install, uninstall } = require('../integration');
 const { packSounds, unpackSounds } = require('../soundpack');
 const { readSettings, updateSettings, checkWave, builtins, history, markRead, validPolicy } = require('../settings');
 
@@ -40,6 +40,29 @@ test('respect an unrelated notifier', t => {
     const file = path.join(home, 'config.toml');
     fs.writeFileSync(file, original);
     assert.throws(() => install(home));
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
+
+test('zero setup leaves TOML alone and the optional approval hook preserves another notifier', t => {
+    const home = temp(t);
+    const file = path.join(home, 'config.toml');
+    assert.equal(inspect(home).issue, '');
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(readSettings(home).monitor, true);
+    const original = 'notify = ["custom.exe"]\napproval_policy = "on-request"\n';
+    fs.writeFileSync(file, original);
+    assert.equal(inspect(home).optional, true);
+    const connect = () => install(home, undefined, { approvalOnly: true });
+    const result = connect();
+    assert.equal(result.approvalOnly, true);
+    assert.equal(result.issue, '');
+    const installed = fs.readFileSync(file, 'utf8');
+    assert.ok(installed.startsWith(original));
+    assert.doesNotMatch(installed, /PreToolUse|TurnComplete/);
+    fs.unlinkSync(path.join(path.dirname(result.script), 'chime-events.ps1'));
+    assert.equal(connect().issue, '');
+    assert.equal(fs.readFileSync(file, 'utf8'), installed);
+    assert.equal(uninstall(home).optional, true);
     assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 

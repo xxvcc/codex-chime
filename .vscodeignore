@@ -13,6 +13,8 @@
 !chime-modes.ps1
 !chime-pending.ps1
 !workspace.js
+!session-monitor.js
+!log-service.js
 !diagnostics.js
 !soundpack.js
 !README.md

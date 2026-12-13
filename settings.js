@@ -6,6 +6,7 @@ const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', quest
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
 const defaults = {
+    monitor: true,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
     voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',
@@ -117,9 +118,10 @@ function history(directory) {
     const entries = [];
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
-            const { at, event, project, reason, id, durationMs, channels, source } = JSON.parse(line);
+            const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
                 const item = { at, event, project, reason, durationMs, source };
+                if (['log', 'hook', 'notify', 'repeat'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };

@@ -1,0 +1,361 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+
+const day = 24 * 60 * 60 * 1000;
+const chunkSize = 256 * 1024;
+const maxLine = 2 * 1024 * 1024;
+const filename = /^rollout-.*-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\.jsonl$/i;
+
+function parse(value) {
+    if (typeof value !== 'string') return value;
+    try { return JSON.parse(value); } catch { return null; }
+}
+
+function isMain(record, threadId) {
+    const meta = record?.payload;
+    if (record?.type !== 'session_meta' || meta?.id !== threadId) return false;
+    if (meta.parent_thread_id || meta.source?.subagent || meta.source === 'subagent' ||
+        (meta.agent_path && meta.agent_path !== '/root')) return false;
+    if (meta.thread_source) return meta.thread_source === 'user';
+    return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
+}
+
+function answer(questions, text) {
+    if (typeof text !== 'string' || !text.trim()) return;
+    const match = text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
+    if (!match) {
+        questions.clear();
+        return;
+    }
+    const replies = parse(match[1]);
+    if (!Array.isArray(replies)) return;
+    for (const reply of replies) {
+        const parts = parse(reply?.questionItemId);
+        if (!Array.isArray(parts) || parts[0] !== 'request_user_input_async') continue;
+        const [, id, index] = parts;
+        const question = questions.get(id);
+        if (!question || !Number.isInteger(index) || index < 0 || index >= question.count) continue;
+        question.answers.add(index);
+        if (question.answers.size === question.count) questions.delete(id);
+    }
+}
+
+function applyRecord(state, record, modified) {
+    const item = record?.payload;
+    if (!item || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
+    const type = record.type === 'turn_context' ? record.type : item.type;
+    const turnId = item.turn_id;
+    const timestamp = Date.parse(record.timestamp) || (item.started_at * 1000) || modified;
+    const questions = state.questions;
+    if (type === 'task_started' || type === 'turn_context') {
+        if (typeof item.cwd === 'string') state.cwd = item.cwd;
+        if (!turnId || turnId === state.turnId) return;
+        // Async prompts can remain open after task_complete and into the next turn.
+        state.turnId = turnId;
+        state.status = 'running';
+        state.startedAt = timestamp;
+        state.updatedAt = timestamp;
+        return;
+    }
+    if (turnId && state.turnId && turnId !== state.turnId) return;
+    const id = item.call_id;
+    switch (type) {
+        case 'turn_aborted':
+        case 'task_aborted':
+        case 'turn_cancelled':
+        case 'task_cancelled':
+        case 'turn_failed':
+        case 'task_failed':
+        case 'error':
+            state.status = /aborted|cancelled/.test(type) ? 'cancelled' : 'failed';
+            questions.clear();
+            break;
+        case 'task_complete':
+        case 'turn_complete':
+            if (['failed', 'cancelled', 'interrupted'].includes(item.status) || item.error) {
+                state.status = item.status === 'failed' || item.error ? 'failed' : 'cancelled';
+                questions.clear();
+                break;
+            }
+            if (state.status === 'failed' || state.status === 'cancelled') return;
+            if (!state.turnId) state.turnId = turnId;
+            if (!state.turnId) return;
+            state.status = 'completed';
+            state.startedAt ??= timestamp - Math.max(0, Number(item.duration_ms) || 0);
+            state.updatedAt = timestamp;
+            if (!questions.size) return { kind: 'complete', callId: '' };
+            break;
+        case 'custom_tool_call':
+        case 'function_call': {
+            if (!id || !state.turnId || typeof item.name !== 'string' ||
+                !/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
+            if (questions.has(id) || timestamp < Date.now() - day) return;
+            const items = parse(item.arguments)?.questions;
+            const count = Array.isArray(items) && items.length ? items.length : 1;
+            questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set() });
+            state.updatedAt = timestamp;
+            return { kind: 'question', callId: id, toolName: item.name };
+        }
+        case 'function_call_output':
+        case 'custom_tool_call_output': {
+            const question = questions.get(id);
+            if (!question) return;
+            const output = parse(item.output);
+            if (question.async && (output?.accepted === true || output?.status === 'pending')) return;
+            questions.delete(id);
+            break;
+        }
+        case 'user_message':
+            answer(questions, item.message);
+            break;
+        case 'message':
+            if (item.role !== 'user' || !questions.size) return;
+            for (const part of [item.content].flat()) answer(questions, part?.text ?? part);
+            break;
+        default:
+            return;
+    }
+    state.updatedAt = timestamp;
+}
+
+function taskFrom(state) {
+    const { file, threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
+    return {
+        file, threadId, turnId, cwd, startedAt, updatedAt,
+        status: questions.size ? 'question' : status, questionIds: [...questions.keys()]
+    };
+}
+
+async function read(handle, position, length) {
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, position);
+    return buffer.subarray(0, bytesRead);
+}
+
+// An in-place truncate and rewrite may pass the old size between two watch events.
+async function fingerprint(handle, end) {
+    const length = Math.min(256, end);
+    const bytes = await read(handle, end - length, length);
+    return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function readHeader(handle, size) {
+    for (let length = 64 * 1024; length <= maxLine; length *= 2) {
+        const buffer = await read(handle, 0, Math.min(size, length));
+        const end = buffer.indexOf(10);
+        if (end !== -1) {
+            const record = parse(buffer.toString('utf8', 0, end).replace(/^\uFEFF/, ''));
+            return { record, offset: end + 1 };
+        }
+        if (length >= size) break;
+    }
+}
+
+// Rebuild the latest state without replaying an entire multi-GB transcript.
+// Read through a prior start too, so a new turn can answer a pending prompt.
+async function snapshotStart(handle, first, size) {
+    let offset = size;
+    let starts = 0;
+    while (offset > first && size - offset < 8 * 1024 * 1024 && starts < 2) {
+        const length = Math.min(chunkSize, offset - first);
+        offset -= length;
+        const block = await read(handle, offset, length);
+        starts += block.toString('utf8').match(/"type"\s*:\s*"task_started"/g)?.length || 0;
+    }
+    return offset;
+}
+
+async function readRecords(handle, state, size, modified, observe) {
+    let position = state.offset;
+    let partial = Buffer.alloc(0);
+    while (position < size) {
+        const block = await read(handle, position, Math.min(chunkSize, size - position));
+        if (!block.length) break;
+        position += block.length;
+        const lines = partial.length ? Buffer.concat([partial, block]) : block;
+        let start = 0;
+        for (let end = lines.indexOf(10); end !== -1; end = lines.indexOf(10, start)) {
+            const bytes = lines.subarray(start, end);
+            start = end + 1;
+            state.offset = position - lines.length + start;
+            // Never decode a partial UTF-8 character or retain tool output between polls.
+            if (state.skip || bytes.length > maxLine) {
+                state.skip = false;
+                continue;
+            }
+            const record = parse(bytes.toString('utf8'));
+            const event = applyRecord(state, record, modified);
+            if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message);
+        }
+        partial = lines.subarray(start);
+        if (state.skip || partial.length > maxLine) {
+            state.skip = true;
+            state.offset = position;
+            partial = Buffer.alloc(0);
+        }
+    }
+}
+
+function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, onError = () => {}, includeSummary = false }) {
+    const root = path.resolve(sessionsDir);
+    const cursors = new Map();
+    const seen = new Set();
+    const started = Date.now();
+    const changes = new Set();
+    let disposed = false;
+    let watcher;
+    let pending;
+    let lastSnapshot;
+    let queue = Promise.resolve();
+
+    async function update(file, initial) {
+        const threadId = path.basename(file).match(filename)?.[1];
+        if (!threadId) return;
+        const previous = cursors.get(file);
+        const stat = await fs.promises.lstat(file);
+        if (!stat.isFile() || stat.mtimeMs < Date.now() - day) {
+            cursors.delete(file);
+            return;
+        }
+        const size = stat.size;
+        const modified = Math.floor(stat.mtimeMs);
+        const same = previous && previous.ino === stat.ino && previous.birth === stat.birthtimeMs;
+        if (same && size === previous.size && stat.mtimeMs === previous.mtime) return;
+
+        const handle = await fs.promises.open(file, 'r');
+        const events = [];
+        let state;
+        try {
+            if (same && size >= previous.size && previous.hash === await fingerprint(handle, previous.size)) {
+                state = previous;
+            } else {
+                const header = await readHeader(handle, size);
+                if (!header) {
+                    cursors.delete(file);
+                    return;
+                }
+                const main = isMain(header.record, threadId);
+                state = { file, threadId, main, ino: stat.ino, birth: stat.birthtimeMs };
+                if (main) {
+                    const offset = await snapshotStart(handle, header.offset, size);
+                    state.offset = offset;
+                    state.skip = offset !== header.offset;
+                    state.cwd = header.record.payload.cwd || '';
+                    state.questions = new Map();
+                }
+            }
+            if (state.main) {
+                await readRecords(handle, state, size, modified, (event, lastMessage) => {
+                    const key = JSON.stringify([threadId, event.turnId, event.kind, event.callId]);
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    if (seen.size > 2048) seen.delete(seen.values().next().value);
+                    if (initial || event.updatedAt < started) return;
+                    if (event.kind === 'complete' && typeof lastMessage === 'string' &&
+                        (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
+                        event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');
+                    }
+                    events.push(event);
+                });
+            }
+            state.hash = await fingerprint(handle, size);
+            state.size = size;
+            state.mtime = stat.mtimeMs;
+            cursors.set(file, state);
+        } finally {
+            await handle.close();
+        }
+        for (const event of events) {
+            if (disposed) return;
+            if (event.kind === 'question' && !state.questions.has(event.callId)) continue;
+            onEvent(event);
+        }
+    }
+
+    function publish() {
+        const tasks = [...cursors.values()].filter(state => state.turnId && state.status)
+            .map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
+        let recent = 0;
+        const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);
+        const snapshot = JSON.stringify(visible);
+        if (!disposed && snapshot !== lastSnapshot) {
+            lastSnapshot = snapshot;
+            onChange(visible);
+        }
+    }
+
+    function watch() {
+        if (watcher || disposed) return;
+        try {
+            watcher = fs.watch(root, { recursive: true, persistent: false }, (_, name) => {
+                if (name && filename.test(path.basename(name))) {
+                    const file = path.resolve(root, name);
+                    if (file.startsWith(root + path.sep)) changes.add(file);
+                } else if (name) return;
+                if (!pending) pending = setTimeout(() => {
+                    pending = undefined;
+                    refresh(changes.size ? [...changes] : undefined);
+                    changes.clear();
+                }, 100);
+            });
+            watcher.on('error', error => {
+                watcher?.close();
+                watcher = undefined;
+                if (!disposed && error.code !== 'ENOENT') onError(error);
+            });
+        } catch (error) {
+            if (error.code !== 'ENOENT') onError(error);
+        }
+    }
+
+    async function listFiles() {
+        watch();
+        let entries;
+        try {
+            entries = await fs.promises.readdir(root, { recursive: true, withFileTypes: true });
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            watcher?.close();
+            watcher = undefined;
+            entries = [];
+        }
+        const files = new Set(entries.filter(item => item.isFile() && filename.test(item.name))
+            .map(item => path.join(item.parentPath ?? item.path, item.name)));
+        for (const file of cursors.keys()) if (!files.has(file)) cursors.delete(file);
+        return files;
+    }
+
+    async function scan(changed, initial) {
+        if (disposed) return;
+        for (const file of changed ?? await listFiles()) {
+            if (disposed) return;
+            try { await update(file, initial); } catch (error) {
+                if (error.code === 'ENOENT') cursors.delete(file);
+                else onError(error);
+            }
+        }
+        publish();
+    }
+
+    function refresh(changed, initial = false) {
+        queue = queue.then(() => scan(changed, initial)).catch(onError);
+        return queue;
+    }
+
+    // A periodic rescan repairs missed/coalesced watch events and a missing sessions root.
+    const timer = setInterval(() => refresh(), 10000);
+    timer.unref();
+    return {
+        ready: refresh(undefined, true),
+        refresh: () => refresh(),
+        dispose() {
+            disposed = true;
+            clearTimeout(pending);
+            clearInterval(timer);
+            watcher?.close();
+        }
+    };
+}
+
+module.exports = { createMonitor };

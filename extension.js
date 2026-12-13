@@ -14,6 +14,7 @@ const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const { trackWorkspace } = require('./workspace');
+const { logService } = require('./log-service');
 const { inspectAudio, diagnosticReport } = require('./diagnostics');
 
 function translatedIssue(message, language) {
@@ -59,9 +60,7 @@ async function preview(context, kind, project) {
 }
 
 async function testChannel(context, channel, language, selected, kind) {
-    const connection = integration.inspect(home, context.extensionPath);
-    if (!connection.runtimeScript || connection.needsUpdate) return 'needsRuntime';
-    const script = path.join(path.dirname(connection.runtimeScript), 'chime-windows.ps1');
+    const script = path.join(context.extensionPath, 'chime-windows.ps1');
     const document = vscode.window.activeTextEditor?.document;
     const workspace = (document && vscode.workspace.getWorkspaceFolder(document.uri))
         || vscode.workspace.workspaceFolders?.find(folder => folder.uri.scheme === 'file');
@@ -106,6 +105,11 @@ function activate(context) {
     let checking = false;
     let pending = 0;
     let request = 0;
+    const service = logService({
+        directory, powershell, extensionPath: context.extensionPath,
+        connection: () => connection, changed: refresh, includeSummary: () => settings?.showSummary
+    });
+    let live;
 
     function refresh() {
         try {
@@ -117,6 +121,7 @@ function activate(context) {
             panel?.webview.postMessage({ type: 'fault', message: status.tooltip });
             return;
         }
+        live = service.sync(settings.monitor);
         const muted = settings.muteUntil > Date.now() || settings.mode === 'silent';
         const entries = history(directory);
         pending = entries.filter(item => item.pending).length;
@@ -134,7 +139,7 @@ function activate(context) {
         panel.webview.postMessage({
             type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
-            diagnostics, entries: activeTab === 'history' ? entries : []
+            monitor: live.monitor, diagnostics, entries: activeTab === 'history' ? entries : []
         });
     }
 
@@ -198,14 +203,17 @@ function activate(context) {
     }
 
     async function connect(remove) {
+        const approvalOnly = connection.optional || connection.approvalOnly;
         const action = remove ? tr('撤销接入', 'Disconnect') : tr('接入或更新', 'Connect or update');
         const description = remove ? tr('仅撤销本扩展添加的通知项，保留声音设置和历史。','Remove hooks added by Chime and keep preferences and history.')
+            : approvalOnly ? tr('安装或更新审批提醒。仅添加 PermissionRequest，修改前备份已有配置。请在 Codex 中核对并信任此 Hook。',
+                'Install or update approval alerts. Chime backs up existing settings before adding PermissionRequest. Review the hook in Codex.')
             : tr('安装或更新本地运行文件。改动 config.toml 前会备份原文件，新增 Hook 需要你在 Codex 中信任。',
                 'Install or update the player. Chime backs up config.toml before editing it. Review new hooks in Codex.');
         const choice = await vscode.window.showInformationMessage(description, { modal: true }, action);
         if (choice !== action) return;
         if (remove) integration.uninstall(home);
-        else integration.install(home, context.extensionPath);
+        else integration.install(home, context.extensionPath, { approvalOnly });
         await diagnose();
     }
 
@@ -408,7 +416,7 @@ function activate(context) {
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);
     const timer = setInterval(() => {
-        if (pending && !checking) {
+        if (live?.leader && pending && !checking) {
             checking = true;
             const script = path.join(context.extensionPath, 'chime-pending.ps1');
             execFile(powershell, ['-NoProfile', '-NonInteractive', '-File', script],
@@ -425,6 +433,7 @@ function activate(context) {
     }, 5000);
     context.subscriptions.push(
         status,
+        service,
         vscode.commands.registerCommand('codexChime.open', () => open()),
         vscode.commands.registerCommand('codexChime.rules', () => open('rules')),
         vscode.commands.registerCommand('codexChime.history', () => open('history')),
