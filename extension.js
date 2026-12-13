@@ -418,9 +418,12 @@ function activate(context) {
             case 'openTask':
             case 'openEntry': {
                 const route = message.type === 'openTask' ? snapshot.routes[message.id] : reference(directory, message.id)?.route;
-                if (!route || !await workspace.open(route)) {
+                const binding = settings.sessions[route?.session]?.binding;
+                if (!await workspace.openTask(route, binding)) {
                     if (panel?.visible) panel.webview.postMessage({ type: 'testResult', result: 'openFailed' });
-                    else vscode.window.showInformationMessage(tr('未找到对应的 VS Code 窗口。', 'No matching VS Code window found.'));
+                    else vscode.window.showInformationMessage(tr(
+                        '无法打开会话。请确认 Codex 扩展已启用且会话仍可用。',
+                        'Could not open the conversation. Check that Codex is enabled and the conversation is available.'));
                 }
                 return;
             }

@@ -1,6 +1,6 @@
 # Codex Chime
 
-[中文](README.md) · [Download Windows prerelease v0.9.9](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.9) · [Privacy](PRIVACY.md)
+[中文](README.md) · [Download Windows prerelease v0.9.10](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.10) · [Privacy](PRIVACY.md)
 
 One chime marks a completed Codex turn. Two chimes signal a question, or an approval request if you opt in. Customize sounds by project, track progress in **Tasks** or the floating panel, and click a task to return to its conversation.
 
@@ -11,7 +11,7 @@ The animation and screenshots show an earlier version. [Sounds](docs/sounds.png)
 ## Install or upgrade
 
 1. Use Windows 10 or 11, Windows PowerShell 5.1, VS Code 1.95 or newer and a version of Codex that writes local session logs. Speech requires an installed Windows voice.
-2. Download `codex-chime-0.9.9.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
+2. Download `codex-chime-0.9.10.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
 3. Open a trusted local project, click **Chime** in the status bar and select **English**. **Setup → Monitor session logs** is on by default. Completion and question alerts work without editing `config.toml` or trusting hooks. Run **Setup → Runtime → Test all channels**, then check live alerts in a new conversation.
 
 For **optional approval alerts** on a fresh install, choose **Setup → Add approval alerts** and confirm. Chime backs up any existing `config.toml` and adds only `PermissionRequest`. Review and trust this command in **Codex Settings → Hooks** or the CLI’s `/hooks`. Two chimes mean the hook received a request. Automatic review can trigger it too. Check the decision in Codex. Your permission and approval policies still apply.
@@ -61,7 +61,9 @@ Quiet hours use local time and can cross midnight. Clear either time or set both
 
 The status bar separately counts running conversations and pending requests. One conversation can be running with multiple open requests. Under **Tasks → Live tasks**, search, group by project, pin a conversation or dismiss its current turn. Dismissed conversations return on their next turn. On startup, Chime silently restores partial state from logs modified in the last 24 hours. Delayed writes, older records and very long turns can affect detection.
 
-**Tasks → Floating panel** and **Rules → Flash the taskbar** are off by default. Drag the title bar to move the panel or collapse it to see counts only. The top menu offers a waiting filter, project groups, opacity, edge snapping, folding after five seconds away and hiding read completions after a minute. Click a task, card or **Go to project** to return to the conversation. Navigation requires the original extension host and a compatible Codex editor. Closing or reloading the window can invalidate older links.
+Click a live task name or **Open conversation** to look up its VS Code window again. If Chime cannot identify that window, it opens the conversation in a Codex tab in the current window and keeps the original project name. This requires a compatible Codex editor. Desktop notification cards still require the original window.
+
+**Tasks → Floating panel** and **Rules → Flash the taskbar** are off by default. Drag the title bar to move the panel or collapse it to see counts only. The top menu offers a waiting filter, project groups, opacity, edge snapping, folding after five seconds away and hiding read completions after a minute.
 
 **Alerts** tracks unread alerts separately from pending requests. After you mark an alert read, Chime continues checking the local session for a response for up to 24 hours.
 

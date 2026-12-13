@@ -39,14 +39,14 @@ function requestOpen(route) {
     const { host, windowId, session, project, id, previous } = route;
     return new Promise(resolve => {
         const socket = net.createConnection(pipeName(route));
-        socket.setTimeout(1200, () => socket.destroy());
+        socket.setTimeout(8000, () => socket.destroy());
         socket.on('error', () => resolve(false));
         socket.on('close', () => resolve(false));
         socket.once('data', reply => {
             resolve(reply[0] === 49);
             socket.destroy();
         });
-        socket.write(JSON.stringify({ host, windowId, session, project, id, previous }) + '\n');
+        socket.write(JSON.stringify({ host, windowId, session, project, id, previous, verify: true }) + '\n');
     });
 }
 
@@ -58,6 +58,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     let previous = '';
     let previousRoute;
     let disposed = false;
+    const visiting = new Set();
     const hint = observeSidebar(context, update);
 
     function current() {
@@ -73,6 +74,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             focused: vscode.window.state.focused,
             sessions: (vscode.window.tabGroups.all || []).flatMap(group =>
                 group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean)),
+            visiting: [...visiting],
             sidebar: hint().sidebar || '',
             visibleSidebar: hint().visible || '',
             activeSession: activeSession(vscode)
@@ -107,45 +109,66 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             current().roots.some(root => root.toLowerCase() === route.project.toLowerCase());
     }
 
-    async function reveal(route) {
-        if (!owns(route)) return;
-        await vscode.commands.executeCommand('workbench.action.focusWindow');
-        for (let i = 0; i < 30 && !vscode.window.state.focused; i++) await delay(50);
-        if (!owns(route) || !vscode.window.state.focused) return;
-
+    async function reveal(route, localFallback = false) {
         const session = route.session.toLowerCase();
-        if (activeSession(vscode) !== session) {
-            if (!vscode.extensions.getExtension('openai.chatgpt')) return;
-            const uri = vscode.Uri.from({ scheme: 'openai-codex', authority: 'route', path: '/local/' + session });
-            await vscode.commands.executeCommand('vscode.openWith', uri, editor, { preview: false, preserveFocus: false });
-        }
-        // openWith can resolve before the tab is active, or display an error page.
-        for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
-            if (activeSession(vscode) === session && owns(route)) {
-                if (validRoute(route.previous)) previousRoute = route.previous;
-                await onOpened(route.id);
-                return;
+        const available = () => !disposed && (localFallback || owns(route));
+        if (!available()) return false;
+        try {
+            if (!localFallback || !vscode.window.state.focused) {
+                await vscode.commands.executeCommand('workbench.action.focusWindow');
+                for (let i = 0; i < 30 && !vscode.window.state.focused; i++) await delay(50);
             }
-            await delay(50);
+            if (!available() || !vscode.window.state.focused) return false;
+            if (activeSession(vscode) !== session) {
+                if (!vscode.extensions.getExtension('openai.chatgpt')) return false;
+                // Viewing a task from a closed project must not rename it to this workspace.
+                if (localFallback && !current().sessions.includes(session)) visiting.add(session);
+                const uri = vscode.Uri.from({ scheme: 'openai-codex', authority: 'route', path: '/local/' + session });
+                await vscode.commands.executeCommand('vscode.openWith', uri, editor, { preview: false, preserveFocus: false });
+            }
+            // openWith can resolve before VS Code publishes the active tab.
+            for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
+                if (activeSession(vscode) === session && available()) {
+                    if (validRoute(route.previous)) previousRoute = route.previous;
+                    await onOpened(route.id);
+                    return true;
+                }
+                await delay(50);
+            }
+        } catch {
+            return false;
+        } finally {
+            if (localFallback && !disposed && !current().sessions.includes(session)) visiting.delete(session);
         }
+        return false;
     }
 
-    function accept(route) {
-        if (!validRoute(route) || !owns(route)) return false;
-        // Acknowledge receipt immediately. Only a verified editor marks a notification read.
-        reveal(route).catch(() => { /* The originating window remains the fallback. */ });
-        return true;
-    }
-
-    async function open(route) {
-        if (disposed || !validRoute(route)) return false;
+    function withPrevious(route) {
         const owner = current();
         const session = owner.activeSession || owner.visibleSidebar;
         const previous = session && session !== route.session && owner.roots.length ? {
             host: owner.host, windowId, project: owner.roots[0], session, id: randomUUID()
         } : undefined;
-        const request = { ...route, previous };
-        return route.host === process.pid ? accept(request) : requestOpen(request);
+        return { ...route, previous };
+    }
+
+    async function open(route) {
+        if (disposed || !validRoute(route)) return false;
+        const request = withPrevious(route);
+        return route.host === process.pid ? reveal(request) : requestOpen(request);
+    }
+
+    async function openTask(route, binding) {
+        if (disposed || !validId(route?.session) || !validId(route.id)) return false;
+        const owners = registrations(directory);
+        const { session, id, project } = route;
+        // A task or receipt can outlive the window that published it.
+        const bound = binding && owners.some(owner => owner.windowId === binding.windowId && owner.roots.includes(binding.project));
+        const fresh = routeFor(owners, session, binding?.project || project, id, bound ? binding : undefined);
+        if (validRoute(fresh)) return open(fresh);
+        if (!binding && validRoute(route) && owners.some(owner => owner.host === route.host &&
+            owner.windowId === route.windowId && owner.roots.includes(project))) return open(route);
+        return reveal(withPrevious({ session, id }), true);
     }
 
     async function back() {
@@ -165,8 +188,15 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             if (message.length > 65536) return socket.destroy();
             if (!message.includes('\n')) return;
             socket.pause();
-            try { socket.end(accept(JSON.parse(message)) ? '1' : '0'); }
-            catch { socket.end('0'); }
+            let route;
+            try { route = JSON.parse(message); }
+            catch { return socket.end('0'); }
+            if (!validRoute(route) || !owns(route)) return socket.end('0');
+            const opened = reveal(route);
+            // Desktop cards still expect immediate acknowledgement within one second.
+            if (!route.verify) return socket.end('1');
+            socket.setTimeout(8000);
+            opened.then(ok => socket.end(ok ? '1' : '0'));
         });
     });
     server.on('error', () => { /* Project recognition still works without cross-window navigation. */ });
@@ -185,7 +215,10 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     context.subscriptions.push(
         vscode.workspace.onDidChangeWorkspaceFolders(update),
         vscode.window.onDidChangeWindowState(update),
-        vscode.window.tabGroups.onDidChangeTabs(update),
+        vscode.window.tabGroups.onDidChangeTabs(event => {
+            for (const tab of event?.closed || []) visiting.delete(sessionId(vscode, tab.input));
+            update();
+        }),
         vscode.window.tabGroups.onDidChangeTabGroups(update),
         { dispose() {
             disposed = true;
@@ -193,7 +226,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             clear();
         } }
     );
-    return { current, open, back };
+    return { current, open, openTask, back };
 }
 
 // A background editor can own a resumed session whose original cwd is elsewhere.
@@ -221,8 +254,9 @@ function routeFor(owners, session, cwd, id, binding) {
     if (!validId(session)) return fallback;
     const manual = owners.find(owner => owner.windowId === binding?.windowId && owner.roots.includes(binding?.project));
     if (binding && !manual) return { ...fallback, project: binding.project, ambiguous: true };
-    const tabs = owners.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
-    const sidebars = owners.filter(owner => owner.sidebar === session);
+    const local = owners.filter(owner => !owner.visiting?.includes(session));
+    const tabs = local.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
+    const sidebars = local.filter(owner => owner.sidebar === session);
     const editors = manual ? [manual] : tabs.length ? tabs : sidebars;
     const candidates = [];
     for (const owner of editors.length ? editors : owners) {

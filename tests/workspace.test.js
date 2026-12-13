@@ -6,9 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { setImmediate: nextTurn } = require('node:timers/promises');
-const { trackWorkspace } = require('../workspace');
-const { routeFor } = require('../workspace');
+const { trackWorkspace, routeFor } = require('../workspace');
 const { sidebarHint } = require('../identity');
 
 test('sidebar evidence overrides the old cwd and manual bindings require a live window', () => {
@@ -47,6 +45,7 @@ function setup(t) {
     const commands = [];
     const tabs = {
         activeTabGroup: {},
+        get all() { return [{ tabs: this.activeTabGroup.activeTab ? [this.activeTabGroup.activeTab] : [] }]; },
         onDidChangeTabs: register('tabs'),
         onDidChangeTabGroups: register('groups')
     };
@@ -120,13 +119,52 @@ test('only the owning window and project can receive a session navigation', wind
     }
     assert.deepEqual(commands, []);
     assert.equal(await workspace.open(route), true);
-    await nextTurn();
     assert.deepEqual(commands, ['workbench.action.focusWindow', 'vscode.openWith']);
     assert.deepEqual(opened, [route.id]);
     vscode.extensions.getExtension = () => undefined;
-    assert.equal(await workspace.open({ ...route, session: randomUUID(), id: randomUUID() }), true);
-    await nextTurn();
+    assert.equal(await workspace.open({ ...route, session: randomUUID(), id: randomUUID() }), false);
     assert.equal(commands.at(-1), 'workbench.action.focusWindow');
+    assert.deepEqual(opened, [route.id]);
+});
+
+test('an unmatched task opens its exact conversation locally without taking over its project', windows, async t => {
+    const { workspace, route, vscode, callbacks, opened, commands } = setup(t);
+    vscode.workspace.workspaceFolders.pop();
+    callbacks.roots();
+    vscode.window.state.focused = true;
+    const { session, id } = route;
+    const project = 'F:\\OtherProject';
+    const task = { session, project, id, source: 'session' };
+    assert.equal(await workspace.openTask(task), true);
+    assert.deepEqual(commands, ['vscode.openWith']);
+    assert.equal(workspace.current().activeSession, session);
+    assert.deepEqual(opened, [id]);
+    const locate = () => routeFor([workspace.current()], session, project, id);
+    assert.equal(locate().project, project);
+    const tabs = vscode.window.tabGroups;
+    const tab = tabs.activeTabGroup.activeTab;
+    tabs.activeTabGroup.activeTab = undefined;
+    callbacks.tabs({ closed: [tab] });
+    tabs.activeTabGroup.activeTab = tab;
+    assert.equal(locate().source, 'editor');
+});
+
+test('task navigation rechecks reloaded windows and rejects invalid or unavailable sessions', windows, async t => {
+    const { workspace, route, commands, opened, vscode } = setup(t);
+    const stale = { ...route, windowId: randomUUID() };
+    assert.equal(await workspace.openTask({ ...stale, session: '../wrong' }), false);
+    assert.equal(await workspace.openTask({ ...stale, id: '' }), false);
+    assert.equal(await workspace.openTask(undefined), false);
+    assert.deepEqual(commands, []);
+    assert.equal(await workspace.openTask(stale), true);
+    assert.deepEqual(workspace.current().visiting, []);
+    assert.deepEqual(opened, [route.id]);
+    const missing = { session: randomUUID(), project: 'F:\\Closed', id: randomUUID() };
+    vscode.commands.executeCommand = async () => { throw new Error('Missing editor'); };
+    assert.equal(await workspace.openTask(missing), false);
+    assert.deepEqual(workspace.current().visiting, []);
+    vscode.extensions.getExtension = () => undefined;
+    assert.equal(await workspace.openTask(missing), false);
     assert.deepEqual(opened, [route.id]);
 });
 
