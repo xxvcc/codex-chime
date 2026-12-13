@@ -6,7 +6,7 @@ const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', quest
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
 const defaults = {
-    monitor: true, flash: false, floating: false,
+    monitor: true, flash: false, floating: false, approvalDelay: 0,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
     voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',
@@ -15,6 +15,7 @@ const defaults = {
 const ranges = { voiceRate: [-10, 10], voiceVolume: [0, 100], cardSeconds: [3, 60], cardWidth: [280, 520] };
 
 function validPolicy(name, value) {
+    if (name === 'approvalDelay') return [0, 1, 2, 3].includes(value);
     if (name === 'language') return ['zh', 'en'].includes(value);
     if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
     if (name === 'repeatSeconds') return [0, 30, 60, 120, 300].includes(value);

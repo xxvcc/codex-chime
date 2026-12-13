@@ -74,7 +74,8 @@ function Get-ChimeSessionPath {
 
 function Get-ChimeTurnRecords {
     param([string]$Path, [string]$Turn)
-    # Seek from the end. Avoid parsing older prompts, tool results or earlier rounds.
+    # A structured answer can span many turns. Seek back to an ordinary
+    # user message instead of stopping after a fixed number of turn starts.
     $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
     $reader = [IO.StreamReader]::new($file, [Text.Encoding]::UTF8)
     try {
@@ -86,12 +87,13 @@ function Get-ChimeTurnRecords {
             if ($position -gt 0) { [void]$reader.ReadLine() }
             $text = $reader.ReadToEnd()
             $size *= 2
-        } while ($position -gt 0 -and $size -le 8MB -and
-            [regex]::Matches($text, '"type"\s*:\s*"task_started"').Count -lt 2)
+            $boundary = [regex]::Match($text, '(?m)^(?![^\n]*send_user_message_question_reply)[^\n]*"(?:type"\s*:\s*"user_message|role"\s*:\s*"user)"')
+            $complete = $boundary.Success -and $text.Substring(0, $boundary.Index) -match '"type"\s*:\s*"task_started"'
+        } while ($position -gt 0 -and $size -le 32MB -and -not $complete)
 
         $lines = $text.Split([char]10)
         $records = [Collections.Generic.List[object]]::new()
-        $starts = 0
+        $resumed = $false
         for ($index = $lines.Count - 1; $index -ge 0; $index--) {
             $line = $lines[$index]
             if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_cancelled|turn_cancelled|task_failed|turn_failed|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
@@ -109,10 +111,9 @@ function Get-ChimeTurnRecords {
             if ($record.type -notin @('event_msg','response_item','turn_context')) { continue }
             $item = $record.payload
             $records.Add($record)
-            if ($item.type -eq 'task_started') {
-                $starts++
-                if ($starts -ge 2) { break }
-            }
+            if (($item.type -eq 'user_message' -or ($item.type -eq 'message' -and $item.role -eq 'user')) -and
+                $line -notmatch 'send_user_message_question_reply') { $resumed = $true }
+            if ($resumed -and $item.type -eq 'task_started') { break }
         }
         $records.Reverse()
         return $records
@@ -191,6 +192,7 @@ function Get-ChimeTurnState {
                     continue
                 }
                 if ($current -eq $Turn) { $state.asked = $true }
+                if ($state.questions[$id].turn -eq $current) { continue }
                 if ($record.timestamp -and ($now - [DateTimeOffset]::Parse($record.timestamp).ToUnixTimeMilliseconds()) -gt 86400000) { continue }
                 $count = 1
                 try {
@@ -203,12 +205,13 @@ function Get-ChimeTurnState {
             { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end') } {
                 if (-not $id) { continue }
                 $tools.Remove($id)
-                if ($ApprovalId -and $id -eq $ApprovalId) { $state.resolved = $true }
                 if ($state.questions[$id]) {
                     # An async acknowledgement only confirms delivery of the question.
-                    if ($state.questions[$id].async -and [string]$item.output -match '"accepted"\s*:\s*true|"status"\s*:\s*"pending"') { continue }
+                    if ($state.questions[$id].async -and ($item.output.accepted -eq $true -or
+                        $item.output.status -eq 'pending' -or [string]$item.output -match '"accepted"\s*:\s*true|"status"\s*:\s*"pending"')) { continue }
                     $state.questions.Remove($id)
                 }
+                if ($ApprovalId -and $id -eq $ApprovalId) { $state.resolved = $true }
             }
             'message' {
                 if ($item.role -eq 'user' -and $state.questions.Count) {

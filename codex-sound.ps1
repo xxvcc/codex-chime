@@ -42,22 +42,6 @@ function Test-CodexMainTurn {
     }
 }
 
-function Get-ChimeProfile {
-    param($Settings, [string]$Directory)
-
-    $profile = $Settings
-    $longest = 0
-    foreach ($entry in $Settings.projects) {
-        $path = ([string]$entry.path).Replace('/', '\').TrimEnd('\')
-        if ($path.Length -gt $longest -and
-            ($Directory -eq $path -or $Directory.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase))) {
-            $profile = $entry
-            $longest = $path.Length
-        }
-    }
-    return $profile
-}
-
 function Add-ChimeEntry {
     param([string]$Name, [string]$Line, [switch]$Unique)
 
@@ -130,6 +114,7 @@ function Invoke-ChimeEvent {
         $ruleDirectory = $cwd
     }
     $profile = Get-ChimeProfile $settings $ruleDirectory
+    $delivery.ruleDirectory = $ruleDirectory
     $rule = $profile.events.$Kind
     if ($profile.displayName) { $delivery.label = $profile.displayName }
     if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
@@ -168,12 +153,7 @@ function Invoke-ChimeEvent {
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
         $delivery.mode = Get-ChimeMode $settings $profile $Kind
         if ($delivery.mode -in @('quiet','silent')) { return 'quiet' }
-        if ($settings.focusQuiet -and ($Kind -eq 'complete' -or $settings.focusWait -ne $false)) {
-            $focused = $delivery.route.focused
-            if ($null -eq $focused) { $focused = Test-ChimeFocused -Directory $Directory }
-            if ($focused -and (-not $delivery.route.activeSession -or
-                $delivery.route.activeSession -eq $delivery.route.session)) { return 'focus' }
-        }
+        if (Test-ChimeFocusQuiet $settings $delivery.route $Kind) { return 'focus' }
     }
 
     $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }

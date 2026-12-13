@@ -108,17 +108,6 @@ public sealed class ChimeWindows {
 '@
 }
 
-function Test-ChimeFocused {
-    param([string]$Directory)
-    try {
-        Initialize-ChimeWindows
-        $target = [ChimeWindows]::Target($Directory)
-        return $target -ne [IntPtr]::Zero -and $target -eq [ChimeWindows]::GetForegroundWindow()
-    } catch {
-        return $false
-    }
-}
-
 function Save-ChimeReceipt {
     param($Job, $Channels)
     if (-not $Job.id) { return }
@@ -136,7 +125,7 @@ function Get-ChimeTitles($Language) {
     if ($Language -eq 'en') {
         return @{ complete = 'Task complete'; approval = 'Approval requested'; question = 'Waiting for your reply' }
     }
-    return @{ complete = '任务已完成'; approval = '等待你审批'; question = '等待你回复' }
+    return @{ complete = '任务已完成'; approval = '收到审批请求'; question = '等待你回复' }
 }
 
 function Format-ChimeDuration($Milliseconds, $Language) {
@@ -340,6 +329,42 @@ function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
     return $true
 }
 
+function Get-ChimeDeliveryBlock($Job, $Channels) {
+    $notice = $Job.notice
+    if ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
+    $settingsPath = Join-Path $chimeDirectory 'settings.json'
+    if (-not [IO.File]::Exists($settingsPath)) { return }
+    $settings = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($settingsPath))
+    $profile = Get-ChimeProfile $settings $Job.ruleDirectory
+    $rule = $profile.events.($notice.kind)
+    if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
+    if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
+    $mode = Get-ChimeMode $settings $profile $notice.kind
+    if ($mode -in @('quiet','silent')) { return 'quiet' }
+    if ($settings.focusQuiet) {
+        Refresh-ChimeRouteFocus $notice.route
+        if (Test-ChimeFocusQuiet $settings $notice.route $notice.kind) { return 'focus' }
+    }
+    # A queued notification can lose permission to use a channel, never gain it.
+    if ($Job.ring -and ($mode -eq 'meeting' -or $rule.ring -eq $false -or $rule.volume -eq 0)) {
+        $Job.ring = $false
+        $Channels.sound = 'off'
+    }
+    if ($Job.voice -and ($mode -ne 'normal' -or -not $settings.voice -or $settings.voiceVolume -eq 0)) {
+        $Job.voice = $false
+        $Channels.voice = 'off'
+    }
+    if ($Job.flash -and ($mode -eq 'meeting' -or -not $settings.flash)) {
+        $Job.flash = $false
+        $Channels.flash = 'off'
+    }
+    if ($Job.desktop -and -not $settings.desktop) {
+        $Job.desktop = $false
+        $Channels.desktop = 'off'
+    }
+    if (-not $settings.showSummary) { $Job.summary = '' }
+}
+
 function Invoke-ChimeWorker {
     param($Job)
     $channels = @{}
@@ -350,6 +375,10 @@ function Invoke-ChimeWorker {
     $title = $titles[$notice.kind]
     $speech = $null
     $ticket = $null
+    if ($notice.kind -eq 'approval' -and $Job.approvalDelay -in @(1, 2, 3)) {
+        $remaining = $notice.at + 1000 * $Job.approvalDelay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        if ($remaining -gt 0 -and $remaining -le 3000) { Start-Sleep -Milliseconds $remaining }
+    }
     if ($Job.ring -or $Job.voice) {
         $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge)
         if ($ticket.status -eq 'merged') {
@@ -367,9 +396,11 @@ function Invoke-ChimeWorker {
             $title = if ($Job.language -eq 'en') { "$($ticket.count) tasks complete" } else { "$($ticket.count) 个任务已完成" }
         }
     }
-    if ($notice.kind -ne 'complete' -and (Test-ChimeResolved $notice)) {
+    try { $blocked = Get-ChimeDeliveryBlock $Job $channels }
+    catch { $blocked = 'error' }
+    if ($blocked) {
         Exit-ChimePlayback $ticket
-        Save-ChimeReceipt $Job @{ outcome = 'resolved'; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
+        Save-ChimeReceipt $Job @{ outcome = $blocked; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
         return
     }
     if ($Job.flash) { $channels.flash = Invoke-ChimeFlash $notice.route }
@@ -425,6 +456,8 @@ function Start-ChimeNotification {
     }
     $job = @{
         id = $delivery.id
+        ruleDirectory = $delivery.ruleDirectory
+        approvalDelay = if (-not $Repeat) { $Settings.approvalDelay } else { 0 }
         label = $delivery.label
         spoken = $delivery.spoken
         ring = $ring
@@ -480,6 +513,7 @@ if ($TestChannel -or $ChimeDispatch) {
     $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
     . (Join-Path $PSScriptRoot 'chime-events.ps1')
+    . (Join-Path $PSScriptRoot 'chime-modes.ps1')
     . (Join-Path $PSScriptRoot 'chime-queue.ps1')
     . (Join-Path $PSScriptRoot 'chime-flash.ps1')
     . (Join-Path $PSScriptRoot 'chime-audio.ps1')

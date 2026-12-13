@@ -1,3 +1,25 @@
+function Get-ChimeProfile {
+    param($Settings, [string]$Directory)
+
+    $profile = $Settings
+    $longest = 0
+    foreach ($entry in $Settings.projects) {
+        $path = ([string]$entry.path).Replace('/', '\').TrimEnd('\')
+        if ($path.Length -gt $longest -and
+            ($Directory -eq $path -or $Directory.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase))) {
+            $profile = $entry
+            $longest = $path.Length
+        }
+    }
+    return $profile
+}
+
+function Test-ChimeFocusQuiet($Settings, $Route, [string]$Kind) {
+    # A focused project can contain a different conversation or a code editor.
+    return $Settings.focusQuiet -and ($Kind -eq 'complete' -or $Settings.focusWait -ne $false) -and
+        $Route.focused -and $Route.session -and $Route.activeSession -eq $Route.session
+}
+
 function Test-ChimeSystemQuiet {
     # Windows 11 exposes toast restrictions on builds supporting NotificationMode.
     # Older Windows builds and hosts without WinRT fall back to Chime's local rules.

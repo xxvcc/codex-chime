@@ -111,9 +111,15 @@ try {
     $prompt.turn_id = 'multi-1'
     Assert-Event 'TurnComplete' $complete 'pending'
     if (-not (Test-ChimePending $prompt 'question')) { throw 'Lost cross-turn question' }
+    Write-Record 'event_msg' @{type='task_complete';turn_id='multi-2'}
+    Write-Record 'event_msg' @{type='task_started';turn_id='multi-3'}
+    Send-Answer 0
+    $complete.'turn-id' = 'multi-3'
+    Assert-Event 'TurnComplete' $complete 'pending'
+    if (-not (Test-ChimePending $prompt 'question')) { throw 'Dropped question after two turns' }
     Send-Answer 1
     if (-not (Test-ChimeResolved $prompt)) { throw 'Cross-turn question still open' }
-    Write-Record 'event_msg' @{type='turn_aborted';turn_id='multi-2'}
+    Write-Record 'event_msg' @{type='turn_aborted';turn_id='multi-3'}
     Assert-Event 'TurnComplete' $complete 'invalid'
 
     $childId = [guid]::NewGuid().ToString()

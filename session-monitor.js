@@ -52,6 +52,9 @@ function applyRecord(state, record, modified) {
         if (typeof item.cwd === 'string') state.cwd = item.cwd;
         if (!turnId || turnId === state.turnId) return;
         // Async prompts can remain open after task_complete and into the next turn.
+        for (const [key, request] of questions) {
+            if (!request.async) questions.delete(key);
+        }
         state.turnId = turnId;
         state.status = 'running';
         state.startedAt = timestamp;
@@ -169,7 +172,6 @@ async function snapshotStart(handle, first, size) {
         }
         if (/"role"\s*:\s*"user"|"type"\s*:\s*"user_message"/.test(text) &&
             !text.includes('<send_user_message_question_reply>')) foundNewPrompt = true;
-        if (foundStart && size - offset >= 8 * 1024 * 1024) break;
     }
     // Include the first marker even when the chunk starts partway through its line.
     return Math.max(first, offset - 4096);
