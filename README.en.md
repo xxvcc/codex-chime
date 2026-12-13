@@ -1,6 +1,6 @@
 # Codex Chime
 
-[中文](README.md) · [Download v0.5.0](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.0) · [Privacy](PRIVACY.md)
+[中文](README.md) · [Download v0.5.1](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.1) · [Privacy](PRIVACY.md)
 
 A local Windows extension for VS Code. One chime marks the end of a main Codex turn. Two chimes signal a question or an approval request. Pick separate sounds for your projects and see why any notification played or stayed quiet.
 
@@ -21,6 +21,12 @@ A local Windows extension for VS Code. One chime marks the end of a main Codex t
 - **Setup** checks hook status, audio paths, Windows PowerShell and local speech. A custom window title or two projects with identical folder names can prevent the desktop card from finding a unique target for click-to-focus.
 
 Codex session formats vary by version. Pending checks depend on available event identifiers and turn data. The extension uses local Codex files. Remote workspaces and Linux or macOS hosts are outside this release's tested scope.
+
+## Testing notifications
+
+Under **Chime → Setup → Runtime**, select **Test desktop alert** and click the card to check window switching. The original window is checked again on click. A closed window, a custom window title or identical workspace names can prevent a match. **Test voice** reads a short test phrase in the selected language. Neither test writes to history or schedules another alert.
+
+If a custom sound is missing, desktop cards, voice and delayed reminders can still run. Choose a new sound file if History reports a sound failure.
 
 ## Removal and development
 

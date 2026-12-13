@@ -3,7 +3,7 @@
   "displayName": "Codex Chime · 叮咚",
   "description": "%description%",
   "publisher": "codex-chime-local",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "repository": { "type": "git", "url": "https://github.com/xxvcc/codex-chime.git" },
   "license": "MIT",
   "private": true,

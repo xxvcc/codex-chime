@@ -77,6 +77,29 @@ async function preview(context, kind, project) {
     }
 }
 
+async function testChannel(context, channel, language) {
+    const connection = integration.inspect(home, context.extensionPath);
+    if (!connection.runtimeScript || connection.needsUpdate) return 'needsRuntime';
+    const script = path.join(path.dirname(connection.runtimeScript), 'chime-windows.ps1');
+    const document = vscode.window.activeTextEditor?.document;
+    const workspace = (document && vscode.workspace.getWorkspaceFolder(document.uri))
+        || vscode.workspace.workspaceFolders?.find(folder => folder.uri.scheme === 'file');
+    const project = workspace?.uri.scheme === 'file' ? workspace.uri.fsPath : '';
+    const args = ['-NoProfile', '-NonInteractive', '-STA', '-File', script,
+        '-TestChannel', channel, '-TestLanguage', language];
+    if (project) args.push('-TestProject', project);
+    try {
+        const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 20000 });
+        if (channel === 'voice') return 'speechDone';
+        const result = stdout.trim();
+        if (result === 'activated') return 'activated';
+        if (result === 'dismissed') return 'dismissed';
+        return 'noTarget';
+    } catch {
+        return channel === 'voice' ? 'speechFailure' : 'cardFailure';
+    }
+}
+
 function activate(context) {
     if (process.platform !== 'win32') return;
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
@@ -91,6 +114,7 @@ function activate(context) {
     let activeTab = connection.issue ? 'check' : 'sounds';
     let scope = '';
     let busy = false;
+    let testing = false;
     let request = 0;
 
     function refresh() {
@@ -288,6 +312,20 @@ function activate(context) {
                 try { await preview(context, message.kind, scope); }
                 finally { panel?.webview.postMessage({ type: 'played', kind: message.kind }); }
                 return;
+            case 'testChannel': {
+                if (!['desktop', 'voice'].includes(message.channel)) return;
+                if (testing) return panel?.webview.postMessage({ type: 'testResult', result: 'testBusy' });
+                testing = true;
+                const source = panel;
+                let result = 'needsRuntime';
+                try {
+                    result = await testChannel(context, message.channel, settings.language);
+                } finally {
+                    testing = false;
+                    if (panel === source) panel?.webview.postMessage({ type: 'testResult', result });
+                }
+                return;
+            }
             case 'check': return diagnose();
             case 'install': return connect(false);
             case 'uninstall': return connect(true);

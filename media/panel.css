@@ -96,6 +96,8 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 #runtime { user-select: text; }
 .actions:not(:empty) { flex-shrink: 0; }
 #check > .actions { margin-top: 14px; }
+.channelTests { margin-top: 18px; flex-wrap: wrap; }
+#testResult { margin-top: 10px; }
 .actions .primary { background: var(--accent); color: var(--bg); font-weight: 600; }
 #diagnostics h2 { margin: 24px 0 14px; }
 .rule { padding: 18px 22px; justify-content: space-between; }

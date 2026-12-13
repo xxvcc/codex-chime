@@ -98,12 +98,27 @@ const text = {
     install: ['一键接入', 'Connect Codex'],
     uninstall: ['撤销接入', 'Disconnect'],
     environment: ['运行环境', 'Runtime'],
+    testDesktop: ['测试桌面通知', 'Test desktop alert'],
+    testSpeech: ['试听语音', 'Test voice'],
+    cardRunning: ['请点击测试卡片，检查能否回到当前项目。', 'Click the test card to return to this project.'],
+    speechRunning: ['正在播放测试语音…', 'Playing the test voice…'],
+    testBusy: ['上一项测试进行中，稍后再试。', 'A test is already running. Try again shortly.'],
+    activated: ['已返回项目窗口。', 'The project window is in front.'],
+    dismissed: ['卡片已关闭。再次测试时可点击卡片检查窗口跳转。', 'Card dismissed. Click the card during a test to check window switching.'],
+    noTarget: ['已显示卡片，但无法定位或切换到唯一的项目窗口。', 'Card shown. A unique project window could not be activated.'],
+    speechDone: ['测试语音播放结束。', 'Voice test finished.'],
+    speechFailure: ['语音测试失败，请检查当前语言的 Windows 语音包。', 'Check the installed Windows voice for this language.'],
+    cardFailure: ['桌面通知测试失败，请检查 PowerShell 和运行文件。', 'Desktop test failed. Check PowerShell and the installed player.'],
+    needsRuntime: ['请先接入 Codex 或更新运行文件。', 'Connect Codex or update the player first.'],
+    partial: ['已响铃，其他提醒启动失败', 'Sound played, alert failed'],
+    audioError: ['铃声播放失败', 'Sound failed'],
     soundsCheck: ['音效文件', 'Sound files'],
     broken: ['缺少文件', 'Missing files'],
     runtime: ['运行脚本', 'Runtime script']
 };
 
 let language;
+let testStatus;
 let entries = [];
 let filter = 'all';
 let activePreview;
@@ -226,13 +241,13 @@ function renderHistory() {
         month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
     });
     for (const entry of entries) {
-        const played = ['played', 'repeat'].includes(entry.reason);
+        const played = ['played', 'repeat', 'partial'].includes(entry.reason);
         const result = played ? 'played' : 'skipped';
         counts[result]++;
         if (filter !== 'all' && filter !== result) continue;
         const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
         appendRow(log, [timeFormat.format(entry.at), entry.project || t('unspecified'), t(entry.event), reason],
-            played ? 'ok' : entry.reason === 'error' ? 'warning' : '');
+            ['partial', 'error', 'audioError'].includes(entry.reason) ? 'warning' : played ? 'ok' : '');
     }
     for (const item of byId('stats').querySelectorAll('button')) {
         item.setAttribute('aria-pressed', item.dataset.filter === filter);
@@ -243,6 +258,7 @@ function renderHistory() {
 }
 
 function renderCheck({ connection, busy, trust, diagnostics }) {
+    byId('testResult').textContent = testStatus ? t(testStatus) : '';
     const results = byId('results');
     results.replaceChildren();
     for (const [kind, { hook }] of Object.entries(events)) {
@@ -280,6 +296,12 @@ function renderCheck({ connection, busy, trust, diagnostics }) {
 }
 
 window.addEventListener('message', ({ data }) => {
+    if (data.type === 'testResult') {
+        testStatus = data.result;
+        byId('testResult').textContent = t(testStatus);
+        for (const item of document.querySelectorAll('[data-channel]')) item.disabled = false;
+        return;
+    }
     if (data.type === 'played') {
         activePreview = undefined;
         byId(data.kind).querySelector('.play').classList.remove('playing');
@@ -315,6 +337,15 @@ window.addEventListener('message', ({ data }) => {
     }
 });
 
+for (const button of document.querySelectorAll('[data-channel]')) {
+    button.onclick = () => {
+        for (const item of document.querySelectorAll('[data-channel]')) item.disabled = true;
+        const channel = button.dataset.channel;
+        testStatus = channel === 'desktop' ? 'cardRunning' : 'speechRunning';
+        byId('testResult').textContent = t(testStatus);
+        send('testChannel', { channel });
+    };
+}
 for (const button of document.querySelectorAll('[data-tab]')) {
     button.onclick = () => send('tab', { tab: button.dataset.tab });
 }

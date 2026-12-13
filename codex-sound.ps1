@@ -207,10 +207,24 @@ function Invoke-ChimeEvent {
     if (-not $sound) {
         $sound = if ($Kind -eq 'complete') { 'complete' } else { 'approval' }
     }
-    if ($volume -gt 0) { Play-ChimeSound $sound $volume }
-    if (-not $Preview) {
-        Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
+    # Local audio failures must not prevent the card, speech or pending reminder.
+    $audioFailed = $false
+    if ($volume -gt 0) {
+        try { Play-ChimeSound $sound $volume }
+        catch {
+            if ($Preview) { throw }
+            $audioFailed = $true
+        }
     }
+    if (-not $Preview) {
+        try {
+            Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
+        } catch {
+            if ($volume -gt 0 -and -not $audioFailed) { return 'partial' }
+            return 'error'
+        }
+    }
+    if ($audioFailed) { return 'audioError' }
     if ($volume -le 0) { return 'silent' }
     if ($repeat) { return 'repeat' }
     return 'played'

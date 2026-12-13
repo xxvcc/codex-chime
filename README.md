@@ -1,6 +1,6 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [下载 Windows 版](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.0) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [下载 Windows 版](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.1) · [隐私说明](PRIVACY.md)
 
 在多个 VS Code 项目之间切换时，用声音分辨 Codex 的进度。默认主任务结束响一声，等待审批或回复响两声。子任务结束、重复通知和无法确认来源的完成事件会静音。
 
@@ -9,7 +9,7 @@
 ## 安装与接入
 
 1. 在 Windows 10 或 11 上安装 VS Code 1.95 或更新版本、支持 Hook 的 Codex 和 Windows PowerShell 5.1。语音提醒需要对应的 Windows 本地语音包。
-2. 从 [GitHub Releases](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.0) 下载 VSIX。打开 VS Code 的“扩展”视图，在更多操作中选择“从 VSIX 安装”。升级后若仍显示旧界面，请执行“开发人员: 重新加载窗口”。
+2. 从 [GitHub Releases](https://github.com/xxvcc/codex-chime/releases/tag/v0.5.1) 下载 VSIX。打开 VS Code 的“扩展”视图，在更多操作中选择“从 VSIX 安装”。升级后若仍显示旧界面，请执行“开发人员: 重新加载窗口”。
 3. 打开受信任的本地项目，点击状态栏 **Chime**，进入 **接入检查**。首次使用点击“一键接入”，升级时如有提示请点击“更新运行文件”。
 4. 在 Codex 设置的 Hooks 页面或 CLI 的 `/hooks` 中核对并信任本扩展的 `PermissionRequest` 和 `PreToolUse`。新建会话验证提醒。
 
@@ -30,6 +30,12 @@
 - **智能提醒** 可开启前台免打扰、短任务过滤、桌面弹窗、离线语音和一次超时提醒。这些功能默认关闭。30 秒、1 分钟、2 分钟或 5 分钟后会重新检查事件，仍在等待才再次提醒。
 - 桌面卡片根据窗口标题中的项目目录名定位 VS Code。匹配到唯一窗口时可点击返回。同名项目、自定义窗口标题和远程环境可能影响定位。语音跟随面板语言。
 - **提醒记录** 显示最近 100 条事件及处理原因。可筛选、清空。顶部的总开关和临时静音影响本机所有项目。
+
+## 测试桌面通知与语音
+
+打开 **Chime → 接入检查 → 运行环境**，点击“测试桌面通知”后再点击弹出的卡片，可检查是否能切回对应的项目窗口。若已打开多个同名项目、工作区标题被隐藏或原窗口已关闭，面板会提示无法匹配。点击“试听语音”会用界面所选语言朗读固定的测试文案。这两项测试独立运行，不会写入提醒记录或安排再次提醒。
+
+自定义 WAV 丢失时，已开启的语音、桌面卡片和延时提醒仍可工作。记录中的“铃声播放失败”表示需要重新选择音效文件。
 
 ## 排查与卸载
 

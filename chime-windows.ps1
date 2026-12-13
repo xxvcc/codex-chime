@@ -1,4 +1,9 @@
-﻿param([switch]$ChimeDispatch)
+﻿param(
+    [switch]$ChimeDispatch,
+    [ValidateSet('desktop', 'voice')][string]$TestChannel,
+    [string]$TestProject,
+    [ValidateSet('zh', 'en')][string]$TestLanguage = 'zh'
+)
 
 # This file is dot-sourced by the player and invoked separately for slow actions.
 function Initialize-ChimeWindows {
@@ -10,7 +15,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class ChimeWindows {
+public sealed class ChimeWindows {
     delegate bool Visitor(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] static extern bool EnumWindows(Visitor callback, IntPtr param);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -21,6 +26,16 @@ public static class ChimeWindows {
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+
+    readonly IntPtr hwnd;
+    readonly int processId;
+    readonly int rank;
+
+    ChimeWindows(IntPtr handle, int pid, int score) {
+        hwnd = handle;
+        processId = pid;
+        rank = score;
+    }
 
     // Prefer a matching workspace over an ancestor. Never choose among tied windows.
     public static int Rank(string title, string folder) {
@@ -38,11 +53,11 @@ public static class ChimeWindows {
         return 0;
     }
 
-    public static IntPtr Target(string folder) {
+    public static ChimeWindows Find(string folder) {
         if (String.IsNullOrEmpty(folder) || folder.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
-            return IntPtr.Zero;
+            return null;
         int best = 0;
-        IntPtr target = IntPtr.Zero;
+        ChimeWindows target = null;
         EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
             if (!IsWindowVisible(hwnd)) return true;
             var title = new StringBuilder(1024);
@@ -58,18 +73,35 @@ public static class ChimeWindows {
             } catch (ArgumentException) { return true; }
               catch (InvalidOperationException) { return true; }
               catch (System.ComponentModel.Win32Exception) { return true; }
-            target = rank > best ? hwnd : IntPtr.Zero;
+            target = rank > best ? new ChimeWindows(hwnd, pid, rank) : null;
             best = rank;
             return true;
         }, IntPtr.Zero);
         return target;
     }
 
-    public static void Activate(string folder) {
-        IntPtr hwnd = Target(folder);
-        if (hwnd == IntPtr.Zero) return;
-        if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9); // SW_RESTORE
-        SetForegroundWindow(hwnd);
+    public static IntPtr Target(string folder) {
+        var match = Find(folder);
+        return match == null ? IntPtr.Zero : match.hwnd;
+    }
+
+    // A new window may have acquired the same project name since the card opened.
+    bool StillMatches(string folder) {
+        var current = Find(folder);
+        return current != null && current.hwnd == hwnd && current.processId == processId
+            && current.rank == rank;
+    }
+
+    public bool Activate(string folder) {
+        if (!StillMatches(folder)) return false;
+        if (IsIconic(hwnd)) {
+            if (!ShowWindowAsync(hwnd, 9)) return false; // SW_RESTORE
+            for (int i = 0; i < 25 && IsIconic(hwnd); ++i) System.Threading.Thread.Sleep(20);
+            if (IsIconic(hwnd) || !StillMatches(folder)) return false;
+        }
+        if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd)) return false;
+        for (int i = 0; i < 15 && GetForegroundWindow() != hwnd; ++i) System.Threading.Thread.Sleep(20);
+        return GetForegroundWindow() == hwnd && !IsIconic(hwnd) && StillMatches(folder);
     }
 }
 '@
@@ -87,7 +119,7 @@ function Test-ChimeFocused {
 }
 
 function Show-ChimeCard {
-    param([string]$Directory, [string]$Title, [string]$Project)
+    param([string]$Directory, [string]$Title, [string]$Project, [string]$UnavailableHint)
 
     Add-Type -AssemblyName PresentationFramework
     $window = [Windows.Window]::new()
@@ -121,20 +153,28 @@ function Show-ChimeCard {
     $panel.Children[1].FontWeight = 'SemiBold'
     $panel.Children[1].Foreground = 'White'
 
-    $target = [IntPtr]::Zero
+    $target = $null
     try {
         Initialize-ChimeWindows
-        $target = [ChimeWindows]::Target($Directory)
+        $target = [ChimeWindows]::Find($Directory)
     } catch {
         # A restricted host can still display a passive card.
     }
-    if ($target -ne [IntPtr]::Zero) {
+    $window.Tag = 'unavailable'
+    if ($null -ne $target) {
+        $window.Tag = 'dismissed'
         $window.Cursor = 'Hand'
-        $window.Add_MouseLeftButtonUp({
-            [ChimeWindows]::Activate($Directory)
-            $window.Close()
-        })
+    } elseif ($UnavailableHint) {
+        $panel.Children[2].Text = $UnavailableHint
     }
+    $window.Add_MouseLeftButtonUp({
+        $window.Tag = 'unavailable'
+        try {
+            if ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
+        } finally {
+            $window.Close()
+        }
+    })
     $window.Add_MouseRightButtonUp({ $window.Close() })
     $frame = [Windows.Threading.DispatcherFrame]::new()
     $window.Add_Closed({ $frame.Continue = $false })
@@ -148,24 +188,29 @@ function Show-ChimeCard {
     } finally {
         $timer.Stop()
     }
+    return $window.Tag
 }
 
 function Start-ChimeSpeech {
-    param([string]$Language, [string]$Text, [int]$Volume)
+    param([string]$Language, [string]$Text, [int]$Volume, [switch]$Async)
 
     Add-Type -AssemblyName System.Speech
     $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+    $prompt = $null
     try {
         $voice = $synth.GetInstalledVoices() | Where-Object {
             $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $Language
         } | Select-Object -First 1
-        if ($voice) {
-            $synth.SelectVoice($voice.VoiceInfo.Name)
-            $synth.Volume = $Volume
-            $synth.Speak($Text)
+        if (-not $voice) { throw 'No matching Windows voice installed.' }
+        $synth.SelectVoice($voice.VoiceInfo.Name)
+        $synth.Volume = $Volume
+        if ($Async) {
+            $prompt = $synth.SpeakAsync($Text)
+            return @{ synth = $synth; prompt = $prompt }
         }
+        $synth.Speak($Text)
     } finally {
-        $synth.Dispose()
+        if (-not $Async -or -not $prompt) { $synth.Dispose() }
     }
 }
 
@@ -179,13 +224,24 @@ function Invoke-ChimeWorker {
         @{ complete = '任务已完成'; approval = '等待你审批'; question = '等待你回复' }
     }
     $title = $titles[$notice.kind]
+    $speech = $null
     if ($Job.voice) {
-        # Speech and the UI are independent. A missing local voice must not suppress the reminder.
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
-        try { Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume } catch {}
+        try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async } catch {}
     }
     if ($Job.desktop) {
-        try { Show-ChimeCard $notice.cwd $title $projectName } catch {}
+        try { [void](Show-ChimeCard $notice.cwd $title $projectName) } catch {}
+    }
+    if ($speech) {
+        # Keep the voice alive if a user dismisses the card during playback.
+        try {
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            while (-not $speech.prompt.IsCompleted -and $wait.Elapsed.TotalSeconds -lt 15) {
+                Start-Sleep -Milliseconds 80
+            }
+        } finally {
+            $speech.synth.Dispose()
+        }
     }
     if ($Job.delay -gt 0) {
         $remaining = $notice.at + 1000 * $Job.delay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -240,7 +296,18 @@ function Start-ChimeNotification {
     }
 }
 
-if ($ChimeDispatch) {
+if ($TestChannel) {
+    $ErrorActionPreference = 'Stop'
+    if ($TestChannel -eq 'voice') {
+        $text = if ($TestLanguage -eq 'en') { 'Codex Chime. Voice alert test.' } else { '叮咚，语音播报测试。' }
+        Start-ChimeSpeech $TestLanguage $text 75
+    } else {
+        $title = if ($TestLanguage -eq 'en') { 'Test notification' } else { '桌面通知测试' }
+        $hint = if ($TestLanguage -eq 'en') { 'Click to return to VS Code' } else { '点击返回对应的 VS Code 窗口' }
+        $unavailable = if ($TestLanguage -eq 'en') { 'No unique VS Code window found' } else { '未找到唯一匹配的 VS Code 窗口' }
+        Show-ChimeCard $TestProject $title $hint $unavailable
+    }
+} elseif ($ChimeDispatch) {
     $ErrorActionPreference = 'Stop'
     $job = $env:CODEX_CHIME_DISPATCH | ConvertFrom-Json
     Remove-Item -LiteralPath Env:CODEX_CHIME_DISPATCH -ErrorAction SilentlyContinue
