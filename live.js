@@ -28,12 +28,14 @@ function snapshot(directory, live, settings, entries, references) {
     const rows = new Map();
     const routes = {};
     const byThread = new Map();
+    const requests = new Map();
     for (const item of live.tasks) {
         const { threadId, startedAt, updatedAt, status } = item;
         const route = routeFor(owners, threadId, item.cwd, threadId, settings.sessions?.[threadId]?.binding);
         rows.set(threadId, { id: threadId, startedAt, updatedAt, status, unread: false });
         routes[threadId] = route;
         byThread.set(threadId, item);
+        requests.set(threadId, new Map((item.questionIds || []).map(key => ['question/' + key, item.waitingSince || startedAt])));
     }
     const matched = new Set();
     for (const entry of entries) {
@@ -44,12 +46,20 @@ function snapshot(directory, live, settings, entries, references) {
         const sameTurn = current && ref.turn_id === current.turnId;
         const waiting = entry.pending && (!current || sameTurn || entry.at >= current.startedAt ||
             (entry.event === 'question' && current.questionIds?.includes(ref.tool_use_id)));
-        const completion = sameTurn && entry.event === 'complete' && current.status === 'completed';
-        if (matched.has(thread) || (!waiting && !completion)) continue;
+        const completion = sameTurn && ((entry.event === 'complete' && current.status === 'completed') ||
+            (entry.event === 'failed' && current.status === 'failed'));
+        if (!waiting && !completion) continue;
         if (waiting && sameTurn && ['completed', 'failed', 'cancelled'].includes(current.status)) continue;
+        if (waiting) {
+            if (!requests.has(thread)) requests.set(thread, new Map());
+            const active = requests.get(thread);
+            const key = entry.event + '/' + (ref.tool_use_id || entry.id);
+            if (!active.has(key)) active.set(key, entry.at);
+        }
+        if (matched.has(thread)) continue;
         matched.add(thread);
         const prior = rows.get(thread);
-        const status = waiting ? entry.event : 'completed';
+        const status = waiting ? entry.event : current.status;
         const id = entry.id;
         const preference = settings.sessions?.[thread];
         const existing = routes[thread] || routeFor(owners, thread, ref.route.project, id, preference?.binding);
@@ -74,8 +84,19 @@ function snapshot(directory, live, settings, entries, references) {
         row.title = preference?.alias || names.get(thread) || '';
         row.source = route.ambiguous ? 'ambiguous' : route.source || 'session';
         row.bound = !!preference?.binding;
+        const pending = requests.get(thread);
+        row.pendingCount = pending?.size || 0;
+        row.waitingSince = row.pendingCount ? Math.min(...pending.values()) : null;
+        row.remaining = current?.remaining || 0;
+        row.running = current?.running ?? row.status === 'running';
+        row.stale = row.running && (current?.restored === true || (settings.idleMinutes > 0 &&
+            Date.now() - (current?.lastActivity || row.updatedAt) >= settings.idleMinutes * 60000));
+        row.pinned = preference?.pinned === true;
+        row.round = createHash('sha256').update(String(current?.turnId || references.get(row.id)?.turn_id || row.id)).digest('hex');
+        row.hidden = preference?.dismissed === row.round;
     }
-    const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] || b.updatedAt - a.updatedAt);
+    const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
+        Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
     return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language,
         floating: settings.floating === true };
 }
@@ -138,7 +159,9 @@ function floatingPanel({ directory, powershell, extensionPath, action }) {
                 let message;
                 try { message = JSON.parse(line); } catch { return; }
                 if (message.action === 'close') action('close');
-                else if (['open', 'read'].includes(message.action)) action(message.action, message.id);
+                else if (['open', 'read', 'dismiss', 'pin', 'bind', 'unbind', 'rename'].includes(message.action)) {
+                    action(message.action, message.id);
+                }
             });
             current.once('error', () => { /* close handles startup failures too. */ });
             current.once('close', code => {

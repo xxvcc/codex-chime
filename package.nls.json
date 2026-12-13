@@ -3,6 +3,9 @@
   "open": "Sound settings",
   "rules": "Notification rules",
   "history": "Notification history",
+  "nextTask": "Go to next pending conversation",
+  "backTask": "Return to previous conversation",
+  "floating": "Toggle floating panel",
   "mute": "Snooze or resume",
   "check": "Check Codex integration"
 }

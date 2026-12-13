@@ -96,7 +96,7 @@ function applyRecord(state, record, modified) {
             if (questions.has(id) || timestamp < Date.now() - day) return;
             const items = parse(item.arguments)?.questions;
             const count = Array.isArray(items) && items.length ? items.length : 1;
-            questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set() });
+            questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set(), at: timestamp });
             state.updatedAt = timestamp;
             return { kind: 'question', callId: id, toolName: item.name };
         }
@@ -124,8 +124,12 @@ function applyRecord(state, record, modified) {
 
 function taskFrom(state) {
     const { file, threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
+    const waiting = [...questions.values()];
     return {
         file, threadId, turnId, cwd, startedAt, updatedAt,
+        running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
+        remaining: waiting.reduce((count, q) => count + q.count - q.answers.size, 0),
+        waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
         status: questions.size ? 'question' : status, questionIds: [...questions.keys()]
     };
 }
@@ -268,6 +272,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                 }
             }
             if (state.main) {
+                const priorActivity = state.lastActivity;
                 await readRecords(handle, state, size, modified, (event, lastMessage) => {
                     const key = JSON.stringify([threadId, event.turnId, event.kind, event.callId]);
                     if (seen.has(key)) return;
@@ -280,6 +285,8 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                     }
                     events.push(event);
                 });
+                if (initial) state.restored = true;
+                else if (state.lastActivity !== priorActivity) state.restored = false;
             }
             if (state.parsed) lastParsed = Date.now();
             state.hash = await fingerprint(handle, size);

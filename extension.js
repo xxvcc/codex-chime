@@ -124,7 +124,9 @@ function activate(context) {
                 return safeHandle({ type: 'policy', field: 'floating', value: false });
             }
             if (snapshot.tasks.some(task => task.id === id)) {
-                return safeHandle({ type: action === 'read' ? 'read' : 'openTask', id });
+                if (action === 'open') return safeHandle({ type: 'openTask', id });
+                if (action === 'read') return safeHandle({ type: 'read', id });
+                return safeHandle({ type: 'task', action, id });
             }
         }
     });
@@ -146,8 +148,8 @@ function activate(context) {
         snapshot = shared.sync(live, settings, entries, references);
         floating.sync(live.leader && snapshot.floating);
         pending = entries.filter(item => item.pending).length;
-        const running = snapshot.tasks.filter(task => task.status === 'running').length;
-        const waiting = snapshot.tasks.filter(task => ['approval', 'question'].includes(task.status)).length;
+        const running = snapshot.tasks.filter(task => task.running && !task.stale).length;
+        const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
         const issue = connection.issue || ['format', 'error'].includes(snapshot.monitor.status) ||
             (snapshot.monitor.status === 'off' && connection.optional);
         status.command = waiting || running ? 'codexChime.history' : issue ? 'codexChime.check' : 'codexChime.open';
@@ -167,7 +169,8 @@ function activate(context) {
         panel.webview.postMessage({
             type: 'state', settings: { ...settings, sessions: undefined }, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
-            monitor: snapshot.monitor, tasks: snapshot.tasks, diagnostics, entries: activeTab === 'history' ? entries : []
+            monitor: snapshot.monitor, tasks: snapshot.tasks, counts: { running, pending: waiting },
+            diagnostics, entries: activeTab === 'history' ? entries : []
         });
     }
 
@@ -219,12 +222,14 @@ function activate(context) {
             });
             if (!picked) return;
             value = { windowId: picked.windowId, project: picked.project };
-        } else if (action !== 'unbind') return;
+        } else if (!['unbind', 'pin', 'dismiss'].includes(action)) return;
         await edit(next => {
             const pref = next.sessions[thread] ??= {};
             if (action === 'rename') pref.alias = value;
             if (action === 'bind') pref.binding = value;
             if (action === 'unbind') delete pref.binding;
+            if (action === 'pin') pref.pinned = !pref.pinned;
+            if (action === 'dismiss') pref.dismissed = pref.dismissed === task.round ? '' : task.round;
         });
     }
 
@@ -377,6 +382,16 @@ function activate(context) {
                 for (const item of history(directory)) if (item.unread) markRead(directory, item.id);
                 return refresh();
             case 'task': return editTask(message.id, message.action);
+            case 'backTask': return workspace.back();
+            case 'nextTask': {
+                const current = workspace.current();
+                const active = current.activeSession || current.visibleSidebar;
+                const waiting = snapshot.tasks.filter(task => task.pendingCount && !task.hidden)
+                    .sort((a, b) => a.waitingSince - b.waitingSince);
+                if (!waiting.length) return open('history');
+                const next = waiting.find(task => snapshot.routes[task.id].session !== active) || waiting[0];
+                return handle({ type: 'openTask', id: next.id });
+            }
             case 'replay': {
                 const target = panel;
                 let report;
@@ -513,6 +528,7 @@ function activate(context) {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
             }).catch(() => refresh());
         }
+        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(t => t.running && !t.stale)) refresh();
     }, 5000);
     context.subscriptions.push(
         status,
@@ -523,6 +539,9 @@ function activate(context) {
         vscode.commands.registerCommand('codexChime.rules', () => open('rules')),
         vscode.commands.registerCommand('codexChime.history', () => open('history')),
         vscode.commands.registerCommand('codexChime.check', () => open('check')),
+        vscode.commands.registerCommand('codexChime.nextTask', () => safeHandle({ type: 'nextTask' })),
+        vscode.commands.registerCommand('codexChime.backTask', () => safeHandle({ type: 'backTask' })),
+        vscode.commands.registerCommand('codexChime.floating', () => edit(next => { next.floating = !next.floating; })),
         vscode.commands.registerCommand('codexChime.mute', async () => {
             const minutes = await pickMute(settings?.language === 'en');
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });

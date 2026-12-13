@@ -9,6 +9,11 @@ function Click-ChimeButton($Control) {
     $Control.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
 }
 
+function Click-ChimeMenuItem($Item) {
+    if ($Item.IsCheckable) { $Item.IsChecked = -not $Item.IsChecked }
+    $Item.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent))
+}
+
 try {
     . (Join-Path $root 'chime-routing.ps1')
     . (Join-Path $root 'chime-windows.ps1')
@@ -75,13 +80,67 @@ try {
     if (-not (Update-ChimePanel) -or $window.FindName('Summary').Text -ne '1 active · 2 waiting') {
         throw 'Live language update failed'
     }
+    Click-ChimeButton $window.FindName('Fold')
+    $tasks[1].pendingCount = 2
+    $tasks[1].running = $true
+    $tasks[1].remaining = 3
+    $tasks[1].waitingSince = $now - 10000
+    $tasks[1].pinned = $true
+    $tasks[1].title = 'Payment setup'
+    $tasks[1].project = 'Chime'
+    $tasks[1].bound = $true
+    $tasks[1].color = '#B45309'
+    $tasks[3].updatedAt = $now - 75000
+    $tasks[4].hidden = $true
+    [IO.File]::WriteAllText($liveFile, (ConvertTo-Json $snapshot -Depth 5))
+    if (-not (Update-ChimePanel) -or $window.FindName('Summary').Text -ne '2 active · 3 waiting') {
+        throw 'Simultaneous running and waiting counts lost'
+    }
+    $row = $rows.Children[0]
+    if ($rows.Children.Count -ne 5 -or $row.Tag.id -ne $tasks[1].id -or
+        $row.FindName('Status').Text -notlike '*3 questions*' -or $row.FindName('Clock').Text -notlike '00:*') {
+        throw 'Pin order, hidden status or elapsed waiting time incorrect'
+    }
+    $menu = New-ChimeTaskMenu $row.Tag
+    $writer = [IO.StringWriter]::new()
+    try {
+        [Console]::SetOut($writer)
+        foreach ($item in $menu.Items) { Click-ChimeMenuItem $item }
+    } finally {
+        [Console]::SetOut($stdout)
+    }
+    $actions = @($writer.ToString().Trim().Split([char]10) | ConvertFrom-Json)
+    if (($actions.action -join ',') -ne 'pin,rename,bind,unbind,dismiss' -or $actions[0].id -ne $tasks[1].id) {
+        throw 'Session menu actions or ids incorrect'
+    }
+    $query.Text = 'PAYMENT'
+    if ($rows.Children.Count -ne 1 -or $rows.Children[0].Tag.id -ne $tasks[1].id) { throw 'Title search failed' }
+    Click-ChimeButton $window.FindName('Clear')
+    $viewMenu = New-ChimeViewMenu
+    Click-ChimeMenuItem $viewMenu.Items[2]
+    if ($rows.Children.Count -ne 4) { throw 'Read completion did not auto-hide' }
+    Click-ChimeMenuItem $viewMenu.Items[3]
+    if ($rows.Children.Count -ne 6) { throw 'Show dismissed failed' }
+    Click-ChimeMenuItem $viewMenu.Items[0]
+    if ($rows.Children.Count -ne 2) { throw 'Waiting filter failed' }
+    Click-ChimeMenuItem $viewMenu.Items[1]
+    if ($rows.Children.Count -ne 4 -or $rows.Children[0].Text -notlike 'Chime*') { throw 'Project grouping failed' }
+    Click-ChimeMenuItem $viewMenu.Items[6].Items[2]
+    Click-ChimeMenuItem $viewMenu.Items[5]
+    $leaveTime = [DateTime]::UtcNow.AddSeconds(-6)
+    if (-not (Update-ChimePanel) -or $window.Width -ne 260 -or $list.Visibility -ne 'Collapsed') {
+        throw 'Automatic compact view failed'
+    }
+    $stopping = $true
+    $window.Close()
+    New-ChimePanel
+    if (-not $options.waiting -or $window.Opacity -ne 0.8 -or $manualFold) { throw 'View preferences not restored' }
     $snapshot.tasks = @()
     [IO.File]::WriteAllText($liveFile, (ConvertTo-Json $snapshot))
     if (-not (Update-ChimePanel) -or $rows.Children[0].Text -ne 'No recent tasks') { throw 'Missing empty state' }
     $snapshot.floating = $false
     [IO.File]::WriteAllText($liveFile, (ConvertTo-Json $snapshot))
     if (Update-ChimePanel) { throw 'Panel ignored disable switch' }
-    $stopping = $true
     $window.Close()
     Write-Output 'Codex Chime floating panel and flash routing tests passed'
 } finally {

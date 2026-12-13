@@ -36,7 +36,7 @@ function validRoute(route) {
 }
 
 function requestOpen(route) {
-    const { host, windowId, session, project, id } = route;
+    const { host, windowId, session, project, id, previous } = route;
     return new Promise(resolve => {
         const socket = net.createConnection(pipeName(route));
         socket.setTimeout(1200, () => socket.destroy());
@@ -46,7 +46,7 @@ function requestOpen(route) {
             resolve(reply[0] === 49);
             socket.destroy();
         });
-        socket.write(JSON.stringify({ host, windowId, session, project, id }) + '\n');
+        socket.write(JSON.stringify({ host, windowId, session, project, id, previous }) + '\n');
     });
 }
 
@@ -56,6 +56,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     const windowId = randomUUID();
     const file = path.join(hosts, process.pid + '.json');
     let previous = '';
+    let previousRoute;
     let disposed = false;
     const hint = observeSidebar(context, update);
 
@@ -121,6 +122,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         // openWith can resolve before the tab is active, or display an error page.
         for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
             if (activeSession(vscode) === session && owns(route)) {
+                if (validRoute(route.previous)) previousRoute = route.previous;
                 await onOpened(route.id);
                 return;
             }
@@ -137,7 +139,20 @@ function trackWorkspace(context, vscode, directory, onOpened) {
 
     async function open(route) {
         if (disposed || !validRoute(route)) return false;
-        return route.host === process.pid ? accept(route) : requestOpen(route);
+        const owner = current();
+        const session = owner.activeSession || owner.visibleSidebar;
+        const previous = session && session !== route.session && owner.roots.length ? {
+            host: owner.host, windowId, project: owner.roots[0], session, id: randomUUID()
+        } : undefined;
+        const request = { ...route, previous };
+        return route.host === process.pid ? accept(request) : requestOpen(request);
+    }
+
+    async function back() {
+        const route = previousRoute;
+        previousRoute = undefined;
+        if (route && await open(route)) return;
+        await vscode.commands.executeCommand('workbench.action.navigateBack');
     }
 
     const server = net.createServer(socket => {
@@ -178,7 +193,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             clear();
         } }
     );
-    return { current, open };
+    return { current, open, back };
 }
 
 // A background editor can own a resumed session whose original cwd is elsewhere.

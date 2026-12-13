@@ -3,6 +3,9 @@
   "open": "打开声音设置",
   "rules": "提醒策略",
   "history": "查看提醒记录",
+  "nextTask": "前往下一条待处理会话",
+  "backTask": "返回上一会话",
+  "floating": "显示或隐藏悬浮窗",
   "mute": "临时静音或恢复",
   "check": "检查 Codex 接入"
 }

@@ -3,7 +3,7 @@
   "displayName": "Codex Chime · 叮咚",
   "description": "%description%",
   "publisher": "codex-chime-local",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "repository": {
     "type": "git",
     "url": "https://github.com/xxvcc/codex-chime.git"
@@ -33,7 +33,44 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "keybindings": [
+      {
+        "command": "codexChime.nextTask",
+        "key": "ctrl+alt+]",
+        "when": "isWindows && isWorkspaceTrusted"
+      },
+      {
+        "command": "codexChime.backTask",
+        "key": "ctrl+alt+[",
+        "when": "isWindows && isWorkspaceTrusted"
+      },
+      {
+        "command": "codexChime.mute",
+        "key": "ctrl+alt+shift+m",
+        "when": "isWindows && isWorkspaceTrusted"
+      },
+      {
+        "command": "codexChime.floating",
+        "key": "ctrl+alt+shift+j",
+        "when": "isWindows && isWorkspaceTrusted"
+      }
+    ],
     "commands": [
+      {
+        "command": "codexChime.nextTask",
+        "title": "%nextTask%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.backTask",
+        "title": "%backTask%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.floating",
+        "title": "%floating%",
+        "category": "Codex Chime"
+      },
       {
         "command": "codexChime.open",
         "title": "%open%",

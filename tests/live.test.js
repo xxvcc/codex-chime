@@ -33,6 +33,26 @@ test('a second window reads the same tasks without copying transcripts or questi
     assert.equal(fs.existsSync(path.join(directory, 'live.json')), false);
 });
 
+test('async requests are counted independently, without counting their hook receipts twice', t => {
+    const { directory, task, live, settings } = fixture(t);
+    Object.assign(task, { running: true, status: 'question', questionIds: ['one', 'two'], remaining: 3, waitingSince: 71 });
+    const entry = { id: randomUUID(), at: 85, event: 'question', pending: true, unread: true };
+    const refs = new Map([[entry.id, { turn_id: task.turnId, tool_use_id: 'one', route: { session: task.threadId } }]]);
+    const row = () => snapshot(directory, live, settings, [entry], refs).tasks[0];
+    assert.equal(row().pendingCount, 2);
+    assert.equal(row().running, true);
+    assert.equal(row().remaining, 3);
+    settings.sessions = { [task.threadId]: { alias: 'Review', dismissed: row().round, pinned: true } };
+    assert.equal(row().hidden, true);
+    assert.equal(row().title, 'Review');
+    task.turnId = randomUUID();
+    assert.equal(row().hidden, false);
+    assert.equal(row().pinned, true);
+    task.questionIds = ['two'];
+    entry.pending = false;
+    assert.equal(row().pendingCount, 1);
+});
+
 test('approval requires a pending receipt and is cleared by the corresponding terminal state', t => {
     const { directory, task, live, settings } = fixture(t);
     const entry = { id: randomUUID(), at: 110, event: 'approval', project: '来源窗口', pending: true, unread: true };
