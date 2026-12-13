@@ -118,6 +118,21 @@ function Test-ChimeFocused {
     }
 }
 
+function Save-ChimeReceipt {
+    param($Job, $Channels)
+    if (-not $Job.id) { return }
+    try {
+        $folder = Join-Path $chimeDirectory 'receipts'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $file = Join-Path $folder "$([guid]$Job.id).json"
+        $temp = $file + '.tmp'
+        [IO.File]::WriteAllText($temp, (ConvertTo-Json $Channels -Compress))
+        if ([IO.File]::Exists($file)) {
+            [IO.File]::Replace($temp, $file, [System.Management.Automation.Language.NullString]::Value)
+        } else { [IO.File]::Move($temp, $file) }
+    } catch { }
+}
+
 function Show-ChimeCard {
     param([string]$Directory, [string]$Title, [string]$Project, [string]$UnavailableHint)
 
@@ -183,6 +198,10 @@ function Show-ChimeCard {
     $timer.Add_Tick({ $window.Close() })
     try {
         $window.Show()
+        if ($Job.id) {
+            $channels.desktop = 'ok'
+            Save-ChimeReceipt $Job $channels
+        }
         $timer.Start()
         [Windows.Threading.Dispatcher]::PushFrame($frame)
     } finally {
@@ -216,6 +235,7 @@ function Start-ChimeSpeech {
 
 function Invoke-ChimeWorker {
     param($Job)
+    $channels = @{}
     $notice = $Job.notice
     $directory = if ($notice.chimeProject) { $notice.chimeProject } else { $notice.cwd }
     $projectName = [IO.Path]::GetFileName($directory)
@@ -228,10 +248,12 @@ function Invoke-ChimeWorker {
     $speech = $null
     if ($Job.voice) {
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
-        try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async } catch {}
+        try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async }
+        catch { $channels.voice = 'error' }
     }
     if ($Job.desktop) {
-        try { [void](Show-ChimeCard $directory $title $projectName) } catch {}
+        try { [void](Show-ChimeCard $directory $title $projectName) }
+        catch { $channels.desktop = 'error' }
     }
     if ($speech) {
         # Keep the voice alive if a user dismisses the card during playback.
@@ -240,10 +262,14 @@ function Invoke-ChimeWorker {
             while (-not $speech.prompt.IsCompleted -and $wait.Elapsed.TotalSeconds -lt 15) {
                 Start-Sleep -Milliseconds 80
             }
+            $channels.voice = if ($speech.prompt.IsCompleted) { 'ok' } else { 'error' }
+        } catch {
+            $channels.voice = 'error'
         } finally {
             $speech.synth.Dispose()
         }
     }
+    Save-ChimeReceipt $Job $channels
     if ($Job.delay -gt 0) {
         $remaining = $notice.at + 1000 * $Job.delay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
@@ -264,6 +290,7 @@ function Start-ChimeNotification {
 
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
     $job = @{
+        id = $delivery.id
         voice = $voice
         language = if ($Settings.language -eq 'en') { 'en' } else { 'zh' }
         volume = $Volume
@@ -311,6 +338,8 @@ if ($TestChannel) {
     }
 } elseif ($ChimeDispatch) {
     $ErrorActionPreference = 'Stop'
+    $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
     $job = $env:CODEX_CHIME_DISPATCH | ConvertFrom-Json
     Remove-Item -LiteralPath Env:CODEX_CHIME_DISPATCH -ErrorAction SilentlyContinue
     Invoke-ChimeWorker $job

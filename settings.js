@@ -92,9 +92,28 @@ function history(directory) {
     const entries = [];
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
-            const { at, event, project, reason } = JSON.parse(line);
+            const { at, event, project, reason, id, durationMs, channels } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
-                entries.push({ at, event, project, reason });
+                const item = { at, event, project, reason, durationMs };
+                if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
+                    item.id = id;
+                    item.channels = { ...channels };
+                    const file = path.join(directory, 'receipts', id + '.json');
+                    if (fs.existsSync(file)) {
+                        try { Object.assign(item.channels, JSON.parse(fs.readFileSync(file, 'utf8'))); }
+                        catch { /* A worker may still be reporting delivery. */ }
+                    }
+                    for (const channel of ['voice', 'desktop']) {
+                        if (item.channels[channel] === 'pending' && Date.now() - at > 90000) {
+                            item.channels[channel] = 'unknown';
+                        }
+                    }
+                    const states = Object.values(item.channels);
+                    if (states.includes('error') || states.includes('unknown')) {
+                        item.reason = states.includes('ok') ? 'partial' : 'error';
+                    }
+                }
+                entries.push(item);
             }
         } catch { /* A concurrent write can leave a partial last line. */ }
     }

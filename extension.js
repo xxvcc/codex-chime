@@ -394,7 +394,7 @@ function activate(context) {
     }
 
     refresh();
-    const files = ['settings.json', 'history.jsonl'].map(file => path.join(directory, file));
+    const files = ['settings.json', 'history.jsonl', 'receipts'].map(file => path.join(directory, file));
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);
     const timer = setInterval(() => {

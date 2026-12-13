@@ -70,6 +70,18 @@ function Get-ChimeSessionPath {
     if (-not [guid]::TryParse($Session, [ref]$thread)) { return }
     $sessions = Join-Path $codexDirectory 'sessions'
     if (-not (Test-Path -LiteralPath $sessions)) { return }
+    # UUIDv7 encodes the creation date. Older or migrated sessions use the full search.
+    if ($thread.ToString()[14] -eq '7') {
+        $stamp = [Convert]::ToInt64($thread.ToString('N').Substring(0, 12), 16)
+        if ($stamp -le 253402300799999L) {
+            $date = [DateTimeOffset]::FromUnixTimeMilliseconds($stamp).LocalDateTime
+            $day = Join-Path $sessions $date.ToString('yyyy\\MM\\dd')
+            if ([IO.Directory]::Exists($day)) {
+                $match = Get-ChildItem -LiteralPath $day -Filter "rollout-*-$thread.jsonl" -File | Select-Object -First 1
+                if ($match) { return $match.FullName }
+            }
+        }
+    }
     $entry = Get-ChildItem -LiteralPath $sessions -Filter "rollout-*-$thread.jsonl" -File -Recurse |
         Select-Object -First 1
     return $entry.FullName
@@ -123,10 +135,11 @@ function Resolve-ChimeQuestions {
         $answers = ConvertFrom-Json -InputObject $Matches[1]
         foreach ($answer in $answers) {
             $parts = ConvertFrom-Json -InputObject $answer.questionItemId
-            if ($parts[0] -ne 'request_user_input_async') { continue }
+            if ($parts.Count -ne 3 -or $parts[0] -ne 'request_user_input_async') { continue }
             $call = $Waiting[$parts[1]]
-            if ($call) {
-                $call.answered[[int]$parts[2]] = $true
+            $index = $parts[2]
+            if ($call -and ($index -is [int] -or $index -is [long]) -and $index -ge 0 -and $index -lt $call.count) {
+                $call.answered[[int]$index] = $true
                 if ($call.answered.Count -ge $call.count) { $Waiting.Remove($parts[1]) }
             }
         }

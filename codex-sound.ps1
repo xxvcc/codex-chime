@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
+$delivery = @{ id = [guid]::NewGuid().ToString(); sound = 'off'; voice = 'off'; desktop = 'off' }
 . (Join-Path $PSScriptRoot 'chime-events.ps1')
 . (Join-Path $PSScriptRoot 'chime-windows.ps1')
 
@@ -78,6 +79,12 @@ function Add-ChimeEntry {
                     if ($existing.Split('|')[0] -ceq $key) { return $false }
                 }
             }
+        }
+        if ($Name -eq 'history.jsonl' -and $lines.Count -ge 100) {
+            try {
+                $old = [guid](ConvertFrom-Json -InputObject $lines[0]).id
+                [IO.File]::Delete((Join-Path $chimeDirectory "receipts\$old.json"))
+            } catch { }
         }
         $lines = @($lines | Select-Object -Last 99) + $Line
         $temp = Join-Path $chimeDirectory ([IO.Path]::GetRandomFileName())
@@ -189,12 +196,15 @@ function Invoke-ChimeEvent {
             if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
             $turn = $Notification.'turn-id'
             $state = Get-ChimeTurnState $path $turn
+            $delivery.durationMs = $state.duration
             if ($state.questions.Count -or (-not $state.asked -and
                 (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }
             if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
             if ($settings.minSeconds -gt 0 -and $null -ne $state.duration -and
                 $state.duration -ge 0 -and $state.duration -lt 1000 * $settings.minSeconds) { return 'short' }
         } else {
+            if (-not $Notification -or -not ($Notification.session_id -or $Notification.tool_use_id -or
+                $Notification.tool_name -or $Notification.tool_input)) { return 'invalid' }
             if ($repeat) {
                 $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $Notification.at
                 if ($settings.repeatSeconds -notin @(30, 60, 120, 300) -or
@@ -216,16 +226,25 @@ function Invoke-ChimeEvent {
     # Local audio failures must not prevent the card, speech or pending reminder.
     $audioFailed = $false
     if ($volume -gt 0) {
-        try { Play-ChimeSound $sound $volume }
+        try {
+            Play-ChimeSound $sound $volume
+            $delivery.sound = 'ok'
+        }
         catch {
             if ($Preview) { throw }
+            $delivery.sound = 'error'
             $audioFailed = $true
         }
     }
     if (-not $Preview) {
+        if ($settings.desktop) { $delivery.desktop = 'pending' }
+        if ($settings.voice -and $volume -gt 0) { $delivery.voice = 'pending' }
         try {
             Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
         } catch {
+            foreach ($channel in 'desktop','voice') {
+                if ($delivery[$channel] -eq 'pending') { $delivery[$channel] = 'error' }
+            }
             if ($volume -gt 0 -and -not $audioFailed) { return 'partial' }
             return 'error'
         }
@@ -249,7 +268,9 @@ if (-not $Preview) {
     # Existing PreToolUse and PermissionRequest hooks invoke the same command.
     if ($kind -ne 'complete' -and -not $EventJson -and [Console]::IsInputRedirected) {
         $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
-        try { $EventJson = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $read = $reader.ReadToEndAsync()
+        if (-not $read.Wait(2000)) { return }
+        try { $EventJson = $read.Result } finally { $reader.Dispose() }
     }
     if ($EventJson) {
         try { $notification = ConvertFrom-Json -InputObject $EventJson }
@@ -281,10 +302,13 @@ try {
 if (-not $Preview -and $reason) {
     try {
         $entry = [ordered]@{
+            id = $delivery.id
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             event = $kind
             project = [IO.Path]::GetFileName($Project)
             reason = $reason
+            durationMs = $delivery.durationMs
+            channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
         }
         [void](Add-ChimeEntry 'history.jsonl' (ConvertTo-Json -InputObject $entry -Compress))
     } catch {

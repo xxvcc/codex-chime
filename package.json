@@ -3,27 +3,62 @@
   "displayName": "Codex Chime · 叮咚",
   "description": "%description%",
   "publisher": "codex-chime-local",
-  "version": "0.5.2",
-  "repository": { "type": "git", "url": "https://github.com/xxvcc/codex-chime.git" },
+  "version": "0.5.3",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xxvcc/codex-chime.git"
+  },
   "license": "MIT",
   "private": true,
-  "engines": { "vscode": "^1.95.0" },
-  "categories": ["Other"],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
   "icon": "media/icon.png",
-  "extensionKind": ["ui"],
+  "extensionKind": [
+    "ui"
+  ],
   "capabilities": {
-    "untrustedWorkspaces": { "supported": false },
-    "virtualWorkspaces": { "supported": false }
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
   },
   "main": "./extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "commands": [
-      { "command": "codexChime.open", "title": "%open%", "category": "Codex Chime" },
-      { "command": "codexChime.rules", "title": "%rules%", "category": "Codex Chime" },
-      { "command": "codexChime.history", "title": "%history%", "category": "Codex Chime" },
-      { "command": "codexChime.mute", "title": "%mute%", "category": "Codex Chime" },
-      { "command": "codexChime.check", "title": "%check%", "category": "Codex Chime" }
+      {
+        "command": "codexChime.open",
+        "title": "%open%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.rules",
+        "title": "%rules%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.history",
+        "title": "%history%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.mute",
+        "title": "%mute%",
+        "category": "Codex Chime"
+      },
+      {
+        "command": "codexChime.check",
+        "title": "%check%",
+        "category": "Codex Chime"
+      }
     ]
   },
   "scripts": {

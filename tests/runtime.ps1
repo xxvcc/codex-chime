@@ -50,10 +50,14 @@ try {
     Assert-Event 'TurnComplete' $complete 'pending'
     Send-Answer 0
     Assert-Event 'TurnComplete' $complete 'pending'
+    Send-Answer 99
+    Send-Answer -1
+    Assert-Event 'TurnComplete' $complete 'pending'
     Send-Answer 1
     if (Test-ChimePending $prompt 'question') { throw 'Already answered' }
     Assert-Event 'TurnComplete' $complete 'disabled'
     Assert-Event 'TurnComplete' $complete 'duplicate'
+    Assert-Event 'PermissionRequest' @{} 'invalid'
     $complete.'turn-id' = 'turn-2'
     Write-Record 'event_msg' @{type='task_started';turn_id='turn-2'}
     Write-Record 'event_msg' @{type='task_complete';turn_id='turn-2';duration_ms=500}
