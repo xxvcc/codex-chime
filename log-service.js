@@ -54,8 +54,8 @@ function digest(key) {
 // named mutex still arbitrates races after this inexpensive lookup.
 function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
     const turn = digest(threadId + '/' + turnId);
-    const file = kind === 'complete' ? 'recent-turns.txt' : 'recent-prompts.txt';
-    const key = kind === 'complete' ? turn : turn + '/question/' + digest(callId);
+    const file = kind === 'question' ? 'recent-prompts.txt' : 'recent-turns.txt';
+    const key = kind === 'question' ? turn + '/question/' + digest(callId) : turn;
     try {
         const recent = fs.readFileSync(path.join(directory, file), 'utf8');
         return recent.split(/\r?\n/).some(line => line.split('|', 1)[0] === key);
@@ -67,7 +67,7 @@ async function dispatch({ directory, powershell, extensionPath }, event) {
     if (alreadyHandled(directory, event)) return;
     const prefs = readSettings(directory).sessions[threadId];
     const route = routeFor(registrations(directory), threadId, cwd, '', prefs?.binding);
-    const payload = kind === 'complete' ? {
+    const payload = kind !== 'question' ? {
         type: 'agent-turn-complete', 'thread-id': threadId, 'turn-id': turnId, cwd, route,
         'last-assistant-message': event.summary
     } : {
@@ -75,7 +75,7 @@ async function dispatch({ directory, powershell, extensionPath }, event) {
         tool_name: event.toolName, hook_event_name: 'PreToolUse', cwd, route
     };
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(extensionPath, 'codex-sound.ps1'),
-        '-Signal', signals[kind], '-FromLog'];
+        '-Signal', kind === 'failed' ? 'Failed' : signals[kind], '-FromLog'];
     return new Promise((resolve, reject) => {
         const child = execFile(powershell, args, {
             windowsHide: true, timeout: 10000, env: { ...process.env, CODEX_HOME: path.dirname(directory) }
@@ -108,6 +108,7 @@ function logService(options) {
         const current = createMonitor({
             sessionsDir: path.join(path.dirname(directory), 'sessions'),
             includeSummary: options.includeSummary,
+            includeFailures: true,
             onHealth(info) {
                 if (current !== monitor) return;
                 health = info;

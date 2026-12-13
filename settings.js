@@ -7,6 +7,8 @@ const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', quest
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
 const defaults = {
+    presentation: false, failureSound: false, cardScreen: 'primary', idleMinutes: 0,
+    awaySeconds: 0, settleSeconds: 0, batchSeconds: 0,
     monitor: true, flash: false, floating: false, approvalDelay: 0, speakTitle: false,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
@@ -16,6 +18,10 @@ const defaults = {
 const ranges = { voiceRate: [-10, 10], voiceVolume: [0, 100], cardSeconds: [3, 60], cardWidth: [280, 520] };
 
 function validPolicy(name, value) {
+    if (name === 'awaySeconds') return [0, 15, 30, 60].includes(value);
+    if (name === 'settleSeconds' || name === 'batchSeconds') return [0, 5, 10].includes(value);
+    if (name === 'idleMinutes') return [0, 3, 5, 10, 30].includes(value);
+    if (name === 'cardScreen') return ['primary', 'source'].includes(value);
     if (name === 'approvalDelay') return [0, 1, 2, 3].includes(value);
     if (name === 'language') return ['zh', 'en'].includes(value);
     if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
@@ -64,6 +70,7 @@ function readSettings(directory) {
     for (const key of Object.keys(defaults)) {
         if (validPolicy(key, source[key])) policies[key] = source[key];
     }
+    if (policies.settleSeconds) policies.batchSeconds = 0;
     const projects = (source.projects || []).map(project => ({
         path: project.path,
         displayName: cleanName(project.displayName),

@@ -68,17 +68,20 @@ function applyRecord(state, record, modified) {
         case 'task_aborted':
         case 'turn_cancelled':
         case 'task_cancelled':
-        case 'turn_failed':
-        case 'task_failed':
         case 'error':
             state.status = /aborted|cancelled/.test(type) ? 'cancelled' : 'failed';
             questions.clear();
             break;
+        case 'turn_failed':
+        case 'task_failed':
         case 'task_complete':
         case 'turn_complete':
-            if (['failed', 'cancelled', 'interrupted'].includes(item.status) || item.error) {
-                state.status = item.status === 'failed' || item.error ? 'failed' : 'cancelled';
+            if (state.status === 'cancelled') return;
+            if (type.endsWith('failed') || ['failed', 'cancelled', 'interrupted'].includes(item.status) || item.error) {
+                state.status = type.endsWith('failed') || item.status === 'failed' || item.error ? 'failed' : 'cancelled';
                 questions.clear();
+                state.updatedAt = timestamp;
+                if (state.status === 'failed' && state.turnId) return { kind: 'failed', callId: '' };
                 break;
             }
             if (state.status === 'failed' || state.status === 'cancelled') return;
@@ -217,7 +220,7 @@ async function readRecords(handle, state, size, modified, observe) {
 }
 
 function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, onError = () => {},
-    onHealth = () => {}, includeSummary = false }) {
+    onHealth = () => {}, includeSummary = false, includeFailures = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
     const seen = new Set();
@@ -278,7 +281,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                     if (seen.has(key)) return;
                     seen.add(key);
                     if (seen.size > 2048) seen.delete(seen.values().next().value);
-                    if (initial || event.updatedAt < started) return;
+                    if (initial || event.updatedAt < started || (event.kind === 'failed' && !includeFailures)) return;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
                         event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');

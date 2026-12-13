@@ -98,7 +98,7 @@ function snapshot(directory, live, settings, entries, references) {
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
         Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
     return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language,
-        floating: settings.floating === true };
+        floating: settings.floating === true && !settings.presentation };
 }
 
 function shareTasks(directory) {

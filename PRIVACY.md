@@ -8,19 +8,21 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 会话日志和 Codex 事件可能包含输入和回复。Chime 根据元数据和轮次记录判断任务来源、耗时和等待状态。**回复摘要默认关闭**。开启后，Chime 截取一小段回复用于完成卡片显示，摘要不写入提醒记录或实时任务快照。卡片、语音和悬浮窗可能透露项目名称及事件类型。Windows 审计策略可能记录进程命令行。
 
+为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。从本窗口扩展宿主的 `openai.chatgpt/Codex.log` 末尾最多读取 256 KiB，仅提取侧边栏会话标识和活动标记。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
+
 ### 本地存储与窗口跳转
 
 数据保存在 `CODEX_HOME` 下的 `codex-chime` 目录，默认路径为 `%USERPROFILE%\.codex\codex-chime`。
 
 | 文件或目录 | 数据及用途 |
 |---|---|
-| `settings.json` | 项目与音频路径、显示名和朗读名、声音、播报文案及提醒规则。导入的音频和扩展托管的运行文件也保存在本机。 |
-| `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态，以及当前和已打开的 Codex 会话编辑器标签所对应的会话 ID。正常退出时移除，下次启动时检查失效记录。 |
-| `live.json` | 窗口间共享的本机快照，包含进程号、语言、监听状态、项目显示名、任务和提醒标识、状态、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。 |
-| `float.json` | 桌面悬浮窗位置、置顶和折叠偏好。 |
+| `settings.json` | 项目与音频路径、项目颜色和名称、声音、播报文案及规则。会话偏好按会话 ID 保存本地别名、置顶标记、收起轮次的摘要值和绑定的窗口标识及项目路径。导入音频和托管运行文件另存于本机。 |
+| `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态、编辑器及侧边栏活动所对应的会话 ID。正常退出时移除，下次启动时检查失效记录。 |
+| `live.json` | 窗口间共享的本机快照，包含监听状态、项目名和归属依据、会话标题或别名、任务和提醒标识、状态、待办计数、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。 |
+| `float.json` | 显示器名称、窗口位置与偏移、置顶、折叠、透明度、筛选和分组等显示偏好。 |
 | `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、触发来源、事件类型、耗时和通道结果。 |
 | `receipts/` | 按事件保存通道结果、已读和处理状态。用于跳转或检查待处理事项的引用文件可含项目路径、窗口和宿主信息、会话 ID、轮次 ID、工具调用 ID。待处理状态最多跟踪 24 小时，引用文件随对应历史记录清理。 |
-| `recent-turns.txt`、`recent-prompts.txt`、`queue/` | 去重用的哈希值和时间信息，以及协调播放顺序的临时文件。 |
+| `recent-turns.txt`、`recent-prompts.txt`、`queue/` | 去重和排队用的哈希值、时间、临时标识与完成提醒汇总计数。 |
 
 识别来源时，Chime 在本机核对进程名、父子关系和启动时间，必要时读取可见窗口标题。跨窗口跳转使用本机 Windows 命名管道传递宿主、窗口、会话和事件标识及项目路径。原宿主核对身份与工作区路径后才尝试打开对应会话。
 
@@ -38,19 +40,21 @@ Codex Chime processes alerts locally without telemetry, remote push or cloud syn
 
 Logs and Codex events may contain user input and replies. Chime reads session metadata and turn records to determine origin, duration and pending status. **Reply summaries are off by default.** When enabled, a short excerpt appears on the completion card only. Chime excludes it from alert history and the live snapshot. Cards, speech and the floating panel can reveal project names and event types. Windows audit policies may log process arguments.
 
+Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It reads up to the last 256 KiB of the current extension host’s `openai.chatgpt/Codex.log` to extract sidebar session IDs and activity markers. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
+
 ### Local storage and navigation
 
 Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFILE%\.codex\codex-chime`.
 
 | File or directory | Contents and purpose |
 |---|---|
-| `settings.json` | Project and audio paths, display and spoken names, sounds, speech templates and alert rules. Imported audio and the managed player also reside locally. |
-| `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from active and open Codex conversation editor tabs. Chime removes entries on normal exit and checks for stale entries at startup. |
-| `live.json` | Local snapshot shared across windows, including process ID, language, monitor state, project labels, task and notification IDs, status, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. |
-| `float.json` | Floating panel position, pin and collapse preferences. |
+| `settings.json` | Project and audio paths, project colors and names, sounds, speech templates and rules. Preferences keyed by session ID include local aliases, pins, a digest of the dismissed turn and a bound window ID and project path. Imported audio and the managed player also reside locally. |
+| `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from Codex editors and sidebar activity. Chime removes entries on normal exit and checks for stale entries at startup. |
+| `live.json` | Local snapshot shared across windows, including monitor state, project labels and sources, titles or aliases, task and notification IDs, status, pending counts, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. |
+| `float.json` | Monitor name, window coordinates and offsets, pin, collapse, opacity, filtering and grouping preferences. |
 | `history.jsonl` | The latest 100 events with ID, time, project label, name source, trigger, event type, duration and channel results. |
 | `receipts/` | Per-event delivery results and read and resolution markers. References for navigation and pending checks may include project paths, window and host information, session IDs, turn IDs and tool call IDs. Pending checks last up to 24 hours. References are removed with their corresponding history entries. |
-| `recent-turns.txt`, `recent-prompts.txt`, `queue/` | Hashes and timing data for deduplication, plus temporary playback coordination files. |
+| `recent-turns.txt`, `recent-prompts.txt`, `queue/` | Hashes, timing data, temporary IDs and completion counts for deduplication, playback and grouping. |
 
 Chime checks local process names, parent relationships and start times and may inspect visible window titles. Cross-window navigation uses a local Windows named pipe to pass host, window, session and event identifiers and the project path. The original host checks its identity and workspace membership before attempting to open the conversation.
 

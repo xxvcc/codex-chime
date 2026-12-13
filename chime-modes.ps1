@@ -14,10 +14,14 @@ function Get-ChimeProfile {
     return $profile
 }
 
-function Test-ChimeFocusQuiet($Settings, $Route, [string]$Kind) {
+function Test-ChimeViewing($Route) {
     # A focused project can contain a different conversation or a code editor.
-    return $Settings.focusQuiet -and ($Kind -eq 'complete' -or $Settings.focusWait -ne $false) -and
-        $Route.focused -and $Route.session -and $Route.activeSession -eq $Route.session
+    return $Route.focused -and $Route.session -and $Route.activeSession -eq $Route.session
+}
+
+function Test-ChimeFocusQuiet($Settings, $Route, [string]$Kind) {
+    return $Settings.focusQuiet -and ($Kind -in @('complete','failed') -or $Settings.focusWait -ne $false) -and
+        (Test-ChimeViewing $Route)
 }
 
 function Test-ChimeSystemQuiet {
@@ -43,7 +47,7 @@ function Test-ChimeQuietHours {
 function Get-ChimeMode {
     param($Settings, $Profile, [string]$Kind)
 
-    if ($Settings.mode -eq 'silent') { return 'silent' }
+    if ($Settings.presentation -or $Settings.mode -eq 'silent') { return 'silent' }
     $now = [DateTimeOffset]::Now
     $until = 0L
     if ($Kind -eq 'complete' -and [long]::TryParse([string]$Profile.muteUntil, [ref]$until) -and

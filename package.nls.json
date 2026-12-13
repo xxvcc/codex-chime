@@ -6,6 +6,7 @@
   "nextTask": "Go to next pending conversation",
   "backTask": "Return to previous conversation",
   "floating": "Toggle floating panel",
+  "presentation": "Toggle presentation mode",
   "mute": "Snooze or resume",
   "check": "Check Codex integration"
 }

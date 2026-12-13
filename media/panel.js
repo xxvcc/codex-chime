@@ -12,6 +12,62 @@ const themes = {
     glass: ['glass', 'glass-pair']
 };
 const text = {
+    presentation: ['演示模式', 'Presentation mode'],
+    exitPresentation: ['退出演示模式', 'Exit presentation mode'],
+    color: ['项目颜色', 'Project color'],
+    sourceEditor: ['会话标签', 'Editor tab'],
+    sourceSidebar: ['侧边栏', 'Sidebar'],
+    sourceManual: ['手动绑定', 'Manual binding'],
+    sourceAmbiguous: ['窗口待确认', 'Check window'],
+    awaySeconds: ['离开后提醒', 'Alert after leaving'],
+    awayHint: ['查看会话时暂缓审批和提问提醒。离开后仍有待办才提醒一次，5 分钟后失效。', 'Hold approvals and questions while you view a conversation. Alert once after leaving if still pending. Expires after 5 minutes.'],
+    completionPolicy: ['完成提醒方式', 'Completion alerts'],
+    immediate: ['逐轮提醒', 'Each turn'],
+    immediateHint: ['每轮主任务完成时提醒。', 'Notify at the end of each main turn.'],
+    settleSeconds: ['项目收尾', 'By project'],
+    settleHint: ['等同一项目的任务全部结束，经过确认时间后提醒一次。', 'Notify once after all tasks in a project finish and the project stays quiet.'],
+    batchSeconds: ['跨项目汇总', 'Across projects'],
+    batchHint: ['将此时段内不同项目的完成提醒合为一次。', 'Combine completions across projects during the selected period.'],
+    approvalDelay: ['审批复核延迟', 'Approval recheck delay'],
+    approvalDelayHint: ['审批请求可能自动处理。稍后复核，已处理就跳过提醒。', 'Allow time for automatic review. Skip alerts for resolved requests.'],
+    failureSound: ['任务失败提示音', 'Failure sound'],
+    failureHint: ['任务明确失败时响铃，主动取消保持静音。', 'Play a sound for confirmed failures. Cancellations stay quiet.'],
+    idleMinutes: ['长时间无新记录', 'No recent activity'],
+    idleHint: ['超过设定时间，在任务中心标记需要查看的会话。', 'Flag conversations for review after this period without activity.'],
+    speakTitle: ['同时朗读会话名称', 'Include conversation titles in speech'],
+    cardScreen: ['卡片显示位置', 'Display cards on'],
+    primary: ['主屏幕', 'Primary monitor'],
+    sourceScreen: ['来源窗口所在屏幕', 'Source window monitor'],
+    nextTask: ['下一条待处理', 'Next pending'],
+    backTask: ['返回上一会话', 'Go back'],
+    searchTasks: ['搜索项目或会话名称', 'Search projects or conversations'],
+    liveFilter: ['筛选实时任务', 'Filter live tasks'],
+    groupTasks: ['按项目分组', 'Group by project'],
+    visible: ['全部任务', 'All tasks'],
+    hidden: ['已收起', 'Dismissed'],
+    noMatch: ['没有符合条件的会话', 'No matching conversations'],
+    stale: ['状态待确认', 'Check status'],
+    remaining: ['题待答', 'unanswered'],
+    waitTime: ['已等待', 'Waiting'],
+    taskMenu: ['会话操作', 'Conversation actions'],
+    pin: ['置顶会话', 'Pin'],
+    unpin: ['取消置顶', 'Unpin'],
+    dismiss: ['本轮收起', 'Dismiss this turn'],
+    restore: ['恢复显示', 'Restore'],
+    rename: ['设置会话别名', 'Set local alias'],
+    bind: ['绑定项目窗口', 'Bind to a window'],
+    unbind: ['解除绑定', 'Remove binding'],
+    monitorWaiting: ['等待会话日志', 'Waiting for logs'],
+    monitorUnverified: ['等待识别事件', 'Waiting for events'],
+    monitorFormat: ['日志格式可能有变化', 'Check log format'],
+    monitorFiles: ['日志文件', 'Log files'],
+    monitorRead: ['最近读取', 'Last read'],
+    monitorParsed: ['最近识别', 'Last parsed'],
+    replay: ['模拟事件回放', 'Simulate an event'],
+    scenario: ['模拟场景', 'Scenario'],
+    runReplay: ['检查规则', 'Check rules'],
+    replayHint: ['用模拟事件检查提醒规则，实际测试声音请使用下方的完整测试。', 'Check your rules with a simulated event. Use the full channel test below to hear an alert.'],
+    deferred: ['等待离开会话', 'Held until you leave'],
     nav: ['功能', 'Sections'],
     sounds: ['声音设置', 'Sounds'],
     rules: ['智能提醒', 'Rules'],
@@ -60,7 +116,7 @@ const text = {
     import: ['导入', 'Import'],
     export: ['导出', 'Export'],
     complete: ['主任务完成', 'Turn complete'],
-    approval: ['等待审批', 'Approval'],
+    approval: ['审批请求', 'Approval request'],
     setupApproval: ['接入审批提醒 →', 'Set up approval alerts →'],
     question: ['等待回复', 'Question'],
     voice: ['语音播报', 'Voice alerts'],
@@ -110,7 +166,7 @@ const text = {
     mergeComplete: ['合并完成提醒', 'Group completion alerts'],
     mergeHint: ['短时间内完成多项任务时合并提醒。', 'Group alerts when several tasks finish close together.'],
     focusQuiet: ['前台免打扰', 'Quiet while focused'],
-    focusHint: ['项目窗口在前台时暂停完成提醒。', 'Skip completion alerts when the project window is in front.'],
+    focusHint: ['查看对应会话时暂停完成提醒。', 'Skip completion alerts while viewing their conversation.'],
     focusWait: ['同时暂停审批和回复提醒', 'Also silence approvals and questions'],
     minSeconds: ['短任务静音', 'Skip short turns'],
     shortHint: ['耗时少于设定秒数时跳过完成提醒。设为 0 可关闭，最长 300 秒。', 'Skip completion alerts for turns shorter than this. Set to 0 to disable, up to 300 seconds.'],
@@ -241,7 +297,12 @@ const t = key => text[key][language === 'en' ? 1 : 0];
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
 const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
-    'monitor', 'flash', 'floating'];
+    'monitor', 'flash', 'floating', 'failureSound', 'speakTitle'];
+const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 30] };
+const sources = {
+    workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession', editor: 'sourceEditor',
+    sidebar: 'sourceSidebar', ambiguous: 'sourceAmbiguous', manual: 'sourceManual'
+};
 const clock = at => new Date(at).toLocaleTimeString(document.documentElement.lang,
     { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -265,9 +326,20 @@ function localize(locale) {
     setOptions(byId('mute'), [
         ['', t('mute')], ['15', minute(15)], ['30', minute(30)], ['60', minute(60)], ['0', t('resume')]
     ], '');
-    setOptions(byId('repeatSeconds'), [
-        ['0', t('noRepeat')], ['30', '30 ' + t('seconds')], ['60', minute(1)], ['120', minute(2)], ['300', minute(5)]
-    ], '0');
+    const seconds = value => value >= 60 ? minute(value / 60) : value + ' ' + t('seconds');
+    for (const [field, values] of Object.entries(timings)) {
+        const format = field === 'idleMinutes' ? minute : seconds;
+        setOptions(byId(field), [['0', t('noRepeat')], ...values.map(value => [String(value), format(value)])], '0');
+    }
+    const grouping = ['settleSeconds', 'batchSeconds'].flatMap(field =>
+        [5, 10].map(value => [field + '-' + value, t(field) + ' · ' + seconds(value)]));
+    setOptions(byId('completionPolicy'), [['immediate', t('immediate')], ...grouping], 'immediate');
+    setOptions(byId('cardScreen'), [['primary', t('primary')], ['source', t('sourceScreen')]], 'primary');
+    const choices = ['complete', 'question', 'approval', 'pending', 'duplicate', 'failed'];
+    setOptions(byId('scenario'), choices.map(key => [key, t(key)]), byId('scenario').value || 'complete');
+    const filters = ['visible', 'waiting', 'running', 'hidden'];
+    setOptions(byId('liveFilter'), filters.map(key => [key, t(key)]), byId('liveFilter').value || 'visible');
+    byId('searchTasks').placeholder = t('searchTasks');
     for (const kind of Object.keys(events)) {
         const row = byId(kind);
         row.querySelector('h2').textContent = t(kind);
@@ -350,6 +422,7 @@ function updateSounds(settings, scope) {
     }
     for (const field of ['displayName', 'spokenName']) syncText(field, project?.[field] || '', changedScope);
     if (project) {
+        byId('color').value = project.color || '#65e5bd';
         byId('displayName').placeholder = scope.split(/[\\/]/).filter(Boolean).pop() || scope;
         previewNames();
         const muted = project.muteUntil > Date.now();
@@ -366,7 +439,8 @@ function updateSounds(settings, scope) {
     if (!activeTheme) choices.unshift(['', t('mixed')]);
     setOptions(byId('theme'), choices, activeTheme || '');
     byId('theme').options[0].disabled = !activeTheme;
-    for (const [kind, rule] of Object.entries(rules)) {
+    for (const kind of Object.keys(events)) {
+        const rule = rules[kind];
         const row = byId(kind);
         const sounds = Object.entries(themes).flatMap(([key, [single, pair]]) => [
             [single, t(key) + ' · ' + t('single')], [pair, t(key) + ' · ' + t('pair')]
@@ -400,7 +474,18 @@ function updateRules(settings, diagnostics) {
     const overnight = settings.quietStart && settings.quietEnd && settings.quietStart > settings.quietEnd;
     byId('scheduleHint').textContent = t('quietHint') + (overnight ? ' · ' + t('overnight') : '');
     if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
-    byId('repeatSeconds').value = settings.repeatSeconds || 0;
+    for (const field of Object.keys(timings)) byId(field).value = settings[field] || 0;
+    byId('cardScreen').value = settings.cardScreen || 'primary';
+    const grouping = settings.settleSeconds ? 'settleSeconds' : settings.batchSeconds ? 'batchSeconds' : '';
+    byId('completionPolicy').value = grouping ? grouping + '-' + settings[grouping] : 'immediate';
+    byId('completionHint').textContent = t(grouping === 'settleSeconds' ? 'settleHint' : grouping ? 'batchHint' : 'immediateHint');
+    byId('mergeRule').hidden = !!grouping;
+    byId('completionPolicy').onchange = event => {
+        const value = event.target.value;
+        if (value === 'immediate') return send('policy', { field: grouping, value: 0 });
+        const [field, amount] = value.split('-');
+        send('policy', { field, value: Number(amount) });
+    };
     for (const field of ['cardWidth', 'cardSeconds']) {
         if (document.activeElement !== byId(field)) byId(field).value = settings[field];
     }
@@ -469,65 +554,167 @@ function updateTimers() {
 
 function scheduleTimers() {
     clearInterval(taskTimer);
-    if (document.hidden || byId('history').hidden || !byId('history').querySelector('[data-start]')) return;
+    if (document.hidden || byId('app').hidden || byId('history').hidden || !byId('history').querySelector('[data-start]')) return;
     updateTimers();
     taskTimer = setInterval(updateTimers, 1000);
 }
 document.addEventListener('visibilitychange', scheduleTimers);
 
-const monitorLabels = { starting: 'starting', off: 'monitorOff', listening: 'listening', error: 'monitorError' };
+const monitorLabels = {
+    starting: 'starting', off: 'monitorOff', listening: 'listening', error: 'monitorError',
+    waiting: 'monitorWaiting', unverified: 'monitorUnverified', format: 'monitorFormat'
+};
+let liveTasks = [];
+let liveMonitor;
 
 function taskAction(action, id) {
     byId(openResult).textContent = '';
-    openResult = action === 'openTask' ? 'openLiveResult' : 'openResult';
-    send(action, { id });
+    openResult = action === 'openEntry' || action === 'read' ? 'openResult' : 'openLiveResult';
+    send(action, id ? { id } : {});
 }
 
-function renderLive(tasks = [], monitor) {
+function requests(task) {
+    return task.pendingCount ?? Number(task.status === 'question' || task.status === 'approval');
+}
+
+function isRunning(task) {
+    return !task.stale && (task.running ?? task.status === 'running');
+}
+
+function liveSummary(tasks, counts) {
+    const running = counts?.running ?? tasks.filter(isRunning).length;
+    const pending = counts?.pending ?? tasks.reduce((sum, task) => sum + requests(task), 0);
+    return t('running') + ' ' + running + ' · ' + t('waiting') + ' ' + pending;
+}
+
+function createTaskRow(id) {
+    const row = element('div', 'liveRow', '');
+    row.dataset.id = id;
+    const open = element('button', 'liveTask', '');
+    open.dataset.id = id;
+    open.onclick = () => taskAction('openTask', id);
+    const info = element('span', 'taskInfo', '');
+    info.append(element('strong', 'projectName', ''), element('small', 'taskSource', ''));
+    open.append(info, element('span', 'taskStatus', ''), element('span', 'elapsed', ''));
+    const actions = element('select', 'rowMenu', '');
+    actions.onchange = () => {
+        const action = actions.value;
+        actions.value = '';
+        if (action) send('task', { id, action });
+    };
+    row.append(open, actions);
+    return row;
+}
+
+function updateTaskRow(row, task, grouped) {
+    const [open, menu] = row.children;
+    const [info, status, timer] = open.children;
+    const project = task.project || t('unspecified');
+    const name = task.title || project;
+    const source = sources[task.source];
+    info.firstElementChild.textContent = (task.pinned ? '★ ' : '') + name;
+    info.lastElementChild.textContent = [!grouped && task.title && project, source && t(source)].filter(Boolean).join(' · ');
+    open.className = 'liveTask ' + task.status;
+    open.classList.toggle('unread', !!task.unread);
+    open.title = [t('openEntry'), project, task.title].filter(Boolean).join(' · ');
+    row.style.borderLeftColor = /^#[\da-f]{6}$/i.test(task.color) ? task.color : '';
+    const pending = requests(task);
+    const labels = [];
+    if (isRunning(task) && task.status !== 'running') labels.push(t('running'));
+    if (!task.stale || task.status !== 'running') labels.push(t(task.status) + (pending > 1 ? ' ×' + pending : ''));
+    if (task.remaining > 0) labels.push(task.remaining + ' ' + t('remaining'));
+    if (task.stale && task.status !== 'stale') labels.push(t('stale'));
+    status.textContent = labels.join(' · ');
+    const waitingSince = pending && task.waitingSince;
+    timer.title = waitingSince ? t('waitTime') : t(task.status);
+    if (pending || isRunning(task)) {
+        timer.dataset.start = waitingSince || task.startedAt;
+    } else {
+        delete timer.dataset.start;
+        timer.textContent = elapsed(task.startedAt, task.updatedAt);
+    }
+    menu.setAttribute('aria-label', t('taskMenu') + ' · ' + name);
+    menu.title = t('taskMenu');
+    setOptions(menu, [
+        ['', '•••'], ['pin', t(task.pinned ? 'unpin' : 'pin')], ['rename', t('rename')],
+        task.bound ? ['unbind', t('unbind')] : ['bind', t('bind')],
+        ['dismiss', t(task.hidden ? 'restore' : 'dismiss')]
+    ], '');
+    menu.options[0].disabled = true;
+}
+
+function renderLive(holdOrder = false) {
     const list = byId('liveTasks');
+    const filter = byId('liveFilter').value;
+    const query = byId('searchTasks').value.trim().toLowerCase();
+    const grouped = byId('groupTasks').checked;
+    const tasks = liveTasks.filter(task => {
+        if (!!task.hidden !== (filter === 'hidden')) return false;
+        if (filter === 'waiting' && !requests(task)) return false;
+        if (filter === 'running' && !isRunning(task)) return false;
+        return [task.project, task.title].some(value => (value || '').toLowerCase().includes(query));
+    });
     if (!tasks.length) {
-        const status = monitor?.status;
-        const idle = !status || status === 'listening';
-        const empty = element(idle ? 'p' : 'button', 'empty', idle ? t('noLive') : t(monitorLabels[status]));
-        if (!idle) empty.onclick = () => send('tab', { tab: 'check' });
+        const status = liveMonitor?.status;
+        const setup = !liveTasks.length && status && status !== 'listening';
+        const message = setup ? t(monitorLabels[status]) : t(liveTasks.length ? 'noMatch' : 'noLive');
+        const empty = element(setup ? 'button' : 'p', 'empty', message);
+        if (setup) empty.onclick = () => send('tab', { tab: 'check' });
         list.replaceChildren(empty);
         return;
     }
-    // Preserve focus and scroll position as other sessions change.
+    // A new grouped row must not appear under a different project's heading.
     const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
-    for (const [index, task] of tasks.entries()) {
-        let row = existing.get(task.id);
-        if (!row) {
-            row = document.createElement('button');
-            row.dataset.id = task.id;
-            row.append(element('strong', 'projectName', ''), element('span', 'taskStatus', ''),
-                element('span', 'elapsed', ''), element('span', 'arrow', '→'));
-            row.lastElementChild.setAttribute('aria-hidden', 'true');
-            row.onclick = () => taskAction('openTask', task.id);
+    const freeze = holdOrder && list.matches(':hover') && !list.querySelector('.empty');
+    const groups = new Map();
+    for (const task of tasks) {
+        const key = grouped ? task.projectKey || task.project : '';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(task);
+    }
+    let index = 0;
+    function place(id, node) {
+        existing.delete(id);
+        if (freeze) {
+            if (!node.isConnected && !grouped) list.append(node);
+        } else if (list.children[index] !== node) {
+            list.insertBefore(node, list.children[index] || null);
         }
-        existing.delete(task.id);
-        const [name, status, timer] = row.children;
-        row.className = 'liveTask ' + task.status;
-        row.classList.toggle('unread', !!task.unread);
-        name.textContent = task.project || t('unspecified');
-        row.title = t('openEntry') + ' · ' + name.textContent;
-        status.textContent = t(task.status);
-        if (['running', 'approval', 'question'].includes(task.status)) {
-            timer.dataset.start = task.startedAt;
-        } else {
-            delete timer.dataset.start;
-            timer.textContent = elapsed(task.startedAt, task.updatedAt);
+        index++;
+    }
+    for (const [key, group] of groups) {
+        if (grouped) {
+            const id = 'group:' + key;
+            const title = existing.get(id) || element('h3', 'groupName', '');
+            title.dataset.id = id;
+            title.textContent = (group[0].project || t('unspecified')) + ' · ' + group.length;
+            place(id, title);
         }
-        if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+        for (const task of group) {
+            const row = existing.get(task.id) || createTaskRow(task.id);
+            updateTaskRow(row, task, grouped);
+            place(task.id, row);
+        }
     }
     for (const row of existing.values()) row.remove();
 }
+
+function refreshList() {
+    renderLive();
+    scheduleTimers();
+}
+byId('searchTasks').oninput = refreshList;
+byId('liveFilter').onchange = refreshList;
+byId('groupTasks').onchange = refreshList;
+byId('liveTasks').onmouseleave = refreshList;
+byId('nextTask').onclick = () => taskAction('nextTask');
+byId('backTask').onclick = () => taskAction('backTask');
 
 function triggerLabel(entry) {
     const trigger = entry.trigger || entry.source;
     if (trigger === 'log') return t('logSource');
     if (trigger === 'repeat') return t('repeat');
-    if (trigger === 'hook' || trigger === 'notify') return events[entry.event].hook;
+    if (trigger === 'hook' || trigger === 'notify') return events[entry.event]?.hook;
 }
 
 function historyRow(entry, time, played, task = false) {
@@ -536,7 +723,7 @@ function historyRow(entry, time, played, task = false) {
     const info = document.createElement('div');
     info.className = 'entryInfo';
     info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', t(entry.event)));
-    const source = { workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession' }[entry.source];
+    const source = sources[entry.source];
     const details = [time, triggerLabel(entry), source && t(source)];
     if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
         details.push((entry.durationMs / 1000).toFixed(1) + ' ' + t('seconds'));
@@ -544,7 +731,7 @@ function historyRow(entry, time, played, task = false) {
     info.append(element('small', '', details.filter(Boolean).join(' · ')));
     const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
     const failed = ['partial', 'error', 'audioError'].includes(entry.reason);
-    row.append(element('div', 'glyph', events[entry.event].symbol), info);
+    row.append(element('div', 'glyph', events[entry.event]?.symbol || '!'), info);
     if (task) {
         row.classList.toggle('unread', !!entry.unread);
         if (entry.pending) {
@@ -597,7 +784,7 @@ function renderHistory() {
         const played = ['played', 'repeat', 'partial'].includes(entry.reason);
         const result = played ? 'played' : 'skipped';
         counts[result]++;
-        if (entry.pending || entry.unread || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
+        if (entry.event === 'failed' || entry.pending || entry.unread || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
             taskCounts.all++;
             if (entry.unread) taskCounts.unread++;
             if (entry.pending) taskCounts.pending++;
@@ -627,9 +814,14 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
     const status = monitor?.status || 'starting';
     monitorStatus.textContent = t(monitorLabels[status]);
     monitorStatus.classList.toggle('success', status === 'listening');
-    monitorStatus.classList.toggle('failed', status === 'error');
-    const logTime = monitor?.lastEvent ? t('monitorLast') + ' · ' + clock(monitor.lastEvent) : '';
-    byId('monitorDetails').textContent = status === 'error' ? t('monitorHelp') : logTime;
+    monitorStatus.classList.toggle('failed', status === 'error' || status === 'format');
+    const details = [];
+    if (status === 'error') details.push(t('monitorHelp'));
+    if (Number.isInteger(monitor?.files)) details.push(t('monitorFiles') + ' ' + monitor.files);
+    for (const [field, name] of [['lastRead', 'monitorRead'], ['lastParsed', 'monitorParsed'], ['lastEvent', 'monitorLast']]) {
+        if (monitor?.[field]) details.push(t(name) + ' ' + clock(monitor[field]));
+    }
+    byId('monitorDetails').textContent = details.join(' · ');
     const workspaceName = workspace?.name || workspace?.roots?.[0] || t('noFolder');
     byId('workspace').textContent = workspace ? [t('workspace'), workspaceName,
         t(workspace.focused ? 'foreground' : 'background')].join(' · ') : '';
@@ -682,6 +874,12 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
 }
 
 window.addEventListener('message', ({ data }) => {
+    if (data.type === 'replayResult') {
+        byId('replay').disabled = false;
+        byId('scenario').disabled = false;
+        byId('replayResult').textContent = data.message;
+        return;
+    }
     if (data.type === 'testResult' && data.result === 'openFailed') {
         byId(openResult).textContent = t('openFailed');
         return;
@@ -705,6 +903,16 @@ window.addEventListener('message', ({ data }) => {
     if (data.type !== 'state') return;
     const { settings, tab, scope } = data;
     localize(settings.language || 'zh');
+    const summary = liveSummary(data.tasks || [], data.counts);
+    byId('app').hidden = !!settings.presentation;
+    byId('presenter').hidden = !settings.presentation;
+    if (settings.presentation) {
+        byId('privateCounts').textContent = summary;
+        clearInterval(taskTimer);
+        pendingTest = undefined;
+        for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
+        return;
+    }
     if (testStatus) byId(testOutput).textContent = t(testStatus);
     for (const button of document.querySelectorAll('[data-tab]')) {
         const active = button.dataset.tab === tab;
@@ -713,7 +921,7 @@ window.addEventListener('message', ({ data }) => {
     }
     const muted = settings.muteUntil > Date.now();
     const mode = settings.mode || 'normal';
-    const monitorIssue = data.monitor?.status === 'error' || (data.monitor?.status === 'off' && data.connection.optional);
+    const monitorIssue = ['error', 'format'].includes(data.monitor?.status) || (data.monitor?.status === 'off' && data.connection.optional);
     const issue = monitorIssue ? monitorLabels[data.monitor.status] : data.connection.issue && 'setup';
     byId('enabled').checked = settings.enabled;
     byId('state').textContent = !settings.enabled ? t('off') :
@@ -727,8 +935,12 @@ window.addEventListener('message', ({ data }) => {
     updateRules(settings, data.diagnostics);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
-        renderLive(data.tasks, data.monitor);
-        entries = data.entries;
+        liveTasks = data.tasks || [];
+        liveMonitor = data.monitor;
+        byId('liveCounts').textContent = summary;
+        byId('nextTask').disabled = !liveTasks.some(task => requests(task));
+        renderLive(true);
+        entries = data.entries || [];
         const revision = language + JSON.stringify(entries);
         if (revision !== lastHistory) renderHistory();
         lastHistory = revision;
@@ -777,14 +989,14 @@ for (const button of document.querySelectorAll('[data-task]')) {
         scheduleTimers();
     };
 }
-for (const field of [...switches, 'language', 'minSeconds', 'repeatSeconds', 'mode', 'quietStart', 'quietEnd',
+for (const field of [...switches, ...Object.keys(timings), 'language', 'minSeconds', 'mode', 'cardScreen', 'quietStart', 'quietEnd',
     'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardWidth', 'cardSeconds']) {
     const control = byId(field);
     if (control.type === 'range') control.oninput = () => updateVoiceLevel(control);
     control.onchange = () => {
         let value = control.value;
         if (control.type === 'checkbox') value = control.checked;
-        if (field === 'repeatSeconds') value = Number(value);
+        if (Object.hasOwn(timings, field)) value = Number(value);
         if (control.type === 'number' || control.type === 'range') {
             value = Math.min(Number(control.max), Math.max(Number(control.min), Math.round(Number(value))));
             control.value = value;
@@ -799,6 +1011,16 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 byId('theme').onchange = event => send('theme', { value: event.target.value });
 byId('refresh').onclick = () => send('check');
+byId('color').onchange = event => send('project', { scope: projectPath, field: 'color', value: event.target.value });
+byId('presentation').onclick = () => send('policy', { field: 'presentation', value: true });
+byId('exitPresentation').onclick = () => send('policy', { field: 'presentation', value: false });
+byId('scenario').onchange = () => { byId('replayResult').textContent = t('replayHint'); };
+byId('replay').onclick = () => {
+    byId('replay').disabled = true;
+    byId('scenario').disabled = true;
+    byId('replayResult').textContent = t('checking');
+    send('replay', { scenario: byId('scenario').value });
+};
 byId('setupApproval').onclick = () => send('tab', { tab: 'check' });
 for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export', 'exportDiagnostics']) byId(id).onclick = () => send(id);
 send('ready');

@@ -136,6 +136,16 @@ test('reports failure and interruption, including stray completions, without a s
     assert.deepEqual(s.events, []);
 });
 
+test('failure alerts are limited to explicit terminal events and deduplicated', async t => {
+    const s = setup(t, { includeFailures: true });
+    await s.restart();
+    await s.append(meta(s.thread) + start('1') + line('event_msg', { type: 'turn_aborted' }));
+    await s.append(start('2') + line('event_msg', { type: 'error' }));
+    assert.equal(s.events.length, 0);
+    await s.append(line('event_msg', { type: 'turn_failed' }) + done('2', { status: 'failed' }));
+    assert.deepEqual(s.events.map(e => e.kind), ['failed']);
+});
+
 test('handles rewritten and rotated files, concurrent scans and imported old records', async t => {
     const s = setup(t);
     await s.restart();

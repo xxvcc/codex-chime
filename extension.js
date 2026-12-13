@@ -142,11 +142,11 @@ function activate(context) {
             return;
         }
         live = service.sync(settings.monitor);
-        const muted = settings.muteUntil > Date.now() || settings.mode === 'silent';
+        const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
         const references = new Map();
         const entries = history(directory, references);
         snapshot = shared.sync(live, settings, entries, references);
-        floating.sync(live.leader && snapshot.floating);
+        floating.sync(live.leader && snapshot.floating && !settings.presentation);
         pending = entries.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.running && !task.stale).length;
         const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
@@ -164,6 +164,11 @@ function activate(context) {
         status.tooltip = 'Codex Chime · ' + label + '\n' + hint;
         status.show();
         if (!panel) return;
+        if (settings.presentation) {
+            panel.webview.postMessage({ type: 'state', settings: { presentation: true, language: settings.language },
+                counts: { running, pending: waiting }, tasks: [] });
+            return;
+        }
         if (!settings.projects.some(project => project.path === scope)) scope = '';
         const { name, roots, focused } = workspace.current();
         panel.webview.postMessage({
@@ -318,6 +323,8 @@ function activate(context) {
 
     async function handle(message) {
         if (!message || typeof message.type !== 'string') return;
+        if (settings?.presentation && !['ready','tab'].includes(message.type) &&
+            !(message.type === 'policy' && message.field === 'presentation')) return refresh();
         if (message.kind !== undefined && !Object.hasOwn(signals, message.kind)) return;
         switch (message.type) {
             case 'ready':
@@ -352,7 +359,11 @@ function activate(context) {
                 });
             case 'policy':
                 if (!validPolicy(message.field, message.value)) return refresh();
-                await edit(next => { next[message.field] = message.value; });
+                await edit(next => {
+                    next[message.field] = message.value;
+                    if (message.field === 'settleSeconds' && message.value) next.batchSeconds = 0;
+                    if (message.field === 'batchSeconds' && message.value) next.settleSeconds = 0;
+                });
                 if (message.field === 'language' && activeTab === 'check') await diagnose();
                 return;
             case 'theme': {
@@ -542,6 +553,7 @@ function activate(context) {
         vscode.commands.registerCommand('codexChime.nextTask', () => safeHandle({ type: 'nextTask' })),
         vscode.commands.registerCommand('codexChime.backTask', () => safeHandle({ type: 'backTask' })),
         vscode.commands.registerCommand('codexChime.floating', () => edit(next => { next.floating = !next.floating; })),
+        vscode.commands.registerCommand('codexChime.presentation', () => edit(next => { next.presentation = !next.presentation; })),
         vscode.commands.registerCommand('codexChime.mute', async () => {
             const minutes = await pickMute(settings?.language === 'en');
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });

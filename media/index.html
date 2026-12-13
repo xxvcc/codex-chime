@@ -8,7 +8,12 @@
   <title>Codex Chime</title>
 </head>
 <body>
-<main>
+<main id="presenter" class="card" hidden>
+  <h1 data-text="presentation"></h1>
+  <p id="privateCounts" role="status"></p>
+  <button id="exitPresentation" data-text="exitPresentation"></button>
+</main>
+<main id="app">
   <header>
     <img src="{{media}}/icon.png" width="44" height="44" alt="">
     <div class="brand">
@@ -16,6 +21,7 @@
       <div id="state" aria-live="polite">…</div>
     </div>
     <div class="controls">
+      <button id="presentation" data-text="presentation"></button>
       <select id="language" aria-label="语言 / Language">
         <option value="zh">中文</option>
         <option value="en">English</option>
@@ -41,6 +47,7 @@
       <div class="names">
         <label><span data-text="displayName"></span><input type="text" id="displayName" maxlength="40"></label>
         <label><span data-text="spokenName"></span><input type="text" id="spokenName" maxlength="40"></label>
+        <label><span data-text="color"></span><input type="color" id="color"></label>
         <button data-channel="voice" data-kind="complete" data-text="testName"></button>
       </div>
       <p class="note" id="namePreview"></p>
@@ -81,6 +88,10 @@
         <label class="toggle"><input id="focusWait" type="checkbox"><span></span></label>
       </div>
       <div class="rule">
+        <div><label for="awaySeconds" data-text="awaySeconds"></label><p data-text="awayHint"></p></div>
+        <select id="awaySeconds"></select>
+      </div>
+      <div class="rule">
         <div><label for="followDnd" data-text="followDnd"></label><p data-text="followDndHint"></p></div>
         <label class="toggle"><input id="followDnd" type="checkbox"><span></span></label>
       </div>
@@ -95,6 +106,10 @@
     </div>
     <div class="card">
       <div class="rule">
+        <div><label for="completionPolicy" data-text="completionPolicy"></label><p id="completionHint"></p></div>
+        <select id="completionPolicy"></select>
+      </div>
+      <div class="rule" id="mergeRule">
         <div><label for="mergeComplete" data-text="mergeComplete"></label><p data-text="mergeHint"></p></div>
         <label class="toggle"><input id="mergeComplete" type="checkbox"><span></span></label>
       </div>
@@ -106,8 +121,20 @@
         </div>
       </div>
       <div class="rule">
+        <div><label for="approvalDelay" data-text="approvalDelay"></label><p data-text="approvalDelayHint"></p></div>
+        <select id="approvalDelay"></select>
+      </div>
+      <div class="rule">
         <div><label for="repeatSeconds" data-text="repeatSeconds"></label><p data-text="repeatHint"></p></div>
         <select id="repeatSeconds"></select>
+      </div>
+      <div class="rule">
+        <div><label for="failureSound" data-text="failureSound"></label><p data-text="failureHint"></p></div>
+        <label class="toggle"><input id="failureSound" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule">
+        <div><label for="idleMinutes" data-text="idleMinutes"></label><p data-text="idleHint"></p></div>
+        <select id="idleMinutes"></select>
       </div>
     </div>
     <div class="card">
@@ -117,6 +144,10 @@
       </div>
       <details id="cardOptions">
         <summary data-text="cardOptions"></summary>
+        <div class="rule">
+          <label for="cardScreen" data-text="cardScreen"></label>
+          <select id="cardScreen"></select>
+        </div>
         <div class="rule">
           <label for="cardSeconds" data-text="cardSeconds"></label>
           <div class="duration">
@@ -152,6 +183,10 @@
       </div>
       <details id="voiceOptions">
         <summary data-text="voiceOptions"></summary>
+        <div class="rule">
+          <label for="speakTitle" data-text="speakTitle"></label>
+          <label class="toggle"><input id="speakTitle" type="checkbox"><span></span></label>
+        </div>
         <div class="rule">
           <label for="voiceName" data-text="voiceName"></label>
           <select id="voiceName"></select>
@@ -191,6 +226,16 @@
       <h2 data-text="live"></h2>
       <label for="floating" data-text="floating"></label>
       <label class="toggle"><input id="floating" type="checkbox"><span></span></label>
+    </div>
+    <div class="taskTools">
+      <input id="searchTasks" type="search" data-label="searchTasks">
+      <select id="liveFilter" data-label="liveFilter"></select>
+      <label><input type="checkbox" id="groupTasks"><span data-text="groupTasks"></span></label>
+    </div>
+    <div class="taskTools">
+      <span id="liveCounts" role="status"></span>
+      <button id="backTask" data-text="backTask"></button>
+      <button id="nextTask" data-text="nextTask"></button>
     </div>
     <div class="card" id="liveTasks"></div>
     <p class="openResult" id="openLiveResult" role="status"></p>
@@ -238,6 +283,15 @@
     <p id="notice" aria-live="polite"></p>
     <div class="actions"><button class="primary" id="install"></button><button id="uninstall" data-text="uninstall"></button></div>
     <div id="diagnostics" hidden>
+      <h2 data-text="replay"></h2>
+      <div class="card">
+        <div class="rule">
+          <label for="scenario" data-text="scenario"></label>
+          <select id="scenario"></select>
+          <button id="replay" data-text="runReplay"></button>
+        </div>
+        <p id="replayResult" role="status" data-text="replayHint"></p>
+      </div>
       <h2 data-text="environment"></h2>
       <div class="card" id="environment"></div>
       <p class="note" id="workspace"></p>

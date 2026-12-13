@@ -1,14 +1,27 @@
 # Background-only work runs before entering the shared playback queue.
 function Read-ChimePolicy {
     $file = Join-Path $chimeDirectory 'settings.json'
-    if ([IO.File]::Exists($file)) {
-        return ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
-    }
+    if (-not [IO.File]::Exists($file)) { return }
+    # Polling workers should not block the settings editor's atomic rename.
+    $stream = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        try { return ConvertFrom-Json -InputObject $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
 }
 
 function Test-ChimePresentation {
     try { return (Read-ChimePolicy).presentation -eq $true }
     catch { return $true }
+}
+
+function Test-ChimeDelayMuted($Settings, $Job) {
+    $profile = Get-ChimeProfile $Settings $Job.ruleDirectory
+    $kind = $Job.notice.kind
+    if ($Settings.enabled -eq $false -or $profile.events.$kind.enabled -eq $false -or
+        $Settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return $true }
+    return (Get-ChimeMode $Settings $profile $kind) -in @('quiet', 'silent')
 }
 
 function Wait-ChimeAway($Job) {
@@ -18,12 +31,10 @@ function Wait-ChimeAway($Job) {
     $away = $null
     while ($clock.Elapsed.TotalMinutes -lt 5) {
         $settings = Read-ChimePolicy
-        if ($settings.presentation -or $settings.awaySeconds -ne $Job.awaySeconds -or
-            $settings.enabled -eq $false -or $settings.mode -eq 'silent' -or
-            $settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'quiet' }
+        if ($settings.awaySeconds -ne $Job.awaySeconds -or (Test-ChimeDelayMuted $settings $Job)) { return 'quiet' }
         if ([IO.File]::Exists((Join-Path $chimeDirectory "receipts\$($Job.id).done"))) { return 'resolved' }
         Refresh-ChimeRouteFocus $route
-        if ($route.focused -and (!$route.activeSession -or $route.activeSession -eq $route.session)) {
+        if ($route.focused -and (-not $route.activeSession -or $route.activeSession -eq $route.session)) {
             # The editor can momentarily lose its identity during a tab change.
             $away = $null
         } else {
@@ -40,17 +51,18 @@ function Wait-ChimeAway($Job) {
 
 function Test-ChimeProjectBusy([string]$Directory) {
     $file = Join-Path $chimeDirectory 'live.json'
-    if (-not [IO.File]::Exists($file)) { return $false }
+    # When the monitor is disconnected there is no evidence the group is idle.
+    if (-not [IO.File]::Exists($file)) { return $true }
     try {
         $live = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
         if ($live.monitor.status -ne 'listening' -or -not (Get-Process -Id $live.owner -ErrorAction SilentlyContinue)) {
-            return $false
+            return $true
         }
         foreach ($task in $live.tasks) {
             if ($task.stale -or (-not $task.running -and -not $task.pendingCount)) { continue }
             if ($live.routes.($task.id).project -eq $Directory) { return $true }
         }
-    } catch { return $false }
+    } catch { return $true }
     return $false
 }
 
@@ -101,12 +113,15 @@ function Wait-ChimeBatch($Job, [string]$Directory) {
     while ($clock.Elapsed.TotalSeconds -lt 60) {
         Start-Sleep -Milliseconds 500
         $settings = Read-ChimePolicy
-        if ($settings.presentation -or $settings.mode -eq 'silent' -or $settings.enabled -eq $false -or
-            $settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) {
+        if ((Test-ChimeDelayMuted $settings $Job) -or
+            ($Job.settleSeconds -and $settings.settleSeconds -ne $Job.settleSeconds) -or
+            ($Job.batchSeconds -and $settings.batchSeconds -ne $Job.batchSeconds)) {
             $cancel = 'quiet'
             break
         }
-        if ($Job.settleSeconds -and (Test-ChimeProjectBusy $Directory)) { $quietStart = $clock.Elapsed.TotalSeconds }
+        if ($Job.settleSeconds -and (Test-ChimeProjectBusy $Directory)) {
+            $quietStart = $clock.Elapsed.TotalSeconds
+        }
         if ($clock.Elapsed.TotalSeconds - $quietStart -ge $seconds) { break }
     }
     $Job.batchCount = Update-ChimeBatch $Job $Directory

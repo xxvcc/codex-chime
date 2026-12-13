@@ -55,6 +55,61 @@ try {
     Invoke-ChimeWorker $job
     $receipt = [IO.File]::ReadAllText((Join-Path $chimeDirectory "receipts\$($job.id).json")) | ConvertFrom-Json
     if ($receipt.outcome -ne 'resolved' -or $receipt.sound -ne 'off') { throw 'Approval did not clear' }
+
+    [IO.File]::WriteAllText($settingsPath, '{"presentation":true}')
+    $job.notice.kind = 'complete'
+    if ((Get-ChimeDeliveryBlock $job @{}) -ne 'quiet') { throw 'Presentation should mute queued notices' }
+    if ((Wait-ChimeAway $job) -ne 'quiet') { throw 'Presentation should cancel scheduled prompts' }
+    [IO.File]::WriteAllText($settingsPath, '{"awaySeconds":15}')
+    $job.awaySeconds = 15
+    $done = Join-Path $chimeDirectory "receipts\$($job.id).done"
+    [IO.File]::WriteAllText($done, '')
+    if ((Wait-ChimeAway $job) -ne 'resolved') { throw 'Resolved prompt cannot trigger after leaving' }
+
+    $live = @{
+        owner = $PID
+        monitor = @{ status = 'listening' }
+        routes = @{ row = @{ project = $sandbox } }
+        tasks = @(@{ id = 'row'; running = $true })
+    }
+    $livePath = Join-Path $chimeDirectory 'live.json'
+    if (-not (Test-ChimeProjectBusy $sandbox)) { throw 'Missing monitor state must not imply an idle project' }
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (-not (Test-ChimeProjectBusy $sandbox)) { throw 'Missed current project activity' }
+    if (Test-ChimeProjectBusy "$sandbox\other") { throw 'Other projects should settle independently' }
+    $live.tasks[0].stale = $true
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (Test-ChimeProjectBusy $sandbox) { throw 'Stale activity kept the group open' }
+    $live.tasks[0] = @{ id = 'row'; pendingCount = 1 }
+    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
+    if (-not (Test-ChimeProjectBusy $sandbox)) { throw 'Waiting for input is not an idle project' }
+    $job.settleSeconds = 5
+    if ((Get-ChimeDeliveryBlock $job @{}) -ne 'expired') { throw 'New activity should prevent a queued summary' }
+    Add-Type -AssemblyName PresentationFramework
+    if ((Get-ChimeCardArea @{cardScreen='source'}) -ne [Windows.SystemParameters]::WorkArea) {
+        throw 'Unknown desktop target should fall back to the primary display'
+    }
+    $a = @{ id = [guid]::NewGuid().ToString(); settleSeconds = 5 }
+    $b = @{ id = [guid]::NewGuid().ToString(); settleSeconds = 5 }
+    Update-ChimeBatch $a $sandbox -Join
+    Update-ChimeBatch $b $sandbox -Join
+    Update-ChimeBatch $a "$sandbox\other" -Join
+    if ((Update-ChimeBatch $a $sandbox) -ne 0) { throw 'Older worker was not superseded' }
+    if ((Update-ChimeBatch $b $sandbox) -ne 2) { throw 'Missed project completion' }
+    if ((Update-ChimeBatch $a "$sandbox\other") -ne 1) { throw 'Merged unrelated projects' }
+    $a.settleSeconds = $b.settleSeconds = 0
+    Update-ChimeBatch $a $sandbox -Join
+    Update-ChimeBatch $b "$sandbox\other" -Join
+    if ((Update-ChimeBatch $a $sandbox) -ne 0 -or (Update-ChimeBatch $b "$sandbox\other") -ne 2) {
+        throw 'Global batch count mismatch'
+    }
+
+    $route = @{ id = ''; project = $sandbox; session = $session }
+    $payload = @{ 'thread-id'=$session; 'turn-id'='failure'; route=$route; cwd=$sandbox }
+    $player = Join-Path $root 'codex-sound.ps1'
+    & $player -Signal Failed -FromLog -EventJson (ConvertTo-Json $payload -Depth 3 -Compress)
+    $event = Get-Content -LiteralPath (Join-Path $chimeDirectory 'history.jsonl') -Tail 1 | ConvertFrom-Json
+    if ($event.event -ne 'failed' -or $event.reason -ne 'silent') { throw 'Failure alerts are opt-in' }
     Write-Output 'Codex Chime delivery checks passed'
 } finally {
     $env:CODEX_HOME = $previousHome
