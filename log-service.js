@@ -2,15 +2,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { createHash } = require('node:crypto');
-const { execFile } = require('node:child_process');
+const childProcess = require('node:child_process');
 const { createMonitor } = require('./session-monitor');
 const { signals, readSettings } = require('./settings');
 const { registrations, routeFor } = require('./workspace');
 const { projectRule } = require('./live');
 const { completionGroups, stalledTasks } = require('./activity');
 
-// The named pipe has one owner per Codex home. Peers keep a connection open
-// solely to notice shutdown or a crash. No conversation data crosses the pipe.
+// Peers keep the latest scan boundary and event digests in memory. A cold
+// launch has no peer to inherit from and still restores old logs silently.
 function elect(directory, acquired) {
     const key = createHash('sha256').update(path.resolve(directory).toLowerCase()).digest('hex');
     const pipe = '\\\\.\\pipe\\CodexChimeMonitor-' + key;
@@ -18,21 +18,43 @@ function elect(directory, acquired) {
     let disposed = false;
     let retry;
     let client;
+    let resume;
+    let checkpoint;
     const server = net.createServer(socket => {
         peers.add(socket);
         socket.on('error', () => socket.destroy());
         socket.on('close', () => peers.delete(socket));
+        if (checkpoint) socket.write(checkpoint);
     });
+    function publish(value) {
+        const message = JSON.stringify(value) + '\n';
+        if (message === checkpoint) return;
+        checkpoint = message;
+        for (const peer of peers) peer.write(message);
+    }
     function claim() {
         if (!disposed) server.listen(pipe);
     }
     server.on('listening', () => {
         if (disposed) server.close();
-        else acquired();
+        else acquired(resume, publish);
     });
     server.on('error', () => {
         if (disposed) return;
         client = net.createConnection(pipe);
+        client.setEncoding('utf8');
+        let partial = '';
+        client.on('data', chunk => {
+            const lines = (partial + chunk).split('\n');
+            partial = lines.pop();
+            if (partial.length > 128 * 1024) return client.destroy();
+            if (!lines.length) return;
+            try {
+                const last = JSON.parse(lines.at(-1));
+                if (last === null || (Number.isSafeInteger(last.since) && Array.isArray(last.keys) &&
+                    last.keys.length <= 2048)) resume = last;
+            } catch { /* Keep the previous complete checkpoint. */ }
+        });
         client.on('error', () => client.destroy());
         client.on('close', () => {
             if (!disposed) retry = setTimeout(claim, 250);
@@ -87,7 +109,7 @@ async function dispatch({ directory, powershell, extensionPath }, event) {
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(extensionPath, 'codex-sound.ps1'),
         '-Signal', signals[kind], '-FromLog'];
     return new Promise((resolve, reject) => {
-        const child = execFile(powershell, args, {
+        const child = childProcess.execFile(powershell, args, {
             windowsHide: true, timeout: 10000, env: { ...process.env, CODEX_HOME: path.dirname(directory) }
         }, error => error ? reject(error) : resolve());
         child.stdin.on('error', reject);
@@ -108,13 +130,20 @@ function logService(options) {
     const reported = new Map();
     let groups = completionGroups();
     let summarize = false;
+    let publish;
+    const pending = new Set();
 
     function schedule(event, current) {
         // Give an existing native handler first choice of workspace and summary.
         const delay = connection()[event.kind] ? 1300 : 0;
+        pending.add(event);
         const timer = setTimeout(() => {
             timers.delete(timer);
-            dispatch(options, event).catch(() => {
+            dispatch(options, event).then(() => {
+                pending.delete(event);
+                if (current === monitor) publish(current.checkpoint(pending));
+            }, () => {
+                pending.delete(event);
                 if (current === monitor) update('error');
             });
         }, delay);
@@ -127,11 +156,12 @@ function logService(options) {
         changed();
     }
 
-    function start() {
+    function start(resume) {
         if (!leader || !enabled || monitor) return;
         status = 'starting';
         let dirty = false;
         const current = createMonitor({
+            resume,
             sessionsDir: path.join(path.dirname(directory), 'sessions'),
             includeSummary: options.includeSummary,
             includeFailures: true,
@@ -151,12 +181,15 @@ function logService(options) {
                 if (current === monitor) update('error');
             },
             onEvents(events) {
-                if (current !== monitor || (!dirty && !events.length)) return;
-                dirty = false;
-                const planned = groups.observe(events, tasks, summarize);
-                if (events.length) lastEvent = Date.now();
-                changed();
-                for (const event of planned) schedule(event, current);
+                if (current !== monitor) return;
+                if (dirty || events.length) {
+                    dirty = false;
+                    const planned = groups.observe(events, tasks, summarize);
+                    if (events.length) lastEvent = Date.now();
+                    changed();
+                    for (const event of planned) schedule(event, current);
+                }
+                publish(current.checkpoint(pending));
             }
         });
         monitor = current;
@@ -173,6 +206,8 @@ function logService(options) {
         previous?.dispose();
         for (const timer of timers) clearTimeout(timer);
         timers.clear();
+        pending.clear();
+        if (leader) publish(null);
         reported.clear();
         groups = completionGroups();
         status = 'off';
@@ -180,9 +215,10 @@ function logService(options) {
         tasks = [];
     }
 
-    const release = elect(directory, () => {
+    const release = elect(directory, (resume, send) => {
         leader = true;
-        start();
+        publish = send;
+        start(resume);
         changed();
     });
     return {

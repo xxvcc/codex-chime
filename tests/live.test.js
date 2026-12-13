@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { shareTasks, snapshot } = require('../live');
+const { history, pendingEntries } = require('../settings');
+const { execFileSync } = require('node:child_process');
 
 function fixture(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-state-'));
@@ -15,6 +17,47 @@ function fixture(t) {
     const settings = { language: 'zh', projects: [{ path: 'F:\\Example', displayName: '演示项目' }] };
     return { directory, task, live, settings };
 }
+
+test('clearing or rotating history retains active approvals until resolution or expiry', {
+    skip: process.platform !== 'win32'
+}, t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-history-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const directory = path.join(home, 'codex-chime');
+    const receipts = path.join(directory, 'receipts');
+    fs.mkdirSync(receipts, { recursive: true });
+    const session = randomUUID();
+    const turn = randomUUID();
+    const rows = Array.from({ length: 100 }, (_, index) => ({
+        id: randomUUID(), event: index < 3 ? 'approval' : 'complete', at: Date.now(), reason: 'played'
+    }));
+    fs.writeFileSync(path.join(directory, 'history.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'));
+    for (const row of rows.slice(0, 3)) {
+        fs.writeFileSync(path.join(receipts, row.id + '.ref'), JSON.stringify({
+            waiting: true, session_id: session, turn_id: turn, tool_use_id: randomUUID(),
+            route: { session, project: home }
+        }));
+    }
+    fs.writeFileSync(path.join(receipts, rows[2].id + '.done'), '');
+    const run = command => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        cwd: path.join(__dirname, '..'), env: { ...process.env, CODEX_HOME: home }, windowsHide: true
+    });
+    run(". .\\codex-sound.ps1 -Signal CheckOnly\nAdd-ChimeEntry 'history.jsonl' '{}'");
+    assert.ok(fs.existsSync(path.join(receipts, rows[0].id + '.pending')));
+    run('.\\chime-pending.ps1 -ClearHistory');
+    assert.deepEqual(history(directory), []);
+    const refs = new Map();
+    const retained = pendingEntries(directory, [], refs);
+    const state = snapshot(directory, { tasks: [] }, { projects: [] }, retained, refs);
+    assert.equal(state.tasks[0].pendingCount, 2);
+    assert.equal(state.tasks[0].status, 'approval');
+    assert.equal(state.routes[state.tasks[0].id].session, session);
+    for (const [id, ref] of refs) {
+        fs.writeFileSync(path.join(receipts, id + '.pending'), JSON.stringify({ ...ref, at: 1 }));
+    }
+    run('.\\chime-pending.ps1');
+    assert.deepEqual(fs.readdirSync(receipts), []);
+});
 
 test('a second window reads the same tasks without copying transcripts or question content', t => {
     const { directory, task, live, settings } = fixture(t);

@@ -428,11 +428,24 @@ for (const field of ['displayName', 'spokenName']) {
     };
 }
 
+// A refresh from another window can reset the scope mid-drag or while a menu is open.
+function onScopedEdit(control, action) {
+    let startedIn;
+    const capture = () => { startedIn = projectPath; };
+    control.onpointerdown = capture;
+    control.onkeydown = capture;
+    control.addEventListener(control.tagName === 'BUTTON' ? 'click' : 'change', () => {
+        const scope = startedIn ?? projectPath;
+        startedIn = undefined;
+        action(scope);
+    });
+}
+
 function createRow(kind, { group, symbol }) {
     const row = byId('eventRow').content.firstElementChild.cloneNode(true);
     row.id = kind;
     row.querySelector('.glyph').textContent = symbol;
-    const sendEdit = (field, value) => send('event', { kind, field, value });
+    const sendEdit = (scope, field, value) => send('event', { scope, kind, field, value });
     const sound = row.querySelector('.sound select');
     const volume = row.querySelector('[type=range]');
     const enabled = row.querySelector('.toggle input');
@@ -449,12 +462,12 @@ function createRow(kind, { group, symbol }) {
         options.setAttribute('aria-expanded', String(!channels.hidden));
     };
     for (const select of channels.querySelectorAll('select')) {
-        select.onchange = () => sendEdit(select.dataset.field, select.value === '' ? null : select.value === 'on');
+        onScopedEdit(select, scope => sendEdit(scope, select.dataset.field, select.value === '' ? null : select.value === 'on'));
     }
-    sound.onchange = () => sendEdit('sound', sound.value);
-    enabled.onchange = () => sendEdit('enabled', enabled.checked);
+    onScopedEdit(sound, scope => sendEdit(scope, 'sound', sound.value));
+    onScopedEdit(enabled, scope => sendEdit(scope, 'enabled', enabled.checked));
     volume.oninput = () => { row.querySelector('output').textContent = volume.value + '%'; };
-    volume.onchange = () => sendEdit('volume', Number(volume.value));
+    onScopedEdit(volume, scope => sendEdit(scope, 'volume', Number(volume.value)));
     play.onclick = () => {
         if (activePreview) return;
         activePreview = kind;
@@ -1106,9 +1119,9 @@ for (const field of [...switches, ...Object.keys(timings), 'language', 'minSecon
 byId('mute').onchange = event => send('mute', { minutes: Number(event.target.value) });
 byId('enabled').onchange = event => send('enabled', { value: event.target.checked });
 byId('scope').onchange = event => send('scope', { value: event.target.value });
-byId('theme').onchange = event => send('theme', { value: event.target.value });
+onScopedEdit(byId('theme'), scope => send('theme', { scope, value: byId('theme').value }));
 byId('refresh').onclick = () => send('check');
-byId('color').onchange = event => send('project', { scope: projectPath, field: 'color', value: event.target.value });
+onScopedEdit(byId('color'), scope => send('project', { scope, field: 'color', value: byId('color').value }));
 byId('presentation').onclick = () => send('policy', { field: 'presentation', value: true });
 byId('exitPresentation').onclick = () => send('policy', { field: 'presentation', value: false });
 byId('scenario').onchange = () => { byId('replayResult').textContent = t('replayHint'); };
@@ -1119,5 +1132,6 @@ byId('replay').onclick = () => {
     send('replay', { scenario: byId('scenario').value });
 };
 byId('setupApproval').onclick = () => send('tab', { tab: 'check' });
-for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export', 'exportDiagnostics']) byId(id).onclick = () => send(id);
+for (const id of ['reset', 'import', 'export']) onScopedEdit(byId(id), scope => send(id, { scope }));
+for (const id of ['install', 'uninstall', 'clear', 'readAll', 'exportDiagnostics']) byId(id).onclick = () => send(id);
 send('ready');

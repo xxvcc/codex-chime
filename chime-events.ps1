@@ -144,21 +144,24 @@ function Resolve-ChimeQuestions {
 
 function Get-ChimeTurnState {
     param([string]$Path, [string]$Turn, [string]$ApprovalId)
-    $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; done = $false; asked = $false; resolved = $false }
+    $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; stale = $false; done = $false; asked = $false; resolved = $false }
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $tools = @{}
     $current = $Turn
+    $hasUserInput = $false
     foreach ($record in (Get-ChimeTurnRecords $Path $Turn)) {
         $item = $record.payload
         $id = $item.call_id
+        $recordTurn = if ($item.turn_id) { $item.turn_id } else { $item.turnId }
         if ($record.type -eq 'turn_context') {
-            if ($item.turn_id) { $current = $item.turn_id }
+            if ($recordTurn) { $current = $recordTurn }
             continue
         }
         switch ($item.type) {
             'task_started' {
-                $current = $item.turn_id
+                if (-not $recordTurn) { continue }
+                $current = $recordTurn
                 $tools.Clear()
                 foreach ($key in @($state.questions.Keys)) {
                     if (-not $state.questions[$key].async) { $state.questions.Remove($key) }
@@ -173,12 +176,13 @@ function Get-ChimeTurnState {
                 }
             }
             { $_ -in @('task_complete','turn_complete') } {
-                if ($current -ne $Turn) { continue }
+                if ($current -ne $Turn -or ($recordTurn -and $recordTurn -ne $current)) { continue }
                 $state.done = $true
                 if ($item.error -or $item.status -in @('failed','cancelled','interrupted')) { $state.aborted = $true }
                 if ($null -ne $item.duration_ms) { $state.duration = $item.duration_ms }
             }
             { $_ -in @('turn_aborted','task_aborted','task_cancelled','turn_cancelled','task_failed','turn_failed') } {
+                if ($recordTurn -and $recordTurn -ne $current) { continue }
                 if ($current -eq $Turn) {
                     $state.done = $true
                     $state.aborted = $true
@@ -214,7 +218,9 @@ function Get-ChimeTurnState {
                 if ($ApprovalId -and $id -eq $ApprovalId) { $state.resolved = $true }
             }
             'message' {
-                if ($item.role -eq 'user' -and $state.questions.Count) {
+                if ($item.role -eq 'user') {
+                    $hasUserInput = $true
+                    if (-not $state.questions.Count) { continue }
                     foreach ($part in $item.content) {
                         if ($part -is [string]) { Resolve-ChimeQuestions $state.questions $part }
                         elseif ($part.text) { Resolve-ChimeQuestions $state.questions $part.text }
@@ -222,12 +228,15 @@ function Get-ChimeTurnState {
                 }
             }
             'user_message' {
+                $hasUserInput = $true
                 if ($state.questions.Count) { Resolve-ChimeQuestions $state.questions $item.message }
             }
         }
     }
-    $state.stale = $current -ne $Turn
-    if ($state.stale) {
+    if ($current -ne $Turn) {
+        # The newest ordinary message bounds the read, so the old start can be outside
+        # the records. A lone unrelated start can also precede a buffered notification.
+        $state.stale = $state.started -or $hasUserInput
         foreach ($key in @($state.questions.Keys)) {
             if ($state.questions[$key].turn -ne $Turn) { $state.questions.Remove($key) }
         }
@@ -244,7 +253,7 @@ function Test-ChimeResolved {
         $path = Get-ChimeSessionPath $Notice.session_id
         if (-not $path) { return $false }
         $state = Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id
-        if (-not $state.started) { return $false }
+        if (-not $state.started) { return [bool]$state.stale }
         if ($Notice.kind -eq 'approval') { return $state.done -or $state.stale -or $state.resolved }
         if (-not $state.asked) { return $state.done }
         if ($Notice.tool_use_id -and $state.questions.ContainsKey($Notice.tool_use_id)) { return $false }

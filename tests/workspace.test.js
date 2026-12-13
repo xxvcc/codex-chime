@@ -73,15 +73,20 @@ function setup(t) {
         }
     };
     const opened = [];
-    const context = { subscriptions: [] };
+    const preferences = new Map();
+    const workspaceState = {
+        get: key => preferences.get(key),
+        update: (key, value) => preferences.set(key, value)
+    };
+    const context = { subscriptions: [], workspaceState };
     const workspace = trackWorkspace(context, vscode, directory, id => opened.push(id));
     const file = path.join(directory, 'workspaces', process.pid + '.json');
     const route = { ...workspace.current(), project: nested, session: randomUUID(), id: randomUUID() };
     t.after(() => {
         for (const item of context.subscriptions) item.dispose();
-        fs.rmSync(directory, { recursive: true, force: true });
+        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
     });
-    return { directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route, opened };
+    return { context, directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route, opened };
 }
 
 const windows = { skip: process.platform !== 'win32' };
@@ -146,6 +151,28 @@ test('an unmatched task opens its exact conversation locally without taking over
     tabs.activeTabGroup.activeTab = undefined;
     callbacks.tabs({ closed: [tab] });
     tabs.activeTabGroup.activeTab = tab;
+    assert.equal(locate().source, 'editor');
+});
+
+test('a visiting session keeps its project through reload until the last split closes', windows, async t => {
+    const { context, directory, workspace, vscode, callbacks, route } = setup(t);
+    vscode.workspace.workspaceFolders.pop();
+    vscode.window.state.focused = true;
+    const { session, id } = route;
+    const project = 'F:\\OtherProject';
+    assert.equal(await workspace.openTask({ session, id, project }), true);
+    for (const item of context.subscriptions.splice(0)) item.dispose();
+    const restored = trackWorkspace(context, vscode, directory, () => {});
+    const locate = () => routeFor([restored.current()], session, project, id);
+    const group = vscode.window.tabGroups.activeTabGroup;
+    const tab = group.activeTab;
+    assert.equal(locate().project, project);
+    callbacks.tabs({ closed: [{ input: tab.input }] });
+    assert.equal(locate().project, project);
+    group.activeTab = undefined;
+    callbacks.tabs({ closed: [tab] });
+    assert.equal(context.workspaceState.get('visiting'), undefined);
+    group.activeTab = tab;
     assert.equal(locate().source, 'editor');
 });
 

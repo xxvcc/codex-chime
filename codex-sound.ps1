@@ -11,6 +11,7 @@ $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env
 $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
 $delivery = @{ id = [guid]::NewGuid().ToString(); sound = 'off'; voice = 'off'; desktop = 'off' }
 . (Join-Path $PSScriptRoot 'chime-events.ps1')
+. (Join-Path $PSScriptRoot 'chime-history.ps1')
 . (Join-Path $PSScriptRoot 'chime-windows.ps1')
 
 function Test-CodexMainTurn {
@@ -66,12 +67,8 @@ function Add-ChimeEntry {
             }
         }
         if ($Name -eq 'history.jsonl' -and $lines.Count -ge 100) {
-            try {
-                $old = [guid](ConvertFrom-Json -InputObject $lines[0]).id
-                foreach ($suffix in 'json','read','done','ref') {
-                    [IO.File]::Delete((Join-Path $chimeDirectory "receipts\$old.$suffix"))
-                }
-            } catch { }
+            try { $old = ConvertFrom-Json -InputObject $lines[0] } catch { $old = $null }
+            if ($old) { Remove-ChimeHistoryItem $old }
         }
         $lines = @($lines | Select-Object -Last 99) + $Line
         $temp = Join-Path $chimeDirectory ([IO.Path]::GetRandomFileName())
@@ -132,7 +129,7 @@ function Invoke-ChimeEvent {
             if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
             $turn = $Notification.'turn-id'
             $state = Get-ChimeTurnState $path $turn
-            if ($state.aborted -or ($state.started -and $state.stale)) { return 'invalid' }
+            if ($state.aborted -or $state.stale) { return 'invalid' }
             $delivery.durationMs = $state.duration
             if ($state.questions.Count -or (-not $state.asked -and
                 (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }

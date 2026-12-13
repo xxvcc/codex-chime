@@ -7,7 +7,8 @@ const { promisify } = require('node:util');
 const integration = require('./integration');
 const { checkHooks } = require('./hooks');
 const { replay } = require('./replay');
-const { readSettings, updateSettings, history, reference, markRead, checkWave, signals, validPolicy, themes, builtins } = require('./settings');
+const { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave,
+    signals, validPolicy, themes, builtins } = require('./settings');
 const { packSounds, unpackSounds } = require('./soundpack');
 
 const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -145,10 +146,11 @@ function activate(context) {
         const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
         const references = new Map();
         const entries = history(directory, references);
-        snapshot = shared.sync(live, settings, entries, references);
+        const tracked = pendingEntries(directory, entries, references);
+        snapshot = shared.sync(live, settings, tracked, references);
         if (settings.idleMinutes) service.checkIdle(snapshot, settings);
         floating.sync(live.leader && snapshot.floating && !settings.presentation);
-        pending = entries.filter(item => item.pending).length;
+        pending = tracked.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.running && !task.stale).length;
         const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
         const issue = connection.issue || ['format', 'error'].includes(snapshot.monitor.status) ||
@@ -240,11 +242,11 @@ function activate(context) {
     }
 
     async function changeEvent(message) {
-        const { kind, field } = message;
+        const { kind, field, scope: selected } = message;
         let value = message.value;
-        const selected = scope;
         if (kind === 'allDone' && selected) return;
         if (field === 'sound' && value === 'custom') {
+            scoped(settings, selected);
             const paths = await vscode.window.showOpenDialog({
                 title: tr('选择 3 秒内的 16 位 PCM 音效', 'Choose a 16-bit PCM sound, up to 3 seconds'),
                 filters: { WAV: ['wav'] }, canSelectMany: false
@@ -259,7 +261,7 @@ function activate(context) {
         if (!['volume', 'enabled', 'sound', 'voice', 'desktop'].includes(field)) return;
         await edit(next => {
             const target = scoped(next, selected);
-            if (!target) return;
+            if (kind === 'timeout') delete target.inheritTimeout;
             if (value === null) delete target.events[kind][field];
             else target.events[kind][field] = value;
             if (field === 'enabled' && value) {
@@ -280,7 +282,11 @@ function activate(context) {
         await edit(next => {
             const match = next.projects.find(item => item.path.toLowerCase() === folder.toLowerCase());
             scope = match?.path || folder;
-            if (!match) next.projects.push({ path: scope, events: next.events });
+            if (!match) {
+                const project = { path: scope, events: next.events };
+                if (next.inheritTimeout) project.inheritTimeout = true;
+                next.projects.push(project);
+            }
         });
     }
 
@@ -300,11 +306,15 @@ function activate(context) {
     }
 
     function scoped(data, selected) {
-        return selected ? data.projects.find(item => item.path === selected) : data;
+        const target = selected === '' ? data : data.projects.find(item => item.path === selected);
+        if (selected !== scope || !target) {
+            throw new Error(tr('设置范围已变化，请在当前范围重试。', 'The settings scope changed. Retry in the current scope.'));
+        }
+        return target;
     }
 
-    async function transferSounds(exporting) {
-        const selected = scope;
+    async function transferSounds(exporting, selected) {
+        scoped(settings, selected);
         const filters = { 'Codex Chime': ['json'] };
         if (exporting) {
             const output = await vscode.window.showSaveDialog({
@@ -312,7 +322,7 @@ function activate(context) {
                 defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-sounds.json')), filters
             });
             if (!output) return;
-            const events = { ...scoped(settings, selected).events };
+            const events = { ...scoped(readSettings(directory), selected).events };
             if (selected) delete events.allDone;
             const contents = packSounds(events);
             await vscode.workspace.fs.writeFile(output, Buffer.from(contents));
@@ -324,11 +334,12 @@ function activate(context) {
                 tr('替换当前范围的音效、音量和事件开关？', 'Replace sounds, volumes and event switches for this scope?'),
                 { modal: true }, confirm);
             if (answer !== confirm) return;
-            const events = unpackSounds(files[0].fsPath, directory);
             await edit(next => {
                 const target = scoped(next, selected);
+                const events = unpackSounds(files[0].fsPath, directory);
                 if (selected) delete events.allDone;
-                if (target) Object.assign(target.events, events);
+                if (events.timeout) delete target.inheritTimeout;
+                Object.assign(target.events, events);
             });
         }
     }
@@ -349,12 +360,14 @@ function activate(context) {
                 scope = message.value;
                 return refresh();
             case 'reset': {
-                const selected = scope;
+                const selected = message.scope;
                 if (!selected) return;
+                scoped(settings, selected);
                 const action = tr('恢复继承', 'Reset project');
                 const confirm = await vscode.window.showWarningMessage(
                     path.basename(selected) + tr(' 将恢复继承上级设置，是否继续？', ' will inherit settings again. Continue?'), { modal: true }, action);
                 if (confirm === action) await edit(next => {
+                    scoped(next, selected);
                     next.projects = next.projects.filter(p => p.path !== selected);
                 });
                 return;
@@ -383,18 +396,16 @@ function activate(context) {
                 return;
             case 'theme': {
                 if (!Object.hasOwn(themes, message.value)) return;
-                const selected = scope;
                 const [single, pair] = themes[message.value];
                 return edit(next => {
-                    const target = scoped(next, selected);
-                    if (!target) return;
+                    const target = scoped(next, message.scope);
                     target.events.complete.sound = single;
                     target.events.approval.sound = pair;
                     target.events.question.sound = pair;
                 });
             }
-            case 'export': return transferSounds(true);
-            case 'import': return transferSounds(false);
+            case 'export': return transferSounds(true, message.scope);
+            case 'import': return transferSounds(false, message.scope);
             case 'projectMute':
                 if (!scope || scope !== message.scope || ![0, 30].includes(message.minutes)) return refresh();
                 return edit(next => {
@@ -444,16 +455,12 @@ function activate(context) {
             }
             case 'clear': {
                 const action = tr('清空记录', 'Clear history');
-                if (await vscode.window.showWarningMessage(tr('清空本机的提醒记录？', 'Clear local notification history?'),
-                    { modal: true }, action) === action) {
-                    const entries = history(directory);
-                    fs.rmSync(path.join(directory, 'history.jsonl'), { force: true });
-                    for (const item of entries) {
-                        if (!item.id) continue;
-                        for (const suffix of ['json','ref','done','read']) {
-                            fs.rmSync(path.join(directory, 'receipts', item.id + '.' + suffix), { force: true });
-                        }
-                    }
+                const prompt = tr('清空本机的提醒记录？未处理的请求会保留在实时任务中。',
+                    'Clear local notification history? Pending requests will remain in live tasks.');
+                if (await vscode.window.showWarningMessage(prompt, { modal: true }, action) === action) {
+                    const script = path.join(context.extensionPath, 'chime-pending.ps1');
+                    await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', script, '-ClearHistory'],
+                        { windowsHide: true, timeout: 15000 });
                     refresh();
                 }
                 return;

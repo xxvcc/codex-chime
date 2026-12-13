@@ -14,6 +14,7 @@
 !chime-queue.ps1
 !chime-modes.ps1
 !chime-pending.ps1
+!chime-history.ps1
 !workspace.js
 !activity.js
 !identity.js

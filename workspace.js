@@ -61,6 +61,20 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     const visiting = new Set();
     const hint = observeSidebar(context, update);
 
+    // Only restore visits that VS Code brought back with this workspace.
+    const saved = context.workspaceState?.get('visiting');
+    if (Array.isArray(saved)) {
+        const open = new Set(current().sessions);
+        for (const session of saved) if (open.has(session)) visiting.add(session);
+        if (visiting.size !== saved.length) saveVisits();
+    }
+
+    function saveVisits() {
+        if (!context.workspaceState) return;
+        const ids = visiting.size ? [...visiting] : undefined;
+        Promise.resolve(context.workspaceState.update('visiting', ids)).catch(() => {});
+    }
+
     function current() {
         const folders = vscode.workspace.workspaceFolders || [];
         const roots = folders.map(folder => folder.uri)
@@ -122,7 +136,10 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             if (activeSession(vscode) !== session) {
                 if (!vscode.extensions.getExtension('openai.chatgpt')) return false;
                 // Viewing a task from a closed project must not rename it to this workspace.
-                if (localFallback && !current().sessions.includes(session)) visiting.add(session);
+                if (localFallback && !current().sessions.includes(session)) {
+                    visiting.add(session);
+                    saveVisits();
+                }
                 const uri = vscode.Uri.from({ scheme: 'openai-codex', authority: 'route', path: '/local/' + session });
                 await vscode.commands.executeCommand('vscode.openWith', uri, editor, { preview: false, preserveFocus: false });
             }
@@ -138,7 +155,9 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         } catch {
             return false;
         } finally {
-            if (localFallback && !disposed && !current().sessions.includes(session)) visiting.delete(session);
+            if (localFallback && !disposed && !current().sessions.includes(session) && visiting.delete(session)) {
+                saveVisits();
+            }
         }
         return false;
     }
@@ -216,7 +235,15 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         vscode.workspace.onDidChangeWorkspaceFolders(update),
         vscode.window.onDidChangeWindowState(update),
         vscode.window.tabGroups.onDidChangeTabs(event => {
-            for (const tab of event?.closed || []) visiting.delete(sessionId(vscode, tab.input));
+            if (visiting.size && event?.closed?.length) {
+                const open = new Set(current().sessions);
+                const before = visiting.size;
+                for (const tab of event.closed) {
+                    const session = sessionId(vscode, tab.input);
+                    if (!open.has(session)) visiting.delete(session);
+                }
+                if (visiting.size !== before) saveVisits();
+            }
             update();
         }),
         vscode.window.tabGroups.onDidChangeTabGroups(update),

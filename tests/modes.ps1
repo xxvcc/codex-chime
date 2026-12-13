@@ -40,4 +40,13 @@ Assert-ChimeMode @{followDnd=$true} $null 'question' 'quiet'
 Assert-ChimeMode @{followDnd=$false} $null 'question' 'normal'
 function Test-ChimeSystemQuiet { return $false }
 Assert-ChimeMode @{followDnd=$true; mode='meeting'} $null 'question' 'meeting'
+$legacy = @{repeatSeconds=60; inheritTimeout=$true; events=@{
+    approval=@{sound='wood-pair';volume=83}; question=@{sound='glass-pair';volume=0}
+    timeout=@{sound='glass-pair';volume=0}
+}}
+$approvalRepeat = Get-ChimeRule $legacy $legacy 'timeout' 'approval'
+if ($approvalRepeat.volume -ne 83 -or $approvalRepeat.sound -ne 'wood-pair') { throw 'Approval repeat lost its own sound' }
+if ((Get-ChimeRule $legacy $legacy 'timeout' 'question').volume -ne 0) { throw 'Question repeat should stay muted' }
+$legacy.Remove('inheritTimeout')
+if ((Get-ChimeRule $legacy $legacy 'timeout' 'approval').volume -ne 0) { throw 'Explicit timeout rule ignored' }
 Write-Output 'Codex Chime notification mode tests passed'

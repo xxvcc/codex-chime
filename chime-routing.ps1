@@ -108,6 +108,8 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
             if ($registration.host -ne $owner.ProcessId -or -not (Test-ChimeRouteId $registration.windowId)) {
                 return $route
             }
+            # Opening a task in a fallback editor does not transfer project ownership.
+            if ($route.session -and $registration.visiting -contains $route.session) { return $route }
             $roots = @($registration.roots)
         }
 

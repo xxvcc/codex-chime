@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const { dispatch, elect } = require('../log-service');
+const { dispatch, elect, logService } = require('../log-service');
 const { routeFor } = require('../workspace');
 const { history } = require('../settings');
 
@@ -24,6 +24,69 @@ test('only one monitor runs and a remaining window takes over', windows, async t
     for (let count = 0; count < 40 && leaders.length < 2; count++) await delay(50);
     assert.equal(leaders.length, 2);
     assert.notEqual(leaders[0], leaders[1]);
+});
+
+test('a live peer reclaims delayed alerts and the handoff gap without replaying delivered or cold events', windows, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-handoff-'));
+    const directory = path.join(home, 'codex-chime');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(sessions);
+    const sent = [];
+    const services = [];
+    t.after(() => {
+        for (const service of services) service.dispose();
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+    });
+    t.mock.method(require('node:child_process'), 'execFile', (exe, args, options, done) => ({
+        stdin: {
+            on() {},
+            end(text) {
+                const payload = JSON.parse(text);
+                sent.push(payload['turn-id'] || payload.tool_use_id);
+                done();
+            }
+        }
+    }));
+    function open(connection = {}) {
+        const service = logService({ directory, extensionPath: __dirname, changed() {}, connection: () => connection });
+        services.push(service);
+        service.sync(true);
+        return service;
+    }
+    async function until(ready) {
+        for (let attempt = 0; attempt < 120 && !ready(); attempt++) await delay(25);
+        assert.ok(ready());
+    }
+    const file = path.join(sessions, 'rollout-test-' + threadId + '.jsonl');
+    function append(payload, type = 'event_msg') {
+        fs.appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + '\n');
+    }
+    function complete(turn_id) {
+        append({ type: 'task_started', turn_id });
+        append({ type: 'task_complete', turn_id });
+    }
+    append({ id: threadId, source: 'vscode' }, 'session_meta');
+    complete('cold');
+    const connection = {};
+    const first = open(connection);
+    await until(() => first.sync(true).monitor.status === 'listening');
+    const second = open();
+    complete('delivered');
+    await until(() => sent.length === 1);
+    connection.complete = true;
+    complete('delayed');
+    await until(() => first.sync(true).tasks[0].turnId === 'delayed');
+    first.dispose();
+    complete('gap');
+    append({ type: 'task_started', turn_id: 'asking' });
+    append({ type: 'function_call', name: 'request_user_input_async', call_id: 'ask' }, 'response_item');
+    await until(() => sent.length >= 4);
+    assert.deepEqual(sent, ['delivered', 'delayed', 'gap', 'ask']);
+    second.dispose();
+    const cold = open();
+    await until(() => cold.sync(true).monitor.status === 'listening');
+    await delay(100);
+    assert.equal(sent.length, 4);
 });
 
 test('resumed conversations use an identified editor, never a focused unrelated window', () => {

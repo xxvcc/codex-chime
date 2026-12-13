@@ -140,6 +140,27 @@ test('upgrading preserves failure sound preferences and accepts three-event pack
     assert.deepEqual(unpackSounds(file, home), { complete, approval, question: { ...question, volume: 0 } });
 });
 
+test('saving unrelated preferences preserves per-prompt repeats for legacy global and project rules', async t => {
+    const home = temp(t);
+    const events = { approval: { volume: 83, sound: 'wood-pair' }, question: { volume: 25, ring: false } };
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
+        repeatSeconds: 60, events, projects: [{ path: home, events }]
+    }));
+    await updateSettings(home, settings => { settings.language = 'en'; });
+    const migrated = readSettings(home);
+    for (const profile of [migrated, migrated.projects[0]]) {
+        assert.equal(profile.inheritTimeout, true);
+        assert.equal(profile.events.approval.volume, 83);
+        assert.equal(profile.events.question.volume, 0);
+    }
+    await updateSettings(home, settings => {
+        delete settings.inheritTimeout;
+        settings.events.timeout.volume = 35;
+    });
+    assert.equal(readSettings(home).inheritTimeout, undefined);
+    assert.equal(readSettings(home).projects[0].inheritTimeout, true);
+});
+
 test('read state and pending state are independent, including across reloads', t => {
     const dir = temp(t);
     const id = require('node:crypto').randomUUID();

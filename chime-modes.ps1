@@ -28,7 +28,7 @@ function Get-ChimeRule($Settings, $Profile, [string]$Kind, [string]$PromptKind) 
             voice = $false
         }
     }
-    if ($Kind -eq 'timeout' -and -not $rule -and $Settings.repeatSeconds) {
+    if ($Kind -eq 'timeout' -and $Settings.repeatSeconds -and (-not $rule -or $Profile.inheritTimeout -eq $true)) {
         # Legacy reminders repeated the original prompt sound.
         if ($PromptKind -notin @('approval','question')) { $PromptKind = 'question' }
         $Kind = $PromptKind

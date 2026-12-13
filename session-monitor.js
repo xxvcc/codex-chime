@@ -257,7 +257,7 @@ async function readRecords(handle, state, size, modified, observe) {
                 state.parsed = true;
             }
             const event = applyRecord(state, record, modified);
-            if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message);
+            if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message, record.timestamp);
         }
         partial = lines.subarray(start);
         if (state.skip || partial.length > maxLine) {
@@ -268,12 +268,19 @@ async function readRecords(handle, state, size, modified, observe) {
     }
 }
 
-function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
+function eventKey(event) {
+    const key = [event.threadId, event.turnId, event.terminal ? 'terminal' : event.kind, event.callId];
+    return createHash('sha256').update(JSON.stringify(key)).digest('base64');
+}
+
+function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
     onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
-    const seen = new Set();
-    const started = Date.now();
+    const started = resume?.since ?? Date.now();
+    const seen = new Map((resume?.keys || []).map(key => [key, started]));
+    const uncommitted = new Set();
+    let since = started;
     const changes = new Set();
     let disposed = false;
     let watcher;
@@ -325,25 +332,28 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = (
             }
             if (state.main) {
                 const priorActivity = state.lastActivity;
-                await readRecords(handle, state, size, modified, (event, lastMessage) => {
+                await readRecords(handle, state, size, modified, (event, lastMessage, timestamp) => {
                     if (!includeLifecycle) {
                         if (event.kind === 'disconnected' || event.kind === 'quota') event.kind = 'failed';
                         if (!['complete', 'failed', 'question'].includes(event.kind)) return;
                     }
                     // A rewritten rollout may describe the same terminal error more generically.
-                    const key = JSON.stringify([threadId, event.turnId, event.terminal ? 'terminal' : event.kind, event.callId]);
-                    if (seen.has(key)) return;
-                    seen.add(key);
-                    if (seen.size > 2048) seen.delete(seen.values().next().value);
-                    if (initial || event.updatedAt < started || (event.kind === 'failed' && !includeFailures)) return;
+                    const key = eventKey(event);
+                    const duplicate = seen.has(key);
+                    // Undated entries inherit mtime, which can change on every append.
+                    seen.set(key, timestamp ? event.updatedAt : Infinity);
+                    if (seen.size > 2048) seen.delete(seen.keys().next().value);
+                    if (duplicate || (initial && !resume) || event.updatedAt < started ||
+                        (event.kind === 'failed' && !includeFailures)) return;
                     if (event.kind === 'disconnected') state.awaitingResponse = true;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
                         event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');
                     }
+                    uncommitted.add(key);
                     events.push(event);
                 });
-                if (initial || state.lastActivity < started) state.restored = true;
+                if ((initial && !events.length) || state.lastActivity < started) state.restored = true;
                 else if (state.lastActivity !== priorActivity) state.restored = false;
             }
             if (state.parsed) lastParsed = Date.now();
@@ -418,6 +428,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = (
 
     async function scan(changed, initial) {
         if (disposed) return;
+        const scanStart = Date.now();
         let errorSeen = false;
         const batch = [];
         for (const file of changed ?? await listFiles()) {
@@ -441,6 +452,10 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = (
             onHealth(health);
         }
         publish();
+        // Only a complete scan advances the takeover boundary. Keep a short
+        // overlap for records flushed just after we examined their file.
+        if (!changed && !errorSeen) since = Math.max(started, scanStart - 2000);
+        uncommitted.clear();
         if (!disposed && onEvents) onEvents(batch.sort((a, b) => a.updatedAt - b.updatedAt));
     }
 
@@ -454,6 +469,20 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onEvents, onChange = (
     timer.unref();
     return {
         ready: refresh(undefined, true),
+        checkpoint(pending) {
+            let boundary = since;
+            const scheduled = new Set(uncommitted);
+            for (const event of pending) {
+                if (!event.updatedAt) continue;
+                boundary = Math.min(boundary, event.updatedAt);
+                scheduled.add(eventKey(event));
+            }
+            const keys = [];
+            for (const [key, at] of seen) {
+                if (at >= boundary && !scheduled.has(key)) keys.push(key);
+            }
+            return { since: boundary, keys };
+        },
         refresh: () => refresh(),
         dispose() {
             disposed = true;

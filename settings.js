@@ -78,6 +78,15 @@ function normalizeEvents(events, legacy) {
     return result;
 }
 
+// Older installs repeated each prompt's own sound until the user chose a separate timeout rule.
+function soundProfile(profile, legacy) {
+    const events = normalizeEvents(profile.events, legacy);
+    if (profile.inheritTimeout === true || (!profile.events?.timeout && legacy?.repeatSeconds > 0)) {
+        return { events, inheritTimeout: true };
+    }
+    return { events };
+}
+
 function isLocalWave(file) {
     return typeof file === 'string' && /^[a-z]:\\/i.test(file) && /\.wav$/i.test(file);
 }
@@ -100,13 +109,13 @@ function readSettings(directory) {
         color: /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
         spokenName: cleanName(project.spokenName),
         muteUntil: Number.isSafeInteger(project.muteUntil) ? project.muteUntil : 0,
-        events: normalizeEvents(project.events, source)
+        ...soundProfile(project, source)
     }));
     return {
         ...policies,
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
-        events: normalizeEvents(source.events, existing ? source : null),
+        ...soundProfile(source, existing ? source : null),
         sessions: sessionPreferences(source.sessions),
         projects
     };
@@ -192,6 +201,28 @@ function history(directory, references) {
     return entries.sort((a, b) => b.at - a.at);
 }
 
+// After history rotation or a clear, outstanding prompts still belong in Tasks.
+function pendingEntries(directory, entries, references) {
+    const folder = path.join(directory, 'receipts');
+    if (!fs.existsSync(folder)) return entries;
+    const tracked = entries.slice();
+    for (const name of fs.readdirSync(folder)) {
+        if (!/^[\da-f-]{36}\.pending$/i.test(name)) continue;
+        const id = name.slice(0, -8);
+        if (references.has(id)) continue;
+        try {
+            const ref = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+            if (!ref.waiting || !Number.isFinite(ref.at) || Date.now() - ref.at >= 86400000) {
+                fs.rmSync(path.join(folder, name), { force: true });
+                continue;
+            }
+            references.set(id, ref);
+            tracked.push({ id, at: ref.at, event: ref.kind, pending: true, unread: false });
+        } catch { /* Resolved between listing and reading. */ }
+    }
+    return tracked.sort((a, b) => b.at - a.at);
+}
+
 function checkWave(file) {
     if (!isLocalWave(file) || fs.statSync(file).size > 4 * 1024 * 1024) throw new Error('请选择本机 WAV 文件，最大 4 MB。');
     const audio = fs.readFileSync(file);
@@ -237,5 +268,5 @@ function markRead(directory, id) {
     if (reference(directory, id)) fs.writeFileSync(path.join(directory, 'receipts', id + '.read'), '');
 }
 
-module.exports = { readSettings, updateSettings, history, reference, markRead, checkWave, validateWave,
+module.exports = { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave, validateWave,
     signals, coreSignals, extraSignals, themes, builtins, validPolicy, eventVolume };

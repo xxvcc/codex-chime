@@ -122,6 +122,24 @@ try {
     Write-Record 'event_msg' @{type='turn_aborted';turn_id='multi-3'}
     Assert-Event 'TurnComplete' $complete 'invalid'
 
+    # A new ordinary message can put the previous turn outside the read boundary.
+    Write-Record 'event_msg' @{type='task_started';turn_id='short-turn'}
+    Write-Record 'event_msg' @{type='user_message';message='First'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='short-turn';duration_ms=1500}
+    Write-Record 'event_msg' @{type='task_started';turn_id='next-turn'}
+    Write-Record 'event_msg' @{type='user_message';message='Next'}
+    $complete.'turn-id' = 'short-turn'
+    Assert-Event 'TurnComplete' $complete 'invalid'
+    $oldApproval = @{session_id=$session;turn_id='short-turn';kind='approval';tool_use_id='old'}
+    if (-not (Test-ChimeResolved $oldApproval)) { throw 'Superseded approval still open' }
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='next-question'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='short-turn';duration_ms=1500}
+    Write-Record 'event_msg' @{type='turn_aborted';turn_id='short-turn'}
+    $next = Get-ChimeTurnState $sessionPath 'next-turn'
+    if ($next.done -or $next.aborted -or -not $next.questions.ContainsKey('next-question')) {
+        throw 'A late event from the old turn ended the current one'
+    }
+
     $childId = [guid]::NewGuid().ToString()
     $sessionPath = Join-Path $sandbox "sessions\rollout-test-$childId.jsonl"
     Write-Record 'session_meta' @{id=$childId;thread_source='subagent';parent_thread_id=$session}
@@ -184,6 +202,15 @@ try {
     $ownerId = 103
     Assert-Event 'TurnComplete' $complete 'duplicate' 'Previous'
     $ownerId = 102
+    $hostFile = Join-Path $registrations '102.json'
+    $window = @{host=102;windowId=[guid]::NewGuid().ToString();roots=@($second);visiting=@($sibling)}
+    [IO.File]::WriteAllText($hostFile, (ConvertTo-Json $window), $encoding)
+    $visit = Resolve-ChimeRoute $first $sibling
+    if ($visit.project -ne $first -or $visit.host -or $visit.source -ne 'session') {
+        throw 'Fallback editor took ownership of a visiting conversation'
+    }
+    if ((Resolve-ChimeRoute $first $session).project -ne $second) { throw 'Resident conversation lost ownership' }
+    [IO.File]::Delete($hostFile)
     $workspaceSettings = @{
         enabled = $true
         events = @{ approval = @{ enabled = $false } }
