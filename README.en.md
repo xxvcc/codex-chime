@@ -1,6 +1,6 @@
 # Codex Chime
 
-[中文](README.md) · [Download Windows prerelease v0.9.10](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.10) · [Privacy](PRIVACY.md)
+[中文](README.md) · [Download Windows prerelease v0.9.11](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.11) · [Privacy](PRIVACY.md)
 
 One chime marks a completed Codex turn. Two chimes signal a question, or an approval request if you opt in. Customize sounds by project, track progress in **Tasks** or the floating panel, and click a task to return to its conversation.
 
@@ -11,7 +11,7 @@ The animation and screenshots show an earlier version. [Sounds](docs/sounds.png)
 ## Install or upgrade
 
 1. Use Windows 10 or 11, Windows PowerShell 5.1, VS Code 1.95 or newer and a version of Codex that writes local session logs. Speech requires an installed Windows voice.
-2. Download `codex-chime-0.9.10.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
+2. Download `codex-chime-0.9.11.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
 3. Open a trusted local project, click **Chime** in the status bar and select **English**. **Setup → Monitor session logs** is on by default. Completion and question alerts work without editing `config.toml` or trusting hooks. Run **Setup → Runtime → Test all channels**, then check live alerts in a new conversation.
 
 For **optional approval alerts** on a fresh install, choose **Setup → Add approval alerts** and confirm. Chime backs up any existing `config.toml` and adds only `PermissionRequest`. Review and trust this command in **Codex Settings → Hooks** or the CLI’s `/hooks`. Two chimes mean the hook received a request. Automatic review can trigger it too. Check the decision in Codex. Your permission and approval policies still apply.

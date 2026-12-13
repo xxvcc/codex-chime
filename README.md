@@ -1,6 +1,6 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [下载 Windows 预发布版 v0.9.10](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.10) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [下载 Windows 预发布版 v0.9.11](https://github.com/xxvcc/codex-chime/releases/tag/v0.9.11) · [隐私说明](PRIVACY.md)
 
 在多个 VS Code 窗口间切换时，听声音就能分辨 Codex 的进度。主任务完成响一声，弹出提问响两声。可另行开启审批双声提醒，在任务中心或桌面悬浮窗查看进度并返回对应会话。
 
@@ -11,7 +11,7 @@
 ## 安装与升级
 
 1. 使用 Windows 10 或 11、Windows PowerShell 5.1、VS Code 1.95 或更新版本和写入本机会话日志的 Codex。语音播报需要相应的 Windows 本地语音包。
-2. 下载 `codex-chime-0.9.10.vsix`。在 VS Code 的“扩展”视图中选择“从 VSIX 安装”，然后在各项目窗口执行“开发人员: 重新加载窗口”。
+2. 下载 `codex-chime-0.9.11.vsix`。在 VS Code 的“扩展”视图中选择“从 VSIX 安装”，然后在各项目窗口执行“开发人员: 重新加载窗口”。
 3. 打开受信任的本地项目。**自动监听会话日志** 默认开启，无需修改 `config.toml` 或信任 Hook 即可接收完成和提问提醒。点击状态栏 **Chime → 接入检查** 查看监听状态，在 **运行环境 → 完整测试** 检查铃声、语音和卡片，再用新会话验证实际提醒。
 
 **可选的审批提醒**。首次安装时，点击 **接入检查 → 接入审批提醒** 并确认。Chime 在修改前备份已有的 `config.toml`，仅添加 `PermissionRequest`。在 Codex 的 **设置 → Hooks** 或 CLI 的 `/hooks` 中核对并信任该命令。双声表示 Hook 收到审批请求，自动审核也可能触发。请在 Codex 内查看处理结果，操作权限和审批策略沿用你的配置。
