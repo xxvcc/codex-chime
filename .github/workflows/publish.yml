@@ -1,0 +1,85 @@
+name: Publish to VS Code Marketplace
+run-name: Sync ${{ github.event.release.tag_name || inputs.tag }} to VS Code Marketplace
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable GitHub release tag (for example v1.1.0)
+        required: true
+        type: string
+
+concurrency:
+  group: marketplace-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'xxvcc/codex-chime' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the pinned publishing tool
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Download and verify the stable release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable release tag such as v1.1.0"
+            exit 1
+          fi
+          file="codex-chime-${TAG#v}.vsix"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          digest=$(jq -er --arg tag "$TAG" --arg file "$file" '
+            select(.tag_name == $tag and .draft == false and .prerelease == false)
+            | .assets[] | select(.name == $file and .state == "uploaded")
+            | .digest | select(test("^sha256:[a-f0-9]{64}$"))
+          ' "$RUNNER_TEMP/release.json")
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          echo "${digest#sha256:}  $file" | sha256sum --check
+          unzip -p "$file" extension/package.json | jq -e --arg version "${TAG#v}" '
+            .publisher == "Longlan" and .name == "codex-chime" and .version == $version
+          '
+          echo "VSIX=$file" >> "$GITHUB_ENV"
+          echo "DIGEST=${digest#sha256:}" >> "$GITHUB_ENV"
+      - name: Publish the same VSIX with Trusted Publishing
+        run: ./node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "$VSIX"
+      - name: Confirm the Marketplace package matches GitHub
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..10}; do
+            if ./node_modules/.bin/vsce show Longlan.codex-chime --json |
+              jq -e --arg version "${TAG#v}" --arg digest "$DIGEST" '
+                .versions[] | select(.version == $version) | .properties[]
+                | select(.key == "Microsoft.VisualStudio.Services.VsixSha256")
+                | (.value | ascii_downcase) == $digest
+              '; then
+              echo "Longlan.codex-chime $TAG matches the GitHub release." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 12
+          done
+          echo "::error::Could not confirm the Marketplace version and SHA-256 digest."
+          exit 1
