@@ -45,6 +45,8 @@ function readSettings(directory) {
     }
     const projects = (source.projects || []).map(project => ({
         path: project.path,
+        displayName: cleanName(project.displayName),
+        spokenName: cleanName(project.spokenName),
         events: normalizeEvents(project.events)
     }));
     return {
@@ -54,6 +56,10 @@ function readSettings(directory) {
         events: normalizeEvents(source.events),
         projects
     };
+}
+
+function cleanName(value) {
+    return typeof value === 'string' ? value.replace(/[\x00-\x1f]/g, '').trim().slice(0, 40) : '';
 }
 
 // Multiple VS Code windows share this file. Apply a single edit to the latest version.
@@ -92,9 +98,9 @@ function history(directory) {
     const entries = [];
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
-            const { at, event, project, reason, id, durationMs, channels } = JSON.parse(line);
+            const { at, event, project, reason, id, durationMs, channels, source } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
-                const item = { at, event, project, reason, durationMs };
+                const item = { at, event, project, reason, durationMs, source };
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };

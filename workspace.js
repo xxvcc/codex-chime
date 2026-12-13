@@ -1,0 +1,175 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const net = require('node:net');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const editor = 'chatgpt.conversationEditor';
+
+function validId(value) {
+    return typeof value === 'string' && value.length === 36 &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) &&
+        value !== '00000000-0000-0000-0000-000000000000';
+}
+
+function activeSession(vscode) {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    if (!(input instanceof vscode.TabInputCustom) || input.viewType !== editor) return '';
+    const uri = input.uri;
+    if (uri.scheme !== 'openai-codex' || uri.authority !== 'route' || !uri.path.startsWith('/local/')) return '';
+    const id = uri.path.slice('/local/'.length);
+    return validId(id) ? id.toLowerCase() : '';
+}
+
+function pipeName(route) {
+    return '\\\\.\\pipe\\CodexChime-' + route.host + '-' + route.windowId;
+}
+
+function validRoute(route) {
+    return Number.isSafeInteger(route?.host) && route.host > 0 && route.host <= 0xffffffff &&
+        validId(route.windowId) && validId(route.session) && validId(route.id) &&
+        typeof route.project === 'string' && route.project.length > 0;
+}
+
+function requestOpen(route) {
+    const { host, windowId, session, project, id } = route;
+    return new Promise(resolve => {
+        const socket = net.createConnection(pipeName(route));
+        socket.setTimeout(1200, () => socket.destroy());
+        socket.on('error', () => resolve(false));
+        socket.on('close', () => resolve(false));
+        socket.once('data', reply => {
+            resolve(reply[0] === 49);
+            socket.destroy();
+        });
+        socket.write(JSON.stringify({ host, windowId, session, project, id }) + '\n');
+    });
+}
+
+// Each activation owns a distinct endpoint, including after an extension host restart.
+function trackWorkspace(context, vscode, directory, onOpened) {
+    const hosts = path.join(directory, 'workspaces');
+    const windowId = randomUUID();
+    const file = path.join(hosts, process.pid + '.json');
+    let previous = '';
+    let disposed = false;
+
+    function current() {
+        const folders = vscode.workspace.workspaceFolders || [];
+        const roots = folders.map(folder => folder.uri)
+            .filter(uri => uri.scheme === 'file' && /^[a-z]:\\./i.test(uri.fsPath))
+            .map(uri => uri.fsPath.replace(/\\+$/, ''));
+        return {
+            name: vscode.workspace.name || '',
+            // A partially local multi-root workspace cannot be treated as single-root.
+            roots: roots.length === folders.length ? roots : [],
+            host: process.pid, windowId,
+            focused: vscode.window.state.focused,
+            activeSession: activeSession(vscode)
+        };
+    }
+
+    function clear() {
+        previous = '';
+        try { fs.rmSync(file, { force: true }); } catch { /* Lifetime checks reject stale hosts. */ }
+    }
+
+    function update() {
+        if (disposed) return;
+        const registration = current();
+        if (!registration.roots.length) return clear();
+        const contents = JSON.stringify(registration);
+        if (contents === previous) return;
+        const temporary = file + '.tmp';
+        try {
+            fs.mkdirSync(hosts, { recursive: true });
+            fs.writeFileSync(temporary, contents);
+            fs.renameSync(temporary, file);
+            previous = contents;
+        } catch {
+            clear();
+            try { fs.rmSync(temporary, { force: true }); } catch { /* Read-only profile. */ }
+        }
+    }
+
+    function owns(route) {
+        return !disposed && route.host === process.pid && route.windowId === windowId &&
+            current().roots.some(root => root.toLowerCase() === route.project.toLowerCase());
+    }
+
+    async function reveal(route) {
+        if (!owns(route)) return;
+        await vscode.commands.executeCommand('workbench.action.focusWindow');
+        for (let i = 0; i < 30 && !vscode.window.state.focused; i++) await delay(50);
+        if (!owns(route) || !vscode.window.state.focused) return;
+
+        const session = route.session.toLowerCase();
+        if (activeSession(vscode) !== session) {
+            if (!vscode.extensions.getExtension('openai.chatgpt')) return;
+            const uri = vscode.Uri.from({ scheme: 'openai-codex', authority: 'route', path: '/local/' + session });
+            await vscode.commands.executeCommand('vscode.openWith', uri, editor, { preview: false, preserveFocus: false });
+        }
+        // openWith can resolve before the tab is active, or display an error page.
+        for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
+            if (activeSession(vscode) === session && owns(route)) {
+                await onOpened(route.id);
+                return;
+            }
+            await delay(50);
+        }
+    }
+
+    function accept(route) {
+        if (!validRoute(route) || !owns(route)) return false;
+        // Acknowledge receipt immediately. Only a verified editor marks a notification read.
+        reveal(route).catch(() => { /* The originating window remains the fallback. */ });
+        return true;
+    }
+
+    async function open(route) {
+        if (disposed || !validRoute(route)) return false;
+        return route.host === process.pid ? accept(route) : requestOpen(route);
+    }
+
+    const server = net.createServer(socket => {
+        socket.setTimeout(1500, () => socket.destroy());
+        socket.on('error', () => socket.destroy());
+        socket.setEncoding('utf8');
+        let message = '';
+        socket.on('data', chunk => {
+            message += chunk;
+            if (message.length > 65536) return socket.destroy();
+            if (!message.includes('\n')) return;
+            socket.pause();
+            try { socket.end(accept(JSON.parse(message)) ? '1' : '0'); }
+            catch { socket.end('0'); }
+        });
+    });
+    server.on('error', () => { /* Project recognition still works without cross-window navigation. */ });
+    server.listen(pipeName({ host: process.pid, windowId }));
+    server.unref();
+    update();
+    try {
+        for (const name of fs.readdirSync(hosts)) {
+            if (!/^[1-9]\d*\.(txt|json)$/.test(name)) continue;
+            try { process.kill(parseInt(name, 10), 0); }
+            catch (error) {
+                if (error.code === 'ESRCH') fs.rmSync(path.join(hosts, name), { force: true });
+            }
+        }
+    } catch { /* The registry is optional. */ }
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(update),
+        vscode.window.onDidChangeWindowState(update),
+        vscode.window.tabGroups.onDidChangeTabs(update),
+        vscode.window.tabGroups.onDidChangeTabGroups(update),
+        { dispose() {
+            disposed = true;
+            server.close();
+            clear();
+        } }
+    );
+    return { current, open };
+}
+
+module.exports = { trackWorkspace };

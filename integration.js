@@ -9,7 +9,7 @@ const { parse } = require('smol-toml');
 const player = 'codex-sound.ps1';
 const assets = [
     player, 'codex-sound-complete.wav', 'codex-sound-approval.wav',
-    'chime-windows.ps1', 'chime-events.ps1',
+    'chime-routing.ps1', 'chime-windows.ps1', 'chime-events.ps1',
     'sounds/wood.wav', 'sounds/wood-pair.wav', 'sounds/glass.wav', 'sounds/glass-pair.wav'
 ];
 const questions = '^request_user_input(_async)?$';

@@ -1,0 +1,123 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const { trackWorkspace } = require('../workspace');
+
+function setup(t) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-workspace-'));
+    const first = path.join(directory, '项目');
+    const nested = path.join(first, 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    const legacy = path.join(directory, 'workspaces', process.ppid + '.txt');
+    fs.mkdirSync(path.dirname(legacy));
+    fs.writeFileSync(legacy, first);
+    const folder = fsPath => ({ uri: { scheme: 'file', fsPath } });
+    const callbacks = {};
+    const register = key => handler => {
+        callbacks[key] = handler;
+        return { dispose() { delete callbacks[key]; } };
+    };
+    class TabInputCustom {
+        constructor(uri, viewType) { this.uri = uri; this.viewType = viewType; }
+    }
+    const commands = [];
+    const tabs = {
+        activeTabGroup: {},
+        onDidChangeTabs: register('tabs'),
+        onDidChangeTabGroups: register('groups')
+    };
+    const vscode = {
+        TabInputCustom,
+        Uri: { from: value => value },
+        workspace: {
+            name: 'Demo',
+            workspaceFolders: [folder(first), folder(nested)],
+            onDidChangeWorkspaceFolders: register('roots')
+        },
+        window: { state: { focused: false }, tabGroups: tabs, onDidChangeWindowState: register('focus') },
+        extensions: { getExtension: id => id === 'openai.chatgpt' },
+        commands: {
+            async executeCommand(command, uri, viewType) {
+                commands.push(command);
+                if (command === 'workbench.action.focusWindow') {
+                    vscode.window.state.focused = true;
+                    callbacks.focus();
+                } else if (command === 'vscode.openWith') {
+                    tabs.activeTabGroup.activeTab = { input: new TabInputCustom(uri, viewType) };
+                    callbacks.tabs();
+                }
+            }
+        }
+    };
+    const opened = [];
+    const context = { subscriptions: [] };
+    const workspace = trackWorkspace(context, vscode, directory, id => opened.push(id));
+    const file = path.join(directory, 'workspaces', process.pid + '.json');
+    const route = { ...workspace.current(), project: nested, session: randomUUID(), id: randomUUID() };
+    t.after(() => {
+        for (const item of context.subscriptions) item.dispose();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    return { directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route, opened };
+}
+
+const windows = { skip: process.platform !== 'win32' };
+
+test('workspace updates track focus and only identify verified Codex editor tabs', windows, t => {
+    const { first, nested, callbacks, vscode, workspace, file, legacy, route } = setup(t);
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(read().roots, [first, nested]);
+    assert.equal(read().focused, false);
+    vscode.window.state.focused = true;
+    callbacks.focus();
+    assert.equal(read().focused, true);
+    const uri = { scheme: 'openai-codex', authority: 'route', path: '/local/' + route.session };
+    const input = new vscode.TabInputCustom(uri, 'another.editor');
+    vscode.window.tabGroups.activeTabGroup.activeTab = { input };
+    callbacks.tabs();
+    assert.equal(read().activeSession, '');
+    input.viewType = 'chatgpt.conversationEditor';
+    callbacks.groups();
+    assert.equal(read().activeSession, route.session);
+    vscode.workspace.workspaceFolders.pop();
+    callbacks.roots();
+    assert.deepEqual(workspace.current().roots, [first]);
+    assert.deepEqual(read().roots, [first]);
+    vscode.workspace.workspaceFolders.length = 0;
+    callbacks.roots();
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(legacy, 'utf8'), first);
+});
+
+test('only the owning window and project can receive a session navigation', windows, async t => {
+    const { commands, workspace, route, opened, vscode } = setup(t);
+    for (const invalid of [{ windowId: randomUUID() }, { project: 'C:\\Other' }, { session: '../invalid' }, { id: '' }]) {
+        assert.equal(await workspace.open({ ...route, ...invalid }), false);
+    }
+    assert.deepEqual(commands, []);
+    assert.equal(await workspace.open(route), true);
+    await nextTurn();
+    assert.deepEqual(commands, ['workbench.action.focusWindow', 'vscode.openWith']);
+    assert.deepEqual(opened, [route.id]);
+    vscode.extensions.getExtension = () => undefined;
+    assert.equal(await workspace.open({ ...route, session: randomUUID(), id: randomUUID() }), true);
+    await nextTurn();
+    assert.equal(commands.at(-1), 'workbench.action.focusWindow');
+    assert.deepEqual(opened, [route.id]);
+});
+
+test('PowerShell resolves the matching root and routes clicks to the originating host', windows, async t => {
+    const { directory, route, opened, commands } = setup(t);
+    await promisify(execFile)('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'routing.ps1'),
+        directory, String(process.pid), route.session, route.id
+    ], { windowsHide: true, timeout: 10000 });
+    assert.deepEqual(commands, ['workbench.action.focusWindow', 'vscode.openWith']);
+    assert.deepEqual(opened, [route.id]);
+});

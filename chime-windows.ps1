@@ -2,6 +2,7 @@
     [switch]$ChimeDispatch,
     [ValidateSet('desktop', 'voice')][string]$TestChannel,
     [string]$TestProject,
+    [ValidateSet('complete','approval','question')][string]$TestKind,
     [ValidateSet('zh', 'en')][string]$TestLanguage = 'zh'
 )
 
@@ -176,7 +177,9 @@ function Show-ChimeCard {
         # A restricted host can still display a passive card.
     }
     $window.Tag = 'unavailable'
-    if ($null -ne $target) {
+    $route = $Job.notice.route
+    $canRoute = $route.windowId -and $route.session
+    if ($canRoute -or $null -ne $target) {
         $window.Tag = 'dismissed'
         $window.Cursor = 'Hand'
     } elseif ($UnavailableHint) {
@@ -185,7 +188,9 @@ function Show-ChimeCard {
     $window.Add_MouseLeftButtonUp({
         $window.Tag = 'unavailable'
         try {
-            if ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
+            if ($canRoute) {
+                if (Request-ChimeOpen $route) { $window.Tag = 'activated' }
+            } elseif ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
         } finally {
             $window.Close()
         }
@@ -238,7 +243,7 @@ function Invoke-ChimeWorker {
     $channels = @{}
     $notice = $Job.notice
     $directory = if ($notice.chimeProject) { $notice.chimeProject } else { $notice.cwd }
-    $projectName = [IO.Path]::GetFileName($directory)
+    $projectName = if ($Job.label) { $Job.label } else { [IO.Path]::GetFileName($directory) }
     $titles = if ($Job.language -eq 'en') {
         @{ complete = 'Task complete'; approval = 'Approval requested'; question = 'Waiting for your reply' }
     } else {
@@ -248,6 +253,7 @@ function Invoke-ChimeWorker {
     $speech = $null
     if ($Job.voice) {
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
+        if ($Job.spoken) { $spokenName = $Job.spoken }
         try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async }
         catch { $channels.voice = 'error' }
     }
@@ -291,6 +297,8 @@ function Start-ChimeNotification {
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
     $job = @{
         id = $delivery.id
+        label = $delivery.label
+        spoken = $delivery.spoken
         voice = $voice
         language = if ($Settings.language -eq 'en') { 'en' } else { 'zh' }
         volume = $Volume
@@ -301,6 +309,7 @@ function Start-ChimeNotification {
             kind = $Kind
             cwd = $Notification.cwd
             chimeProject = $Directory
+            route = $delivery.route
             session_id = $Notification.session_id
             turn_id = $Notification.turn_id
             tool_use_id = $Notification.tool_use_id
@@ -325,10 +334,26 @@ function Start-ChimeNotification {
     }
 }
 
-if ($TestChannel) {
+if ($TestChannel -or $ChimeDispatch) {
     $ErrorActionPreference = 'Stop'
+    $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
+    . (Join-Path $PSScriptRoot 'chime-routing.ps1')
+}
+if ($TestChannel) {
     if ($TestChannel -eq 'voice') {
         $text = if ($TestLanguage -eq 'en') { 'Codex Chime. Voice alert test.' } else { '叮咚，语音播报测试。' }
+        if ($TestKind) {
+            $settingsPath = Join-Path $chimeDirectory 'settings.json'
+            if ([IO.File]::Exists($settingsPath)) {
+                $settings = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json
+                $project = $settings.projects | Where-Object { $_.path -eq $TestProject } | Select-Object -First 1
+            }
+            $name = [IO.Path]::GetFileName($TestProject)
+            if ($project.displayName) { $name = $project.displayName }
+            if ($project.spokenName) { $name = $project.spokenName }
+            $text = if ($TestLanguage -eq 'en') { "$name, Task complete" } else { "$name，任务已完成" }
+        }
         Start-ChimeSpeech $TestLanguage $text 75
     } else {
         $title = if ($TestLanguage -eq 'en') { 'Test notification' } else { '桌面通知测试' }
@@ -337,9 +362,6 @@ if ($TestChannel) {
         Show-ChimeCard $TestProject $title $hint $unavailable
     }
 } elseif ($ChimeDispatch) {
-    $ErrorActionPreference = 'Stop'
-    $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
-    $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
     $job = $env:CODEX_CHIME_DISPATCH | ConvertFrom-Json
     Remove-Item -LiteralPath Env:CODEX_CHIME_DISPATCH -ErrorAction SilentlyContinue
     Invoke-ChimeWorker $job

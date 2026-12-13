@@ -13,41 +13,7 @@ const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-// VS Code's main PID is shared by windows. Codex runs under this window's extension host.
-function trackWorkspace(context) {
-    const hosts = path.join(directory, 'workspaces');
-    const file = path.join(hosts, process.pid + '.txt');
-    function clear() {
-        try { fs.rmSync(file, { force: true }); } catch { /* The player also checks process lifetime. */ }
-    }
-    function update() {
-        const folders = vscode.workspace.workspaceFolders;
-        if (folders?.length !== 1) return clear();
-        const uri = folders[0].uri;
-        if (uri.scheme !== 'file' || !/^[a-z]:\\./i.test(uri.fsPath)) return clear();
-        const temporary = file + '.tmp';
-        try {
-            fs.mkdirSync(hosts, { recursive: true });
-            fs.writeFileSync(temporary, uri.fsPath);
-            fs.renameSync(temporary, file);
-        } catch {
-            clear();
-            try { fs.rmSync(temporary, { force: true }); } catch { /* Read-only profile. */ }
-        }
-    }
-    update();
-    // An abrupt shutdown can skip dispose. Signal zero only checks process existence.
-    try {
-        for (const name of fs.readdirSync(hosts)) {
-            if (!/^[1-9]\d*\.txt$/.test(name)) continue;
-            try { process.kill(parseInt(name, 10), 0); }
-            catch (error) {
-                if (error.code === 'ESRCH') fs.rmSync(path.join(hosts, name), { force: true });
-            }
-        }
-    } catch { /* The registry is optional. */ }
-    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(update), { dispose: clear });
-}
+const { trackWorkspace } = require('./workspace');
 
 function translatedIssue(message, language) {
     if (language !== 'en' || !message || !/[\u4e00-\u9fff]/.test(message)) return message;
@@ -113,17 +79,18 @@ async function preview(context, kind, project) {
     }
 }
 
-async function testChannel(context, channel, language) {
+async function testChannel(context, channel, language, selected, kind) {
     const connection = integration.inspect(home, context.extensionPath);
     if (!connection.runtimeScript || connection.needsUpdate) return 'needsRuntime';
     const script = path.join(path.dirname(connection.runtimeScript), 'chime-windows.ps1');
     const document = vscode.window.activeTextEditor?.document;
     const workspace = (document && vscode.workspace.getWorkspaceFolder(document.uri))
         || vscode.workspace.workspaceFolders?.find(folder => folder.uri.scheme === 'file');
-    const project = workspace?.uri.scheme === 'file' ? workspace.uri.fsPath : '';
+    const project = selected || (workspace?.uri.scheme === 'file' ? workspace.uri.fsPath : '');
     const args = ['-NoProfile', '-NonInteractive', '-STA', '-File', script,
         '-TestChannel', channel, '-TestLanguage', language];
     if (project) args.push('-TestProject', project);
+    if (kind) args.push('-TestKind', kind);
     try {
         const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 20000 });
         if (channel === 'voice') return 'speechDone';
@@ -138,7 +105,7 @@ async function testChannel(context, channel, language) {
 
 function activate(context) {
     if (process.platform !== 'win32') return;
-    trackWorkspace(context);
+    const workspace = trackWorkspace(context, vscode, directory, () => {});
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
     status.name = 'Codex Chime';
     status.command = 'codexChime.open';
@@ -174,7 +141,7 @@ function activate(context) {
         if (!panel) return;
         if (!settings.projects.some(project => project.path === scope)) scope = '';
         panel.webview.postMessage({
-            type: 'state', settings, scope, trust, busy, tab: activeTab,
+            type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: workspace.current(),
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
             diagnostics, entries: activeTab === 'history' ? history(directory) : []
         });
@@ -308,6 +275,13 @@ function activate(context) {
             }
             case 'enabled':
                 return edit(next => { next.enabled = !!message.value; });
+            case 'project':
+                if (!scope || scope !== message.scope || !['displayName', 'spokenName'].includes(message.field)
+                    || typeof message.value !== 'string') return refresh();
+                return edit(next => {
+                    const project = next.projects.find(item => item.path === message.scope);
+                    if (project) project[message.field] = message.value.trim().slice(0, 40);
+                });
             case 'policy':
                 if (!validPolicy(message.field, message.value)) return refresh();
                 await edit(next => { next[message.field] = message.value; });
@@ -356,7 +330,7 @@ function activate(context) {
                 const source = panel;
                 let result = 'needsRuntime';
                 try {
-                    result = await testChannel(context, message.channel, settings.language);
+                    result = await testChannel(context, message.channel, settings.language, message.kind ? scope : '', message.kind);
                 } finally {
                     testing = false;
                     if (panel === source) panel?.webview.postMessage({ type: 'testResult', result });

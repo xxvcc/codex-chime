@@ -29,6 +29,24 @@ const text = {
     global: ['全局默认', 'Global defaults'],
     add: ['＋ 添加项目…', '＋ Add project…'],
     reset: ['恢复继承', 'Use defaults'],
+    displayName: ['项目显示名', 'Project display name'],
+    spokenName: ['语音朗读名', 'Spoken name'],
+    testName: ['试听项目名', 'Test name'],
+    cardLabel: ['卡片', 'Card'],
+    voiceLabel: ['语音', 'Voice'],
+    soundLabel: ['铃声', 'Sound'],
+    workspace: ['当前工作区', 'Current workspace'],
+    noFolder: ['未打开文件夹', 'No folder open'],
+    foreground: ['前台', 'In focus'],
+    background: ['后台', 'In background'],
+    sourceWorkspace: ['窗口工作区', 'Workspace'],
+    sourceMulti: ['多根工作区', 'Multi-root workspace'],
+    sourceSession: ['会话目录', 'Session folder'],
+    channelOk: ['成功', 'OK'],
+    channelError: ['失败', 'Failed'],
+    channelOff: ['关闭', 'Off'],
+    channelPending: ['处理中', 'In progress'],
+    channelUnknown: ['未确认', 'Unconfirmed'],
     theme: ['声音主题', 'Sound theme'],
     original: ['经典清铃', 'Classic'],
     wood: ['木琴', 'Marimba'],
@@ -47,7 +65,7 @@ const text = {
     choose: ['选择 WAV 文件…', 'Choose WAV file…'],
     volume: ['音量', 'Volume'],
     alert: ['开启提醒', 'Enable alert'],
-    globalHint: ['全局设置适用于所有未单独配置的项目。子任务结束时自动静音。', 'Global defaults apply to projects without overrides. Subagent completions stay silent.'],
+    globalHint: ['添加项目后可单独设置显示名、朗读名和声音。其余项目使用全局默认设置。', 'Add a project to customize its display name, spoken name and sounds. Other projects use global defaults.'],
     projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。', 'These settings apply to this folder and its subfolders. Nested projects use their own settings.'],
     wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
     allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
@@ -79,7 +97,7 @@ const text = {
     repeat: ['再次提醒', 'Reminder'],
     unspecified: ['未指定项目', 'Unknown project'],
     empty: ['暂无符合条件的提醒记录', 'No matching alerts yet'],
-    privacy: ['本机保留最近 100 条记录，仅保存时间、项目名、事件和处理结果。', 'The last 100 entries stay on this device. Each entry contains only the time, project name, event and result.'],
+    privacy: ['最近 100 条记录保存在本机。', 'The last 100 entries stay on this device.'],
     connection: ['Codex 接入', 'Codex integration'],
     refresh: ['重新检测', 'Check again'],
     checking: ['检测中…', 'Checking…'],
@@ -110,7 +128,7 @@ const text = {
     speechFailure: ['语音测试失败，请检查当前语言的 Windows 语音包。', 'Check the installed Windows voice for this language.'],
     cardFailure: ['桌面通知测试失败，请检查 PowerShell 和运行文件。', 'Desktop test failed. Check PowerShell and the installed player.'],
     needsRuntime: ['请先接入 Codex 或更新运行文件。', 'Connect Codex or update the player first.'],
-    partial: ['部分提醒失败或未确认', 'Some alerts failed or unconfirmed'],
+    partial: ['部分渠道失败', 'Partial delivery'],
     invalid: ['事件数据无效', 'Invalid event'],
     audioError: ['铃声播放失败', 'Sound failed'],
     soundsCheck: ['音效文件', 'Sound files'],
@@ -120,6 +138,10 @@ const text = {
 
 let language;
 let testStatus;
+let testOutput = 'testResult';
+let projectPath = '';
+const pendingEdits = new Map();
+let pendingTest;
 let entries = [];
 let filter = 'all';
 let activePreview;
@@ -157,6 +179,30 @@ function localize(locale) {
     }
 }
 
+// Keep drafts intact while the host sends new notification or diagnostic data.
+function syncText(field, value, changedScope = false) {
+    const input = byId(field);
+    if (changedScope || pendingEdits.get(field) === value) pendingEdits.delete(field);
+    if (changedScope || (input !== document.activeElement && !pendingEdits.has(field))) input.value = value;
+}
+
+function previewNames() {
+    const display = byId('displayName').value.trim() || byId('displayName').placeholder;
+    byId('spokenName').placeholder = display;
+    const spoken = byId('spokenName').value.trim() || display;
+    byId('namePreview').textContent = [t('cardLabel') + ' · ' + display, t('voiceLabel') + ' · ' + spoken].join('    /    ');
+}
+
+for (const field of ['displayName', 'spokenName']) {
+    const input = byId(field);
+    input.oninput = previewNames;
+    input.onchange = () => {
+        const value = input.value.trim();
+        pendingEdits.set(field, value);
+        send('project', { scope: projectPath, field, value });
+    };
+}
+
 function createRow(kind, symbol) {
     const row = byId('eventRow').content.firstElementChild.cloneNode(true);
     row.id = kind;
@@ -181,12 +227,25 @@ function createRow(kind, symbol) {
 for (const [kind, event] of Object.entries(events)) createRow(kind, event.symbol);
 
 function updateSounds(settings, scope) {
-    const projects = settings.projects.map(p => [p.path, p.path]);
+    const projects = settings.projects.map(p => [p.path, p.displayName ? p.displayName + ' · ' + p.path : p.path]);
     setOptions(byId('scope'), [['', t('global')], ...projects, ['add', t('add')]], scope);
     byId('scope').title = scope || t('global');
     byId('reset').hidden = !scope;
     byId('scopeHint').textContent = t(scope ? 'projectHint' : 'globalHint');
-    const rules = settings.projects.find(item => item.path === scope)?.events || settings.events;
+    const project = settings.projects.find(item => item.path === scope);
+    const changedScope = scope !== projectPath;
+    projectPath = scope;
+    byId('project').hidden = !project;
+    if (changedScope && testOutput === 'projectResult') {
+        testStatus = undefined;
+        byId('projectResult').textContent = '';
+    }
+    for (const field of ['displayName', 'spokenName']) syncText(field, project?.[field] || '', changedScope);
+    if (project) {
+        byId('displayName').placeholder = scope.split(/[\\/]/).filter(Boolean).pop() || scope;
+        previewNames();
+    }
+    const rules = project?.events || settings.events;
     const activeTheme = Object.keys(themes).find(key => {
         const [single, pair] = themes[key];
         return rules.complete.sound === single && rules.approval.sound === pair && rules.question.sound === pair;
@@ -234,6 +293,43 @@ function appendRow(parent, values, status) {
     parent.append(row);
 }
 
+function element(tag, className, value) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = value;
+    return node;
+}
+
+function historyRow(entry, time, played) {
+    const row = document.createElement('article');
+    row.className = 'entry ' + entry.event;
+    const info = document.createElement('div');
+    info.className = 'entryInfo';
+    info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', t(entry.event)));
+    const source = { workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession' }[entry.source];
+    const details = [time, source && t(source)];
+    if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
+        details.push((entry.durationMs / 1000).toFixed(1) + ' ' + t('seconds'));
+    }
+    info.append(element('small', '', details.filter(Boolean).join(' · ')));
+    const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
+    const failed = ['partial', 'error', 'audioError'].includes(entry.reason);
+    row.append(element('div', 'glyph', events[entry.event].symbol), info,
+        element('span', failed ? 'failed' : played ? 'success' : '', reason));
+    if (entry.channels) {
+        const channels = document.createElement('div');
+        channels.className = 'channels';
+        const states = { ok: 'channelOk', off: 'channelOff', error: 'channelError', pending: 'channelPending' };
+        for (const [key, label] of [['sound', 'soundLabel'], ['voice', 'voiceLabel'], ['desktop', 'cardLabel']]) {
+            const state = entry.channels[key];
+            const result = t(states[state] || 'channelUnknown');
+            channels.append(element('span', state === 'error' ? 'failed' : '', t(label) + ' · ' + result));
+        }
+        row.append(channels);
+    }
+    return row;
+}
+
 function renderHistory() {
     const log = byId('log');
     log.replaceChildren();
@@ -246,9 +342,7 @@ function renderHistory() {
         const result = played ? 'played' : 'skipped';
         counts[result]++;
         if (filter !== 'all' && filter !== result) continue;
-        const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
-        appendRow(log, [timeFormat.format(entry.at), entry.project || t('unspecified'), t(entry.event), reason],
-            ['partial', 'error', 'audioError'].includes(entry.reason) ? 'warning' : played ? 'ok' : '');
+        log.append(historyRow(entry, timeFormat.format(entry.at), played));
     }
     for (const item of byId('stats').querySelectorAll('button')) {
         item.setAttribute('aria-pressed', item.dataset.filter === filter);
@@ -258,8 +352,11 @@ function renderHistory() {
     if (!log.childElementCount) log.textContent = t('empty');
 }
 
-function renderCheck({ connection, busy, trust, diagnostics }) {
-    byId('testResult').textContent = testStatus ? t(testStatus) : '';
+function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
+    const workspaceName = workspace?.name || workspace?.roots?.[0] || t('noFolder');
+    byId('workspace').textContent = workspace ? [t('workspace'), workspaceName,
+        t(workspace.focused ? 'foreground' : 'background')].join(' · ') : '';
+    byId('workspace').title = workspace?.roots?.join('\n') || '';
     const results = byId('results');
     results.replaceChildren();
     for (const [kind, { hook }] of Object.entries(events)) {
@@ -299,7 +396,7 @@ function renderCheck({ connection, busy, trust, diagnostics }) {
 window.addEventListener('message', ({ data }) => {
     if (data.type === 'testResult') {
         testStatus = data.result;
-        byId('testResult').textContent = t(testStatus);
+        byId(testOutput).textContent = t(testStatus);
         for (const item of document.querySelectorAll('[data-channel]')) item.disabled = false;
         return;
     }
@@ -316,6 +413,7 @@ window.addEventListener('message', ({ data }) => {
     if (data.type !== 'state') return;
     const { settings, tab, scope } = data;
     localize(settings.language || 'zh');
+    if (testStatus) byId(testOutput).textContent = t(testStatus);
     for (const button of document.querySelectorAll('[data-tab]')) {
         const active = button.dataset.tab === tab;
         button.setAttribute('aria-pressed', active);
@@ -329,22 +427,29 @@ window.addEventListener('message', ({ data }) => {
     byId('state').classList.toggle('on', settings.enabled && !muted && !data.connection.issue);
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
-    if (tab === 'sounds') updateSounds(settings, scope);
+    updateSounds(settings, scope);
     if (tab === 'rules') updateRules(settings);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
         entries = data.entries;
         renderHistory();
     }
+    if (pendingTest && !pendingEdits.size) {
+        send('testChannel', pendingTest);
+        pendingTest = undefined;
+    }
 });
 
 for (const button of document.querySelectorAll('[data-channel]')) {
     button.onclick = () => {
         for (const item of document.querySelectorAll('[data-channel]')) item.disabled = true;
-        const channel = button.dataset.channel;
+        const { channel, kind } = button.dataset;
+        byId(testOutput).textContent = '';
+        testOutput = button.closest('#project') ? 'projectResult' : 'testResult';
         testStatus = channel === 'desktop' ? 'cardRunning' : 'speechRunning';
-        byId('testResult').textContent = t(testStatus);
-        send('testChannel', { channel });
+        byId(testOutput).textContent = t(testStatus);
+        if (pendingEdits.size) pendingTest = { channel, kind };
+        else send('testChannel', { channel, kind });
     };
 }
 for (const button of document.querySelectorAll('[data-tab]')) {

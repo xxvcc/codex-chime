@@ -37,6 +37,15 @@
       <select id="scope"></select>
       <button class="link" id="reset" data-text="reset" hidden></button>
     </div>
+    <div class="card project" id="project" hidden>
+      <div class="names">
+        <label><span data-text="displayName"></span><input type="text" id="displayName" maxlength="40"></label>
+        <label><span data-text="spokenName"></span><input type="text" id="spokenName" maxlength="40"></label>
+        <button data-channel="voice" data-kind="complete" data-text="testName"></button>
+      </div>
+      <p class="note" id="namePreview"></p>
+      <p class="note" id="projectResult" role="status"></p>
+    </div>
     <div class="card">
       <div class="strip">
         <label for="theme" data-text="theme"></label>
@@ -105,6 +114,7 @@
     <div id="diagnostics" hidden>
       <h2 data-text="environment"></h2>
       <div class="card" id="environment"></div>
+      <p class="note" id="workspace"></p>
       <p class="note" id="runtime"></p>
       <div class="actions channelTests">
         <button data-channel="desktop" data-text="testDesktop"></button>

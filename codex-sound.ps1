@@ -41,20 +41,20 @@ function Test-CodexMainTurn {
     }
 }
 
-function Get-ChimeRule {
-    param($Settings, [string]$Kind, [string]$Directory)
+function Get-ChimeProfile {
+    param($Settings, [string]$Directory)
 
-    $rule = $Settings.events.$Kind
+    $profile = $Settings
     $longest = 0
     foreach ($entry in $Settings.projects) {
         $path = ([string]$entry.path).Replace('/', '\').TrimEnd('\')
         if ($path.Length -gt $longest -and
             ($Directory -eq $path -or $Directory.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase))) {
-            $rule = $entry.events.$Kind
+            $profile = $entry
             $longest = $path.Length
         }
     }
-    return $rule
+    return $profile
 }
 
 function Add-ChimeEntry {
@@ -187,7 +187,10 @@ function Invoke-ChimeEvent {
     if ($Directory -and $cwd.StartsWith("$Directory\", [StringComparison]::OrdinalIgnoreCase)) {
         $ruleDirectory = $cwd
     }
-    $rule = Get-ChimeRule $settings $Kind $ruleDirectory
+    $profile = Get-ChimeProfile $settings $ruleDirectory
+    $rule = $profile.events.$Kind
+    if ($profile.displayName) { $delivery.label = $profile.displayName }
+    if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
         if ($Kind -eq 'complete') {
@@ -215,7 +218,12 @@ function Invoke-ChimeEvent {
         }
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
-        if ($settings.focusQuiet -and (Test-ChimeFocused -Directory $Directory)) { return 'focus' }
+        if ($settings.focusQuiet) {
+            $focused = $delivery.route.focused
+            if ($null -eq $focused) { $focused = Test-ChimeFocused -Directory $Directory }
+            if ($focused -and (-not $delivery.route.activeSession -or
+                $delivery.route.activeSession -eq $delivery.route.session)) { return 'focus' }
+        }
     }
 
     $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
@@ -286,12 +294,17 @@ if (-not $Preview) {
     $Project = [string]$notification.cwd
     if ($Signal -eq 'Repeat') {
         if ($notification.chimeProject) { $Project = $notification.chimeProject }
+        $delivery.route = $notification.route
+        if ($delivery.route) { $delivery.route.id = $delivery.id }
+        Refresh-ChimeRouteFocus $delivery.route
     } else {
-        $workspace = Get-ChimeWorkspace
-        if ($workspace) { $Project = $workspace }
+        $session = if ($kind -eq 'complete') { $notification.'thread-id' } else { $notification.session_id }
+        $delivery.route = Resolve-ChimeRoute $Project $session $delivery.id
+        $Project = $delivery.route.project
     }
 }
 $Project = $Project.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
+$delivery.label = [IO.Path]::GetFileName($Project)
 
 try {
     $reason = Invoke-ChimeEvent $notification $kind $Project
@@ -305,7 +318,8 @@ if (-not $Preview -and $reason) {
             id = $delivery.id
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             event = $kind
-            project = [IO.Path]::GetFileName($Project)
+            project = $delivery.label
+            source = $delivery.route.source
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
