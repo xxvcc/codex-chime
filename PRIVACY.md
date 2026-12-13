@@ -21,15 +21,17 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 | `live.json` | 窗口间共享的本机快照，包含监听状态、项目名和归属依据、会话标题或别名、任务和提醒标识、状态、待办计数、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。开启并行汇总时，另保存最近 40 次结束事件的会话和轮次组合摘要值及汇总计数，用于与原生提醒去重。 |
 | `float.json` | 显示器名称、窗口位置与偏移、置顶、折叠、透明度、筛选和分组等显示偏好。 |
 | `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、触发来源、事件类型、耗时和通道结果。 |
-| `receipts/` | 按事件保存通道结果、已读和处理状态。用于跳转或检查待处理事项的引用文件可含项目路径、窗口和宿主信息、会话 ID、轮次 ID、工具调用 ID。待处理状态最多跟踪 24 小时，引用文件随对应历史记录清理。 |
+| `receipts/` | 按事件保存通道结果、已读和处理状态。用于跳转或检查待处理事项的引用可含项目路径、窗口和宿主信息、会话 ID、轮次 ID、工具调用 ID。审批缺少调用 ID 时可保存工具名称的哈希值。历史清理后，未处理的请求另存为 `.pending`，只保留跟踪所需的事件类型、时间、会话和调用标识、工具名称哈希及项目路径。解决后或满 24 小时后，在下次检查时移除。 |
 | `recent-turns.txt`、`recent-prompts.txt`、`queue/` | 去重和排队用的哈希值、时间、临时标识与完成提醒汇总计数。 |
 
 识别来源时，Chime 在本机核对进程名、父子关系和启动时间，必要时读取可见窗口标题。跨窗口跳转使用本机 Windows 命名管道传递宿主、窗口、会话和事件标识及项目路径。原宿主核对身份与工作区路径后才尝试打开对应会话。
 
+监听窗口通过本机命名管道共享扫描进度和事件摘要值，用于窗口交接时去重。VS Code 工作区状态还记录临时查看的会话 ID，便于重载后保留原项目归属。关闭最后一个对应标签后清除该标记。
+
 ### 导出与清理
 
 - **接入检查 → 导出诊断** 仅导出版本、开关、状态码和计数。项目名、路径、会话标识、消息正文、音色名称和原始错误文本均排除。另行导出的音效包包含自选音频。
-- **任务中心 → 诊断记录 → 清空记录** 删除提醒历史和对应的回执、跳转引用、已读及处理标记。实时任务快照、设置和去重缓存单独保存。
+- **任务中心 → 诊断记录 → 清空记录** 删除提醒历史和对应的回执、跳转引用、已读及处理标记。仍待处理的请求继续在实时任务中显示。实时任务快照、设置和去重缓存单独保存。
 - 卸载前可在 **接入检查** 撤销扩展添加的 Hook 等接入。外部转发脚本需单独管理。卸载并停用各入口后，可移除 `codex-chime` 数据目录。配置备份与原 `config.toml` 同目录，可能包含私有配置。
 
 ## English
@@ -53,13 +55,15 @@ Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFIL
 | `live.json` | Local snapshot shared across windows, including monitor state, project labels and sources, titles or aliases, task and notification IDs, status, pending counts, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. With parallel summaries enabled, it also stores up to 40 combined conversation and turn ID hashes and summary counts for deduplication with native notifications. |
 | `float.json` | Monitor name, window coordinates and offsets, pin, collapse, opacity, filtering and grouping preferences. |
 | `history.jsonl` | The latest 100 events with ID, time, project label, name source, trigger, event type, duration and channel results. |
-| `receipts/` | Per-event delivery results and read and resolution markers. References for navigation and pending checks may include project paths, window and host information, session IDs, turn IDs and tool call IDs. Pending checks last up to 24 hours. References are removed with their corresponding history entries. |
+| `receipts/` | Delivery results and read and resolution markers. References can contain project paths, window and host information, session IDs, turn IDs and tool call IDs. An approval without a call ID can include a hash of the tool name. When history is cleared or rotated, open requests keep a separate `.pending` record containing the event type, time, session and call identifiers, tool name hash and project path. The next check after resolution or 24 hours removes the record. |
 | `recent-turns.txt`, `recent-prompts.txt`, `queue/` | Hashes, timing data, temporary IDs and completion counts for deduplication, playback and grouping. |
 
 Chime checks local process names, parent relationships and start times and may inspect visible window titles. Cross-window navigation uses a local Windows named pipe to pass host, window, session and event identifiers and the project path. The original host checks its identity and workspace membership before attempting to open the conversation.
 
+Local named pipes share scan progress and event digests to deduplicate alerts when the monitoring window changes. VS Code workspace state stores IDs of temporarily viewed conversations to preserve project identity after reload. Closing the last matching tab clears that marker.
+
 ### Export and cleanup
 
 - **Setup → Export diagnostics** includes version, switches, status codes and counts. It excludes project names, paths, session IDs, message text, voice names and raw error text. Separately exported sound packs include selected audio.
-- **Tasks → Diagnostic log → Clear history** removes history and the corresponding delivery receipts, navigation references, read and resolution markers. Chime stores the live snapshot, settings and deduplication caches separately.
+- **Tasks → Diagnostic log → Clear history** removes history and the corresponding delivery receipts, navigation references, read and resolution markers. Open requests remain in live tasks. Chime stores the live snapshot, settings and deduplication caches separately.
 - Remove Chime-managed integrations in **Setup** before uninstalling. Manage external forwarding scripts separately. Once you uninstall and stop all integrations, you can remove the `codex-chime` data directory. Backups alongside `config.toml` may contain private settings.

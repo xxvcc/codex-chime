@@ -1,5 +1,5 @@
 {
-  "description": "Project sounds, desktop alerts and offline voice reminders for Codex on Windows.",
+  "description": "Hear when Codex finishes or needs a reply. Track tasks across VS Code windows with project sounds, offline speech and desktop alerts on Windows.",
   "open": "Sound settings",
   "rules": "Notification rules",
   "history": "Notification history",

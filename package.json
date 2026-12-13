@@ -2,8 +2,25 @@
   "name": "codex-chime",
   "displayName": "Codex Chime · 叮咚",
   "description": "%description%",
-  "publisher": "codex-chime-local",
-  "version": "1.0.4",
+  "publisher": "Longlan",
+  "version": "1.1.0",
+  "homepage": "https://github.com/xxvcc/codex-chime#readme",
+  "bugs": {
+    "url": "https://github.com/xxvcc/codex-chime/issues"
+  },
+  "keywords": [
+    "codex",
+    "notifications",
+    "sound",
+    "voice",
+    "windows",
+    "task monitor",
+    "提醒"
+  ],
+  "galleryBanner": {
+    "color": "#14232f",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/xxvcc/codex-chime.git"
@@ -14,6 +31,7 @@
     "vscode": "^1.95.0"
   },
   "categories": [
+    "AI",
     "Other"
   ],
   "icon": "media/icon.png",

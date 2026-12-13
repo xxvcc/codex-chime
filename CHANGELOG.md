@@ -1,0 +1,35 @@
+# Codex Chime 更新日志
+
+## 1.1.0 · 2026-12-13
+
+首个正式版，发布者为 Longlan，扩展 ID 为 `Longlan.codex-chime`。从预发布版升级时，请先卸载 `codex-chime-local.codex-chime`，再安装正式版并重新加载窗口。新版沿用本机 Chime 设置与已有的 Codex 接入。
+
+- 任务完成、提问和可选审批提醒支持独立音效、离线语音与桌面卡片。可在任务中心返回会话。
+- 主监听窗口退出时交接待发事件。快速追问后，上轮的短任务和迟到取消不会干扰当前轮次。
+- 清空或轮转历史后仍可跟踪未处理的请求。临时打开其他项目的会话时，保留原项目的名称和声音。
+- 修复跨窗口编辑、旧版再次提醒迁移、排队音量、停滞判断、并行汇总与同名项目分组。
+
+### English
+
+This is the first stable release. Uninstall the preview extension `codex-chime-local.codex-chime` before installing `Longlan.codex-chime`, then reload VS Code. Your local Chime preferences and Codex integration carry over.
+
+- Set project sounds, offline speech and desktop cards for completions, questions and optional approval alerts.
+- Keep pending reminders when the monitoring window closes. Ignore late events from superseded turns.
+- Keep open requests in Tasks after clearing history. Preserve project identity when viewing conversations in other windows.
+- Fix cross-window edits, legacy reminder settings, queued volume, idle alerts, parallel summaries and grouping of projects with the same name.
+
+## 1.0.4
+
+修复超长轮次、失效的项目配置、迟到回执和多行 TOML 的处理。明确全部任务完成提醒的默认状态。
+
+## 1.0.3
+
+修复播放前的规则复核、审批超时判断、项目分组、任务列表更新和审批接入撤销。
+
+## 1.0.2
+
+修复窗口交接、跨轮提醒、项目设置写入、历史清理与旧版超时规则迁移。
+
+## 1.0.1
+
+铃声音量调至 0% 即可单独关闭铃声，兼容旧版铃声开关。
