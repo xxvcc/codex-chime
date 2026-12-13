@@ -1,0 +1,267 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { parse } = require('smol-toml');
+
+const player = 'codex-sound.ps1';
+const assets = [player, 'codex-sound-complete.wav', 'codex-sound-approval.wav'];
+const questions = '^request_user_input(_async)?$';
+const marker = '# Codex Chime managed: ';
+const powerShell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const hookNames = { approval: 'PermissionRequest', question: 'PreToolUse' };
+
+function read(file) {
+    try {
+        return fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    }
+}
+
+function parseConfig(text) {
+    try {
+        return parse(text.replace(/^\uFEFF/, ''));
+    } catch {
+        // TOML parse errors can contain nearby user settings.
+        throw new Error('无法解析 config.toml，请检查 TOML 格式。');
+    }
+}
+
+function targets(argv) {
+    const helper = Array.isArray(argv) && /(?:^|[\\/])codex-computer-use(?:-arm64)?\.exe$/i.test(argv[0])
+        && argv[1] === 'turn-ended';
+    if (!helper) return { callback: argv };
+    if (argv.length === 2) return { helper: argv };
+    if (argv.length === 4 && argv[2] === '--previous-notify') {
+        try {
+            const callback = JSON.parse(argv[3]);
+            if (Array.isArray(callback)) return { helper: argv.slice(0, 2), callback };
+        } catch {
+            // Unrecognized callbacks are handled like other user-defined notifiers.
+        }
+    }
+    return { callback: argv };
+}
+
+function installedHooks(config, name, script) {
+    const groups = config.hooks?.[hookNames[name]] ?? [];
+    if (!Array.isArray(groups)) throw new Error('请检查 config.toml 的 Hooks 格式。');
+    return groups.filter(group => {
+        const matcher = group.matcher || '';
+        const matches = name === 'approval' ? ['', '*', '.*'].includes(matcher) : matcher === questions;
+        return matches && group.hooks?.some(hook => {
+            const command = hook.command_windows || hook.commandWindows || hook.command || '';
+            const file = command.match(/-File\s+"?([^"]+?\.ps1)"?\s+(PermissionRequest|Question)\s*$/i);
+            return hook.type === 'command' && file && path.resolve(file[1]) === script
+                && (name === 'question' || file[2] === 'PermissionRequest');
+        });
+    });
+}
+
+function state(home, extensionPath) {
+    const file = path.join(home, 'config.toml');
+    const text = read(file);
+    const config = parseConfig(text);
+    const { helper, callback } = targets(config.notify);
+    const legacy = path.join(home, player);
+    const runtime = path.join(home, 'codex-chime', 'runtime', player);
+    const script = [legacy, runtime].find(candidate =>
+        (Array.isArray(callback) && callback.at(-2) === candidate)
+        || Object.keys(hookNames).some(name => installedHooks(config, name, candidate).length)
+    ) || runtime;
+    const complete = Array.isArray(callback) && callback.at(-3) === '-File'
+        && callback.at(-2) === script && callback.at(-1) === 'TurnComplete';
+    const approval = installedHooks(config, 'approval', script).length > 0;
+    const question = installedHooks(config, 'question', script).length > 0;
+    const managed = text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.startsWith(marker));
+    const conflict = callback !== undefined && !complete;
+    const entry = read(script);
+    const forwardedTo = entry.trim().match(/^&\s+'([^']+)'\s+@args$/)?.[1];
+    const actual = forwardedTo || script;
+    const available = !!entry && fs.existsSync(actual)
+        && assets.slice(1).every(name => fs.existsSync(path.join(path.dirname(actual), name)));
+    const needsUpdate = !!(script === runtime && extensionPath && available
+        && assets.some(name => digest(path.join(path.dirname(runtime), name)) !== digest(path.join(extensionPath, name))));
+    let issue = '';
+    if (conflict) issue = '已有其他 notify 命令，请先手动确认如何合并。';
+    else if (script === legacy && !available) issue = '原有提示音脚本或音频缺失，请检查原接入路径。';
+    else if (!available || !complete || !approval || !question) issue = '接入尚未完成，可通过一键接入补齐。';
+    else if (needsUpdate) issue = '运行文件有更新，请重新接入。';
+    const status = {
+        complete, approval, question, managed, issue, needsUpdate,
+        script: available ? script : null,
+        runtimeScript: available ? actual : null
+    };
+    return { file, text, config, helper, script, runtime, status, conflict };
+}
+
+function inspect(home, extensionPath = __dirname) {
+    try {
+        return state(home, extensionPath).status;
+    } catch {
+        return { complete: false, approval: false, question: false, script: null, managed: false, issue: '无法读取 Codex 配置，请检查文件权限和 TOML 格式。' };
+    }
+}
+
+function command(script, signal) {
+    return [powerShell, '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-File', script, signal];
+}
+
+function hookBlock(name, script, newline) {
+    const args = command(script, name === 'approval' ? 'PermissionRequest' : 'Question');
+    const cmd = args.map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(' ');
+    const key = hookNames[name];
+    const lines = [marker + name, '[[hooks.' + key + ']]'];
+    if (name === 'question') lines.push('matcher = ' + JSON.stringify(questions));
+    lines.push('[[hooks.' + key + '.hooks]]', 'type = "command"', 'command = ' + JSON.stringify(cmd),
+        'async = true', 'timeout = 5', '# End Codex Chime ' + name, '');
+    return lines.join(newline);
+}
+
+// Find the top-level notify assignment without rewriting unrelated TOML or its comments.
+function replaceNotify(text, previous, next, newline) {
+    const prefix = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const body = text.slice(prefix.length);
+    const tag = marker + 'complete' + newline;
+    if (!previous) return prefix + tag + 'notify = ' + JSON.stringify(next) + newline + body;
+    for (const match of body.matchAll(/^[ \t]*(?:notify|"notify"|'notify')[ \t]*=[ \t]*\[/gm)) {
+        const start = match.index;
+        const rest = body.slice(start);
+        for (const closing of rest.matchAll(/\](?=[ \t]*(?:#.*)?\r?$)/gm)) {
+            const end = start + closing.index + 1;
+            let value;
+            try {
+                value = parse(body.slice(start, end)).notify;
+            } catch {
+                continue;
+            }
+            if (!isDeepStrictEqual(value, previous)) break;
+            const before = body.slice(0, start);
+            const tail = body.slice(end);
+            const removing = before.endsWith(tag);
+            if (removing && !next) {
+                if (!/^[ \t]*(?:\r?\n|$)/.test(tail)) break;
+                return prefix + before.slice(0, -tag.length) + tail.replace(/^[ \t]*\r?\n/, '');
+            }
+            const lead = removing ? before.slice(0, -tag.length) : before + tag;
+            return prefix + lead + match[0].slice(0, -1) + JSON.stringify(next) + tail;
+        }
+    }
+    throw new Error('notify 已变动，无法安全合并，请手动检查。');
+}
+
+function saveConfig(original, output, expected) {
+    if (!isDeepStrictEqual(parseConfig(output), expected)) throw new Error('配置校验失败，请检查 Hooks 和 notify。');
+    const id = Date.now() + '-' + randomUUID();
+    const temp = original.file + '.chime-' + id + '.tmp';
+    try {
+        fs.writeFileSync(temp, output, { flag: 'wx', mode: 0o600 });
+        if (fs.existsSync(original.file)) {
+            if (fs.lstatSync(original.file).isSymbolicLink()) throw new Error('请在配置文件的真实路径接入。');
+            fs.copyFileSync(original.file, original.file + '.bak-chime-' + id, fs.constants.COPYFILE_EXCL);
+        }
+        if (read(original.file) !== original.text) throw new Error('配置已被其他程序修改，请重试。');
+        fs.renameSync(temp, original.file);
+    } finally {
+        fs.rmSync(temp, { force: true });
+    }
+}
+
+function digest(file) {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+// Upgrade only the runtime supplied by the extension. A local development entry stays independent.
+function stageRuntime(runtime, extensionPath) {
+    const folder = path.dirname(runtime);
+    fs.mkdirSync(folder, { recursive: true });
+    const receipt = path.join(folder, 'installed.json');
+    const previous = JSON.parse(read(receipt) || '{}');
+    const next = {};
+    const updates = [];
+    for (const name of assets) {
+        const from = path.join(extensionPath, name);
+        const to = path.join(folder, name);
+        next[name] = digest(from);
+        const current = fs.existsSync(to) ? digest(to) : null;
+        if (current === next[name]) continue;
+        if (current && current !== previous[name]) {
+            throw new Error('运行文件已有本地修改，请检查 codex-chime/runtime。');
+        }
+        updates.push({ from, to });
+    }
+    // Write the receipt last. An interrupted upgrade may safely resume with a mix of old and new files.
+    updates.push({ to: receipt });
+    for (const { from, to } of updates) {
+        const temp = to + '.' + randomUUID() + '.tmp';
+        try {
+            if (from) fs.copyFileSync(from, temp, fs.constants.COPYFILE_EXCL);
+            else fs.writeFileSync(temp, JSON.stringify(next), { flag: 'wx' });
+            fs.renameSync(temp, to);
+        } finally {
+            fs.rmSync(temp, { force: true });
+        }
+    }
+}
+
+function install(home, extensionPath = __dirname) {
+    const original = state(home, extensionPath);
+    const { status, script, runtime, helper, config } = original;
+    if (original.conflict || (script !== runtime && !status.script)) throw new Error(status.issue);
+    if (!status.issue) return status;
+    const newline = original.text.includes('\r\n') ? '\r\n' : '\n';
+    let text = original.text;
+    if (!status.complete) {
+        const notify = command(script, 'TurnComplete');
+        const next = helper ? [...helper, '--previous-notify', JSON.stringify(notify)] : notify;
+        text = replaceNotify(text, config.notify, next, newline);
+        config.notify = next;
+    }
+    for (const [name, key] of Object.entries(hookNames)) {
+        if (status[name]) continue;
+        const block = hookBlock(name, script, newline);
+        if (text && !text.endsWith('\n')) text += newline;
+        text += block;
+        config.hooks ??= Object.create(null);
+        config.hooks[key] ??= [];
+        config.hooks[key].push(parseConfig(block).hooks[key][0]);
+    }
+    if (script === runtime) stageRuntime(script, extensionPath);
+    if (text !== original.text) saveConfig(original, text, config);
+    return inspect(home, extensionPath);
+}
+
+function uninstall(home) {
+    const original = state(home);
+    const { status, script, helper, config } = original;
+    if (!status.managed) return status;
+    const newline = original.text.includes('\r\n') ? '\r\n' : '\n';
+    let text = original.text;
+    const changed = new Error('已接入的配置后来有改动，请先核对，已保留现有内容。');
+    if (text.includes(marker + 'complete' + newline)) {
+        if (!isDeepStrictEqual(targets(config.notify).callback, command(script, 'TurnComplete'))) throw changed;
+        text = replaceNotify(text, config.notify, helper, newline);
+        if (helper) config.notify = helper;
+        else delete config.notify;
+    }
+    for (const [name, key] of Object.entries(hookNames)) {
+        if (!text.includes(marker + name + newline)) continue;
+        const block = hookBlock(name, script, newline);
+        if (!text.includes(block)) throw changed;
+        const entries = config.hooks[key];
+        const index = entries.findIndex(value => isDeepStrictEqual(value, parseConfig(block).hooks[key][0]));
+        if (index < 0) throw changed;
+        text = text.replace(block, '');
+        entries.splice(index, 1);
+        if (!entries.length) delete config.hooks[key];
+        if (!Object.keys(config.hooks).length && !/^\[hooks\]/m.test(text)) delete config.hooks;
+    }
+    if (text !== original.text) saveConfig(original, text, config);
+    return inspect(home);
+}
+
+module.exports = { inspect, install, uninstall };

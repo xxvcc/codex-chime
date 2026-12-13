@@ -1,0 +1,35 @@
+{
+  "name": "codex-chime",
+  "displayName": "Codex Chime · 叮咚",
+  "description": "为 Codex 主任务、审批和提问设置独立提示音，按项目管理音量、免打扰与提醒记录。",
+  "publisher": "codex-chime-local",
+  "version": "0.2.0",
+  "private": true,
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["Other"],
+  "icon": "media/icon.png",
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "codexChime.open", "title": "打开声音设置", "category": "Codex Chime" },
+      { "command": "codexChime.history", "title": "查看提醒记录", "category": "Codex Chime" },
+      { "command": "codexChime.mute", "title": "临时静音或恢复", "category": "Codex Chime" },
+      { "command": "codexChime.check", "title": "检查 Codex 接入", "category": "Codex Chime" }
+    ]
+  },
+  "scripts": {
+    "package": "vsce package --allow-missing-repository --skip-license --out codex-chime-0.2.0.vsix"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

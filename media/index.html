@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{origin}}; style-src {{origin}}; script-src {{origin}}">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="{{media}}/panel.css">
+  <title>Codex Chime</title>
+</head>
+<body>
+<main>
+  <header>
+    <img src="{{media}}/icon.png" width="44" height="44" alt="">
+    <div class="brand"><h1>Codex Chime</h1><div id="state" aria-live="polite">正在读取设置</div></div>
+    <select id="mute" aria-label="临时静音">
+      <option value="">临时静音</option>
+      <option value="15">静音 15 分钟</option>
+      <option value="30">静音 30 分钟</option>
+      <option value="60">静音 1 小时</option>
+      <option value="0">立即恢复</option>
+    </select>
+    <label class="toggle"><input type="checkbox" id="enabled" aria-label="启用全部提醒"><span></span></label>
+  </header>
+  <nav aria-label="功能">
+    <button data-tab="sounds">声音设置</button>
+    <button data-tab="history">提醒记录</button>
+    <button data-tab="check">接入检查</button>
+  </nav>
+  <p id="error" role="alert" hidden></p>
+  <section id="sounds" hidden>
+    <div class="toolbar"><label for="scope">应用范围</label><select id="scope"></select>
+      <button class="link" id="reset" hidden>恢复继承</button>
+    </div>
+    <div class="card" id="rows"></div>
+    <p class="note" id="scopeHint"></p>
+    <p class="note">自定义音效支持 3 秒以内的 16 位 PCM WAV 文件。设置自动保存。</p>
+  </section>
+  <section id="history" hidden>
+    <div class="toolbar"><h2>最近的提醒</h2><select id="filter" aria-label="记录筛选">
+      <option value="all">全部事件</option><option value="played">已播放</option><option value="skipped">未播放</option>
+    </select></div>
+    <div class="card" id="log"></div>
+    <p class="note">本机保留最近 100 条记录，仅保存时间、项目名、事件和处理结果。</p>
+  </section>
+  <section id="check" hidden>
+    <div class="toolbar"><h2>Codex 接入</h2><button id="refresh">重新检测</button></div>
+    <div class="card" id="results"></div>
+    <p id="notice"></p>
+    <div class="actions"><button class="primary" id="install">一键接入</button><button id="uninstall">撤销接入</button></div>
+  </section>
+</main>
+<template id="eventRow">
+  <div class="event">
+    <div class="identity"><div class="glyph"></div><h2></h2></div>
+    <select class="sound"></select>
+    <div class="level"><input type="range" min="0" max="100" step="1"><output></output></div>
+    <button class="play"><i></i>试听</button>
+    <label class="toggle"><input type="checkbox"><span></span></label>
+  </div>
+</template>
+<script src="{{media}}/panel.js"></script>
+</body>
+</html>

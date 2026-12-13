@@ -1,0 +1,9 @@
+node_modules/
+*.vsix
+*.log
+.env
+.env.*
+.vscode-test/
+coverage/
+*.tmp
+*.bak

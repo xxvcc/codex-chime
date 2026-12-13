@@ -1,0 +1,14 @@
+**
+!package.json
+!README.md
+!codex-sound.ps1
+!codex-sound-approval.wav
+!codex-sound-complete.wav
+!extension.js
+!settings.js
+!integration.js
+!hooks.js
+!media/**
+!node_modules/smol-toml/package.json
+!node_modules/smol-toml/LICENSE
+!node_modules/smol-toml/dist/index.cjs
