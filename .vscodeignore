@@ -17,6 +17,8 @@
 !chime-pending.ps1
 !chime-history.ps1
 !workspace.js
+!remote-bridge.js
+!remote-inbox.js
 !activity.js
 !identity.js
 !replay.js

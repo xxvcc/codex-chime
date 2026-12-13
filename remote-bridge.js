@@ -1,0 +1,257 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID, createHash } = require('node:crypto');
+
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const rootId = /^[\da-f]{32,64}$/;
+const terminal = new Set(['complete', 'failed', 'cancelled', 'quota', 'disconnected']);
+const events = new Set([...terminal, 'question', 'approval', 'started', 'recovered']);
+const statuses = new Set(['listening', 'waiting', 'off', 'format', 'unverified', 'error', 'starting']);
+const states = new Set(['running', 'question', 'approval', 'completed', 'failed', 'cancelled']);
+const day = 86400000;
+
+function digest(parts) {
+    return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+// Keep existing UUID-indexed settings and receipt tools isolated from raw remote IDs.
+function virtualId(...parts) {
+    const hex = digest(parts);
+    return [hex.slice(0, 8), hex.slice(8, 12), '5' + hex.slice(13, 16),
+        '8' + hex.slice(17, 20), hex.slice(20, 32)].join('-');
+}
+
+function atomic(file, value) {
+    const tmp = file + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(value), 'utf8');
+    fs.renameSync(tmp, file);
+}
+
+function clientId(folder) {
+    const file = path.join(folder, 'client.json');
+    try { fs.writeFileSync(file, JSON.stringify(randomUUID()), { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const id = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!uuid.test(id)) throw new Error('Invalid Chime client ID');
+    return id;
+}
+
+function hostLabel(authority) {
+    const alias = authority?.match(/^ssh-remote\+([\w.-]{1,64})$/i)?.[1];
+    if (alias && !/^[a-f0-9]{24,}$/i.test(alias)) return 'SSH · ' + alias;
+    return 'SSH · ' + digest(authority || '').slice(0, 6);
+}
+
+function check(value) {
+    if (!value) throw new Error('Invalid Chime remote message');
+}
+
+function normalizeBatch(message, channel, at) {
+    check(message.protocol === 1 && message.sourceId === channel.sourceId && message.token === channel.token);
+    check(Number.isSafeInteger(message.now) && Number.isSafeInteger(message.seq) && message.seq >= 0);
+    check(statuses.has(message.status) && Array.isArray(message.events) && message.events.length <= 32);
+    const sourceId = channel.sourceId;
+    const localTime = value => Number.isSafeInteger(value) && value > 0 ? Math.min(at, at + value - message.now) : null;
+    function base(item) {
+        check(uuid.test(item.threadId) && uuid.test(item.turnId) && channel.roots.includes(item.projectKey));
+        const project = 'ssh:' + sourceId + '/' + item.projectKey;
+        return {
+            remote: true, sourceId, remoteSession: item.threadId, hostLabel: channel.host,
+            projectName: channel.names[channel.roots.indexOf(item.projectKey)], cwd: project,
+            threadId: virtualId(sourceId, item.threadId), turnId: virtualId(sourceId, item.threadId, item.turnId),
+            startedAt: localTime(item.startedAt), updatedAt: localTime(item.updatedAt) || at
+        };
+    }
+    function call(id) {
+        check(typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(id));
+        return virtualId(sourceId, id);
+    }
+    function ids(values = []) {
+        check(Array.isArray(values) && values.length <= 32);
+        return values.map(call);
+    }
+    const batch = message.events.map(event => {
+        check(events.has(event.kind));
+        const prompt = event.kind === 'approval' || event.kind === 'question';
+        return { ...base(event), kind: event.kind, terminal: terminal.has(event.kind),
+            callId: prompt ? call(event.callId) : '' };
+    });
+    let tasks;
+    if (message.tasks !== undefined) {
+        check(Array.isArray(message.tasks) && message.tasks.length <= 64);
+        tasks = message.tasks.map(task => {
+            check(states.has(task.status));
+            return { ...base(task), status: task.status, running: task.running === true,
+                restored: task.restored === true, lastActivity: localTime(task.lastActivity),
+                longCommand: task.longCommand === true, waitingSince: localTime(task.waitingSince),
+                remaining: Number.isSafeInteger(task.remaining) ? Math.max(0, task.remaining) : 0,
+                questionIds: ids(task.questionIds), approvalIds: ids(task.approvalIds) };
+        });
+    }
+    return { batch, tasks, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
+}
+
+async function timed(request, timeout) {
+    let timer;
+    try {
+        return await Promise.race([request, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Chime timeout')), timeout);
+        })]);
+    } finally { clearTimeout(timer); }
+}
+
+function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
+    const name = vscode.env?.remoteName;
+    if (name !== 'ssh-remote') return {
+        state: name ? { host: name, status: 'unsupported' } : undefined,
+        sync() {}, dispose() {}
+    };
+    const folder = path.join(directory, 'remote');
+    const file = path.join(folder, windowId + '.state');
+    const state = { host: '', status: 'starting', approval: 'unknown', received: 0 };
+    let channel;
+    let enabled;
+    let disposed = false;
+    let revision = 0;
+    let retryAt = 0;
+    let busy = false;
+
+    function register(active) {
+        updateWindow(active ? { sourceId: channel.sourceId, hostLabel: state.host,
+            roots: channel.roots.map(key => 'ssh:' + channel.sourceId + '/' + key),
+            names: channel.names, codex: state.codex } : null);
+    }
+
+    function receive(message) {
+        if (!enabled || !channel || disposed || !vscode.workspace.isTrusted) return { accepted: false };
+        try {
+            const at = Date.now();
+            const data = normalizeBatch(message, channel, at);
+            if (message.seq <= channel.seq) return { accepted: true };
+            if (data.tasks) channel.tasks = data.tasks;
+            const online = !['error', 'off', 'format'].includes(message.status);
+            atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks });
+            if (data.batch.length) {
+                const key = digest([windowId, channel.token, message.seq]);
+                atomic(path.join(folder, key + '.batch'), { at, events: data.batch });
+            }
+            channel.seq = message.seq;
+            state.lastHeartbeat = at;
+            state.lastRead = data.lastRead;
+            state.lastParsed = data.lastParsed;
+            state.status = message.status;
+            state.received += data.batch.length;
+            updateHealth(message);
+            register(online);
+            changed();
+            return { accepted: true };
+        } catch { return { accepted: false }; }
+    }
+
+    function updateHealth(message) {
+        state.reason = /^[a-zA-Z]{1,32}$/.test(message.reason || '') ? message.reason : '';
+        if (['off', 'installed', 'verified', 'unavailable', 'unknown'].includes(message.approval)) {
+            state.approval = message.approval;
+        }
+    }
+
+    async function connect() {
+        const id = ++revision;
+        const started = Date.now();
+        busy = true;
+        channel = undefined;
+        register(false);
+        state.status = enabled ? 'starting' : 'off';
+        const token = randomUUID();
+        const folders = vscode.workspace.workspaceFolders || [];
+        const names = folders.map(root => root.name.replace(/[\x00-\x1f]/g, '').slice(0, 64));
+        state.host = hostLabel(folders[0]?.uri.authority);
+        try {
+            fs.mkdirSync(folder, { recursive: true });
+            const result = await timed(vscode.commands.executeCommand('codexChimeRemote.connect', {
+                protocol: 1, clientId: clientId(folder), windowId, token, enabled
+            }), 12000);
+            if (disposed || revision !== id || !enabled) return;
+            if (result?.protocol !== 1) { state.status = 'incompatible'; return; }
+            updateHealth(result);
+            state.codex = result.codex === true;
+            state.version = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(result.version) ? result.version : '';
+            state.rtt = Date.now() - started;
+            state.lastHeartbeat = Date.now();
+            state.status = statuses.has(result.status) ? result.status : 'error';
+            if (state.status === 'error' && !result.sourceId) return;
+            check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
+                result.roots.every(key => rootId.test(key)));
+            channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1 };
+            register(true);
+        } catch {
+            if (id === revision && enabled) state.status = state.lastHeartbeat ? 'offline' : 'missing';
+        } finally {
+            if (!disposed && id === revision) {
+                busy = false;
+                retryAt = Date.now() + 15000;
+                changed();
+            }
+        }
+    }
+
+    const receiver = vscode.commands.registerCommand('codexChime.receiveRemote', receive);
+    const folders = vscode.workspace.onDidChangeWorkspaceFolders(() => { if (enabled) void connect(); });
+    const timer = setInterval(() => {
+        if (!enabled || busy || disposed) return;
+        if (channel && Date.now() - state.lastHeartbeat > 45000) {
+            channel = undefined;
+            register(false);
+            state.status = 'offline';
+            changed();
+        }
+        if (!channel && Date.now() > retryAt) void connect();
+    }, 5000);
+
+    return {
+        state,
+        sync(value) {
+            const active = value && vscode.workspace.isTrusted;
+            if (enabled === active) return;
+            enabled = active;
+            if (!active) fs.rmSync(file, { force: true });
+            void connect();
+        },
+        async manage(action) {
+            if (action === 'install') {
+                const selection = await vscode.window.showOpenDialog({
+                    title: 'Codex Chime Remote · VSIX', canSelectMany: false, filters: { VSIX: ['vsix'] },
+                    defaultUri: vscode.Uri.file(require('node:os').homedir())
+                });
+                if (!selection) { state.reason = 'cancelled'; return false; }
+                if (!/^codex-chime-remote-[\d.]+\.vsix$/i.test(path.basename(selection[0].fsPath))) return false;
+                await vscode.commands.executeCommand('workbench.extensions.installExtension', selection[0]);
+            }
+            if (action === 'install' || action === 'retry') {
+                await connect();
+                return !!channel;
+            }
+            if (!channel || !enabled || !['test', 'installHook', 'removeHook'].includes(action)) return false;
+            const active = channel;
+            const before = active.seq;
+            const reply = await timed(vscode.commands.executeCommand('codexChimeRemote.manage',
+                { token: active.token, action }), action === 'test' ? 10000 : 180000);
+            if (action === 'test' && reply?.ok) {
+                for (let attempt = 0; attempt < 50 && channel === active && before === active.seq; attempt++) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                return channel === active && active.seq !== before;
+            }
+            if (reply?.reason) updateHealth(reply);
+            return reply?.ok === true;
+        },
+        dispose() {
+            disposed = true;
+            clearInterval(timer);
+            receiver.dispose();
+            folders.dispose();
+        }
+    };
+}
+
+module.exports = { remoteBridge, normalizeBatch, virtualId, digest, atomic, day };

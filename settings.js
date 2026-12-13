@@ -93,6 +93,7 @@ function isLocalWave(file) {
 
 function validProject(project) {
     const folder = project?.path;
+    if (typeof folder === 'string' && /^ssh:[a-f0-9-]{36}\/[a-f0-9]{32,64}$/.test(folder)) return true;
     return typeof folder === 'string' && path.win32.isAbsolute(folder) && !/[\x00-\x1f]/.test(folder);
 }
 
@@ -116,6 +117,7 @@ function loadSettings(directory) {
     const entries = Array.isArray(original) ? original : [];
     const projects = entries.filter(validProject).map(project => ({
         path: project.path,
+        ...(project.path.startsWith('ssh:') && { label: cleanName(project.label) }),
         displayName: cleanName(project.displayName),
         color: typeof project.color === 'string' && /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
         spokenName: cleanName(project.spokenName),
@@ -191,7 +193,7 @@ function history(directory, references) {
             const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
                 const item = { at, event, project, reason, durationMs, source };
-                if (['log', 'hook', 'notify', 'repeat'].includes(trigger)) item.trigger = trigger;
+                if (['log', 'hook', 'notify', 'repeat', 'remote'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };

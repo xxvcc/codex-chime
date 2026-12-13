@@ -1,5 +1,6 @@
 {
-  "description": "Hear when Codex finishes or needs a reply. Track tasks across VS Code windows with project sounds, offline speech and desktop alerts on Windows.",
+  "description": "Codex alerts and task tracking across local and Remote-SSH projects. Windows sounds, speech and desktop notifications. Remote workspaces require Codex Chime Remote.",
+  "switchTask": "Switch Codex conversation",
   "open": "Sound settings",
   "rules": "Notification rules",
   "history": "Notification history",

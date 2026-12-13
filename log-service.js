@@ -5,7 +5,8 @@ const { createHash } = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createMonitor } = require('./session-monitor');
 const { signals, readSettings } = require('./settings');
-const { registrations, routeFor } = require('./workspace');
+const { registrations, routeFor, remoteRoute } = require('./workspace');
+const { remoteInbox } = require('./remote-inbox');
 const { projectRule } = require('./live');
 const { completionGroups, stalledTasks } = require('./activity');
 
@@ -91,23 +92,31 @@ async function dispatch({ directory, powershell, extensionPath }, event) {
     if ((event.terminal || event.kind === 'question' || event.kind === 'complete') && alreadyHandled(directory, event)) return;
     const settings = readSettings(directory);
     const prefs = settings.sessions[threadId];
-    const route = routeFor(registrations(directory), threadId, cwd, '', prefs?.binding);
+    const owners = registrations(directory);
+    const route = event.remote ? remoteRoute(owners, event, '')
+        : routeFor(owners, threadId, cwd, '', prefs?.binding);
     const profile = event.kind === 'allDone' ? settings : projectRule(settings, route.project, cwd) || settings;
     let kind = event.kind;
     if (!profile.events[kind].enabled) {
         if (event.terminal && (kind === 'disconnected' || kind === 'quota')) kind = 'failed';
         else if (!['question', 'complete', 'failed'].includes(kind)) return;
     }
-    const payload = kind !== 'question' ? {
+    const payload = kind !== 'question' && kind !== 'approval' ? {
         type: 'agent-turn-complete', 'thread-id': threadId, 'turn-id': turnId, cwd, route,
         'last-assistant-message': event.summary, terminal: event.terminal,
         counts: event.counts, activityAt: event.activityAt
     } : {
         session_id: threadId, turn_id: turnId, tool_use_id: callId,
-        tool_name: event.toolName, hook_event_name: 'PreToolUse', cwd, route
+        tool_name: event.toolName, hook_event_name: kind === 'approval' ? 'PermissionRequest' : 'PreToolUse', cwd, route
     };
+    if (event.remote) {
+        const label = [profile.displayName || event.projectName, event.hostLabel].filter(Boolean).join(' · ');
+        Object.assign(route, { label, remoteLabel: label, turnId });
+        Object.assign(payload, { remote: true, sourceId: event.sourceId, remoteLabel: label,
+            durationMs: Math.max(0, event.updatedAt - event.startedAt) });
+    }
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(extensionPath, 'codex-sound.ps1'),
-        '-Signal', signals[kind], '-FromLog'];
+        '-Signal', signals[kind], event.remote ? '-FromRemote' : '-FromLog'];
     return new Promise((resolve, reject) => {
         const child = childProcess.execFile(powershell, args, {
             windowsHide: true, timeout: 10000, env: { ...process.env, CODEX_HOME: path.dirname(directory) }
@@ -132,16 +141,41 @@ function logService(options) {
     let summarize = false;
     let publish;
     const pending = new Set();
+    const inbox = remoteInbox(directory);
+    let remoteTasks = [];
+
+    function plan(events) {
+        if (!summarize) return events;
+        const { sessions } = readSettings(directory);
+        const allowed = item => {
+            const pref = sessions[item.threadId];
+            const round = createHash('sha256').update(String(item.turnId)).digest('hex');
+            return pref?.mutedTurn !== round && !(pref?.muteUntil > Date.now());
+        };
+        const included = events.filter(item => allowed(item) || !['started', 'complete'].includes(item.kind));
+        const suppressed = events.filter(item => !allowed(item) && ['started', 'complete'].includes(item.kind));
+        return [...groups.observe(included, [...tasks, ...remoteTasks].filter(allowed), true), ...suppressed];
+    }
+
+    function poll() {
+        if (!leader) return;
+        const result = inbox.scan(enabled);
+        if (!result.changed && !result.events.length) return;
+        remoteTasks = result.tasks;
+        const planned = plan(result.events);
+        changed();
+        for (const event of planned) schedule(event, monitor);
+    }
 
     function schedule(event, current) {
         // Give an existing native handler first choice of workspace and summary.
-        const delay = connection()[event.kind] ? 1300 : 0;
-        pending.add(event);
+        const delay = !event.remote && connection()[event.kind] ? 1300 : 0;
+        if (!event.remote) pending.add(event);
         const timer = setTimeout(() => {
             timers.delete(timer);
             dispatch(options, event).then(() => {
                 pending.delete(event);
-                if (current === monitor) publish(current.checkpoint(pending));
+                if (!event.remote && current === monitor) publish(current.checkpoint(pending));
             }, () => {
                 pending.delete(event);
                 if (current === monitor) update('error');
@@ -184,7 +218,7 @@ function logService(options) {
                 if (current !== monitor) return;
                 if (dirty || events.length) {
                     dirty = false;
-                    const planned = groups.observe(events, tasks, summarize);
+                    const planned = plan(events);
                     if (events.length) lastEvent = Date.now();
                     changed();
                     for (const event of planned) schedule(event, current);
@@ -222,21 +256,28 @@ function logService(options) {
         changed();
     });
     return {
+        poll,
         sync(value, allDone = false) {
             enabled = value;
             if (summarize && !allDone) groups = completionGroups();
             summarize = allDone;
             if (enabled) start();
             else if (status !== 'off') stop();
-            return { leader, monitor: { ...health, status, lastEvent }, tasks, finishes: groups.finishes };
+            return { leader, monitor: { ...health, status, lastEvent },
+                tasks: enabled ? [...tasks, ...remoteTasks] : [], finishes: groups.finishes };
         },
         checkIdle(snapshot, settings) {
-            if (!leader || !monitor || status !== 'listening') return;
+            if (!leader || !monitor) return;
             const enabledFor = (task, route) => {
                 const profile = projectRule(settings, route.project, task.cwd) || settings;
                 return profile.events.stalled.enabled;
             };
-            for (const event of stalledTasks(tasks, snapshot, reported, enabledFor)) schedule(event, monitor);
+            const watching = status === 'listening' ? tasks : [];
+            const online = remoteTasks.filter(task => task.online);
+            for (const event of stalledTasks([...watching, ...online], snapshot, reported, enabledFor)) {
+                const remote = online.find(task => task.threadId === event.threadId);
+                schedule(remote ? { ...remote, ...event } : event, monitor);
+            }
         },
         dispose() {
             leader = false;

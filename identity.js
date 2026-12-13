@@ -83,6 +83,8 @@ function sessionPreferences(source) {
         const item = {};
         if (typeof value.alias === 'string') item.alias = value.alias.replace(/[\x00-\x1f]/g, '').trim().slice(0, 60);
         if (value.pinned === true) item.pinned = true;
+        if (Number.isSafeInteger(value.muteUntil) && value.muteUntil > Date.now()) item.muteUntil = value.muteUntil;
+        if (typeof value.mutedTurn === 'string' && value.mutedTurn.length <= 160) item.mutedTurn = value.mutedTurn;
         if (typeof value.dismissed === 'string') item.dismissed = value.dismissed.slice(0, 64);
         if (uuid.test(value.binding?.windowId) && typeof value.binding.project === 'string') {
             item.binding = { windowId: value.binding.windowId, project: value.binding.project };

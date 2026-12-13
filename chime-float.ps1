@@ -297,9 +297,15 @@ function New-ChimeTaskMenu($Task) {
     $labels = [ordered]@{
         pin = if ($Task.pinned) { @('取消置顶会话', 'Unpin conversation') } else { @('置顶会话', 'Pin conversation') }
         rename = @('设置会话别名', 'Set conversation alias')
-        bind = @('绑定项目窗口', 'Bind to a project window')
     }
+    if (-not $Task.hostLabel) { $labels.bind = @('绑定项目窗口', 'Bind to a project window') }
     if ($Task.bound) { $labels.unbind = @('解除绑定', 'Remove binding') }
+    if ($Task.muted) {
+        $labels.unmute = @('恢复完成提醒', 'Resume completion alerts')
+    } else {
+        $labels.muteTurn = @('本轮完成静音', 'Mute completion this turn')
+        $labels.mute30 = @('完成静音 30 分钟', 'Mute completions for 30 minutes')
+    }
     $labels.dismiss = if ($Task.hidden) { @('恢复本轮', 'Restore this turn') } else { @('本轮收起', 'Dismiss this turn') }
     foreach ($key in $labels.Keys) {
         $item = [Windows.Controls.MenuItem]::new()
@@ -331,6 +337,7 @@ function New-ChimeRow($Task, $Status) {
 '@)
     $row.Tag = $Task
     $title = [string]$Task.project
+    if ($Task.hostLabel -and -not $options.grouped) { $title += " · $($Task.hostLabel)" }
     if ($Task.title -and $Task.title -ne $Task.project) {
         $title = if ($options.grouped) { $Task.title } else { "$title · $($Task.title)" }
     }
@@ -340,6 +347,10 @@ function New-ChimeRow($Task, $Status) {
         $row.FindName('Open').BorderBrush = $Task.color
         $row.FindName('Open').BorderThickness = '3,0,0,0'
     }
+    if ($Task.reviewing) {
+        $review = if ($english) { 'Reviewing approval' } else { '审批复核中' }
+        $Status = if ($Task.pendingCount) { "$Status · $review" } else { $review }
+    }
     if ($Task.pendingCount -gt 1) { $Status += " ×$($Task.pendingCount)" }
     if ($Task.remaining -gt 1) {
         $Status += if ($english) { " · $($Task.remaining) questions" } else { " · 剩 $($Task.remaining) 题" }
@@ -347,9 +358,12 @@ function New-ChimeRow($Task, $Status) {
     if ($Task.running -and $Task.status -ne 'running') {
         $Status += if ($english) { ' · Running' } else { ' · 运行中' }
     }
-    if ($Task.stale) {
+    if ($Task.offline) {
+        $Status = if ($english) { 'SSH offline · Unconfirmed' } else { 'SSH 离线 · 待确认' }
+    } elseif ($Task.stale) {
         $Status += if ($english) { ' · Check' } else { ' · 待核实' }
     }
+    if ($Task.muted) { $Status += if ($english) { ' · Completions muted' } else { ' · 完成静音' } }
     $row.FindName('Status').Text = $Status
     $row.FindName('Status').Foreground = $colors[$Task.status]
     $open = $row.FindName('Open')
@@ -389,7 +403,7 @@ function Update-ChimeRows($Snapshot) {
         if (-not $task.id -or -not $task.status -or -not $labels.ContainsKey($task.status)) { continue }
         $waiting = if ($null -ne $task.pendingCount) { [int]$task.pendingCount }
                    else { [int]($task.status -in @('approval', 'question')) }
-        if (-not $task.stale -and ($task.running -or $task.status -eq 'running')) { $running++ }
+        if (-not $task.stale -and -not $task.offline -and ($task.running -or $task.status -eq 'running')) { $running++ }
         $pending += $waiting
         if ($options.waiting -and -not $waiting) { continue }
         if ($task.hidden -and -not $options.reveal) { continue }
@@ -399,7 +413,7 @@ function Update-ChimeRows($Snapshot) {
             if ($expiry -le $now) { continue }
             $script:nextArchive = [Math]::Min($nextArchive, $expiry)
         }
-        if ("$($task.project) $($task.title)".IndexOf($filter, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        if ("$($task.project) $($task.title) $($task.hostLabel)".IndexOf($filter, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         $visible.Add($task)
     }
     $summary = $window.FindName('Summary')
@@ -417,7 +431,9 @@ function Update-ChimeRows($Snapshot) {
         }
         foreach ($group in $groups.GetEnumerator()) {
             $caption = [Windows.Controls.TextBlock]::new()
-            $caption.Text = "$($group.Value[0].project) · $($group.Value.Count)"
+            $caption.Text = [string]$group.Value[0].project
+            if ($group.Value[0].hostLabel) { $caption.Text += " · $($group.Value[0].hostLabel)" }
+            $caption.Text += " · $($group.Value.Count)"
             $caption.TextTrimming = 'CharacterEllipsis'
             $caption.Foreground = '#85C9FF'
             $caption.Margin = '8,7,7,2'

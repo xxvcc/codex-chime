@@ -1,0 +1,41 @@
+{
+  "name": "codex-chime-remote",
+  "displayName": "Codex Chime Remote · 远程采集器",
+  "description": "Send scoped Codex events from Linux Remote-SSH workspaces to Codex Chime on Windows.",
+  "publisher": "Longlan",
+  "version": "1.2.0",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://github.com/xxvcc/codex-chime#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xxvcc/codex-chime.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xxvcc/codex-chime/issues"
+  },
+  "icon": "media/icon.png",
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["AI", "Other"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "main": "./extension.js",
+  "activationEvents": ["onCommand:codexChimeRemote.connect", "onCommand:codexChimeRemote.manage"],
+  "contributes": {
+    "configuration": {
+      "title": "Codex Chime Remote",
+      "properties": {
+        "codexChimeRemote.codexHome": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Absolute Linux Codex home directory on this SSH host. Leave empty to use `$CODEX_HOME` or `~/.codex`. Reload this window after changing the directory. 远程 Codex 数据目录，修改后请重新加载窗口。"
+        }
+      }
+    }
+  },
+  "dependencies": { "smol-toml": "1.9.1" }
+}

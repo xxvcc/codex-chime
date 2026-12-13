@@ -19,6 +19,12 @@ function Remove-ChimeHistoryItem($Item) {
                 toolNameHash = $notice.toolNameHash
                 route = @{session = $notice.route.session; project = $notice.route.project}
             }
+            if ($notice.approvalDelay) { $pending.approvalDelay = $notice.approvalDelay }
+            if ($notice.route.remote) {
+                $pending.route.remote = $true
+                $pending.route.sourceId = $notice.route.sourceId
+                $pending.route.remoteLabel = $notice.route.remoteLabel
+            }
             $temp = "$file.pending.tmp"
             try {
                 [IO.File]::WriteAllText($temp, (ConvertTo-Json $pending -Compress -Depth 4))

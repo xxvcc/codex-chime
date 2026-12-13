@@ -110,9 +110,12 @@ try {
         [Console]::SetOut($stdout)
     }
     $actions = @($writer.ToString().Trim().Split([char]10) | ConvertFrom-Json)
-    if (($actions.action -join ',') -ne 'pin,rename,bind,unbind,dismiss' -or $actions[0].id -ne $tasks[1].id) {
+    if (($actions.action -join ',') -ne 'pin,rename,bind,unbind,muteTurn,mute30,dismiss' -or $actions[0].id -ne $tasks[1].id) {
         throw 'Session menu actions or ids incorrect'
     }
+    $remoteMenu = New-ChimeTaskMenu @{hostLabel='SSH demo'; muted=$true}
+    $remoteActions = $remoteMenu.Items | ForEach-Object { $_.Tag.action }
+    if ($remoteActions -contains 'bind' -or $remoteActions -notcontains 'unmute') { throw 'Remote menu actions' }
     $query.Text = 'PAYMENT'
     if ($rows.Children.Count -ne 1 -or $rows.Children[0].Tag.id -ne $tasks[1].id) { throw 'Title search failed' }
     Click-ChimeButton $window.FindName('Clear')

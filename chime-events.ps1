@@ -19,10 +19,12 @@ function Publish-ChimeFile([string]$Temporary, [string]$Destination) {
 }
 
 function Get-ChimeDigest {
-    param([string]$Key)
+    param([string]$Key, [switch]$Hex)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Key)))
+        $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Key))
+        if ($Hex) { return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant() }
+        return [Convert]::ToBase64String($bytes)
     } finally { $sha.Dispose() }
 }
 
@@ -257,6 +259,23 @@ function Get-ChimeTurnState {
     return $state
 }
 
+# A missing snapshot or disconnected collector leaves remote requests unconfirmed.
+# Only an online snapshot can establish either resolution or a pending reminder.
+function Get-ChimeRemoteTask($Route) {
+    $live = Read-ChimeLive -Remote
+    $task = $live.remoteState.($Route.session)
+    if ($task.online -eq $true) { return $task }
+}
+
+function Get-ChimeRemotePrompt($Notice, $Kind) {
+    $task = Get-ChimeRemoteTask $Notice.route
+    if (-not $task -or -not $Notice.tool_use_id) { return 'offline' }
+    $field = if ($Kind -eq 'question') { 'questionIds' } else { 'approvalIds' }
+    if ($null -eq $task.$field) { return 'offline' }
+    if ($task.$field -ccontains $Notice.tool_use_id) { return 'pending' }
+    return 'resolved'
+}
+
 function Get-ChimeNoticeState($Notice) {
     $path = Get-ChimeSessionPath $Notice.session_id
     $nameHash = $Notice.toolNameHash
@@ -268,6 +287,7 @@ function Get-ChimeNoticeState($Notice) {
 
 function Test-ChimeResolved {
     param($Notice)
+    if ($Notice.route.remote) { return (Get-ChimeRemotePrompt $Notice $Notice.kind) -eq 'resolved' }
     if (-not $Notice.session_id -or -not $Notice.turn_id) { return $false }
     try {
         $state = Get-ChimeNoticeState $Notice
@@ -281,6 +301,7 @@ function Test-ChimeResolved {
 
 function Test-ChimePending {
     param($Notification, [string]$Kind)
+    if ($Notification.route.remote) { return (Get-ChimeRemotePrompt $Notification $Kind) -eq 'pending' }
     $state = Get-ChimeNoticeState $Notification
     if ($Kind -eq 'approval') { return $state.approval }
     if ($Notification.tool_use_id) { return $state.questions.ContainsKey($Notification.tool_use_id) }

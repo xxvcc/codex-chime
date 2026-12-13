@@ -19,6 +19,7 @@
     <div class="brand">
       <h1>Codex Chime</h1>
       <div id="state" aria-live="polite">…</div>
+      <button id="host" class="link" hidden></button>
     </div>
     <div class="controls">
       <button id="presentation" data-text="presentation"></button>
@@ -237,6 +238,7 @@
     </div>
     <div class="taskTools">
       <input id="searchTasks" type="search" data-label="searchTasks">
+      <select id="hostFilter" data-label="hostFilter" hidden></select>
       <select id="liveFilter" data-label="liveFilter"></select>
       <label><input type="checkbox" id="groupTasks"><span data-text="groupTasks"></span></label>
     </div>
@@ -247,6 +249,10 @@
     </div>
     <div class="card" id="liveTasks"></div>
     <p class="openResult" id="openLiveResult" role="status"></p>
+    <div id="lastAlert" hidden>
+      <div class="toolbar"><h2 data-text="lastAlert"></h2></div>
+      <div class="card" id="lastDelivery"></div>
+    </div>
     <div class="toolbar">
       <h2 data-text="recent"></h2>
       <button id="readAll" data-text="readAll"></button>
@@ -263,6 +269,7 @@
       <div class="card stats" id="stats" role="group" data-label="filter">
         <button data-filter="all"><span data-text="all"></span><strong></strong></button>
         <button data-filter="played"><span data-text="played"></span><strong></strong></button>
+        <button data-filter="processing"><span data-text="channelPending"></span><strong></strong></button>
         <button data-filter="skipped"><span data-text="skipped"></span><strong></strong></button>
       </div>
       <div class="card" id="log"></div>
@@ -271,8 +278,37 @@
     <p class="note" data-text="privacy"></p>
   </section>
   <section id="check" hidden>
+    <div id="remote" hidden>
+      <div class="toolbar">
+        <h2 id="remoteTitle"></h2>
+        <button data-remote="retry" data-text="refresh"></button>
+      </div>
+      <div class="card">
+        <div class="remoteStatus">
+          <strong data-text="collector"></strong>
+          <span class="indicator" id="remoteStatus" role="status"></span>
+          <p class="note" id="remoteInfo"></p>
+          <p class="note" id="remoteHint"></p>
+          <div class="actions">
+            <button class="primary" data-remote="install" data-text="installRemote"></button>
+            <button data-remote="test" data-text="testRemote"></button>
+          </div>
+        </div>
+        <div id="remoteEvents"></div>
+        <div class="remoteStatus" id="remoteHooks">
+          <strong data-text="remoteHook"></strong>
+          <span class="indicator" id="remoteHookStatus"></span>
+          <p class="note" id="remoteHookHint"></p>
+          <div class="actions">
+            <button data-remote="installHook" data-text="addRemoteHook"></button>
+            <button data-remote="removeHook" data-text="removeRemoteHook"></button>
+          </div>
+        </div>
+      </div>
+      <p class="note" id="remoteResult" role="status"></p>
+    </div>
     <div class="toolbar">
-      <h2 data-text="connection"></h2>
+      <h2 id="integrationTitle" data-text="connection"></h2>
       <button id="refresh" data-text="refresh"></button>
     </div>
     <div class="card">

@@ -2,6 +2,7 @@ param(
     [string]$Signal,
     [string]$EventJson,
     [switch]$FromLog,
+    [switch]$FromRemote,
     [switch]$Preview,
     [string]$Project
 )
@@ -111,10 +112,26 @@ function Get-ChimeFinishCounts($Notification) {
 . (Join-Path $PSScriptRoot 'chime-audio.ps1')
 . (Join-Path $PSScriptRoot 'chime-modes.ps1')
 
+# The Windows extension constructs the route, including the source-specific session ID.
+# Never accept a remote marker supplied by native notify/Hook input as a local log exemption.
+function Test-ChimeRemoteEvent($Notification, [string]$Kind) {
+    $route = $Notification.route
+    $source = $Notification.sourceId
+    if ($Notification.remote -ne $true -or $route.remote -ne $true -or
+        -not (Test-ChimeRouteId $source) -or $route.sourceId -cne $source -or
+        $route.project -cnotlike "ssh:$source/*" -or -not (Test-ChimeRouteId $route.session)) { return $false }
+    if ($Kind -in @('approval','question')) {
+        return $route.session -ceq $Notification.session_id -and (Test-ChimeRouteId $Notification.turn_id) -and
+            (Test-ChimeRouteId $Notification.tool_use_id)
+    }
+    return $route.session -ceq $Notification.'thread-id' -and (Test-ChimeRouteId $Notification.'turn-id')
+}
+
 function Invoke-ChimeEvent {
     param($Notification, [string]$Kind, [string]$Directory)
 
     $settings = Read-ChimePolicy
+    $delivery.approvalDelay = $settings.approvalDelay
     # A nested project may have its own sounds inside the originating workspace.
     $ruleDirectory = $Directory
     $cwd = ([string]$Notification.cwd).Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
@@ -123,7 +140,13 @@ function Invoke-ChimeEvent {
     }
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
-        if ($Kind -eq 'complete') {
+        if ($Kind -eq 'complete' -and $FromRemote) {
+            # The collector has already validated the main turn. Its rollout exists only on Linux.
+            $task = Get-ChimeRemoteTask $delivery.route
+            if (-not $task) { return 'expired' }
+            if ($task.turnId -ceq $Notification.'turn-id' -and $task.questionIds.Count) { return 'pending' }
+            $delivery.durationMs = $Notification.durationMs
+        } elseif ($Kind -eq 'complete') {
             $skipReason = 'unknown'
             $path = $null
             if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
@@ -140,7 +163,7 @@ function Invoke-ChimeEvent {
         } elseif ($Kind -in @('approval','question','timeout')) {
             if (-not $Notification -or -not ($Notification.session_id -or $Notification.tool_use_id -or
                 $Notification.tool_name -or $Notification.tool_input)) { return 'invalid' }
-            if (-not $FromLog -and -not $repeat -and $Notification.session_id) {
+            if (-not $FromRemote -and -not $FromLog -and -not $repeat -and $Notification.session_id) {
                 $origin = @{ type = 'agent-turn-complete'; 'thread-id' = $Notification.session_id }
                 $skipReason = 'unknown'
                 if (-not (Test-CodexMainTurn $origin ([ref]$skipReason)) -and $skipReason -eq 'child') { return 'child' }
@@ -155,7 +178,7 @@ function Invoke-ChimeEvent {
             }
             if (-not (Register-ChimePrompt $Notification $promptKind $repeat)) { return 'duplicate' }
         } else {
-            if (-not $FromLog -or -not $Notification.'turn-id' -or -not $Notification.'thread-id') { return 'invalid' }
+            if (-not ($FromLog -or $FromRemote) -or -not $Notification.'turn-id' -or -not $Notification.'thread-id') { return 'invalid' }
             if ($Kind -eq 'allDone') { $delivery.counts = $Notification.counts }
         }
         if ($Kind -eq 'allDone' -and -not (Test-ChimeCounts $delivery.counts)) { return 'invalid' }
@@ -163,8 +186,11 @@ function Invoke-ChimeEvent {
             ($Kind -in @('disconnected','quota') -and $Notification.terminal -eq $true)) {
             if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
         }
-        if ($Kind -eq 'complete' -and $settings.minSeconds -gt 0 -and $null -ne $state.duration -and
-            $state.duration -ge 0 -and $state.duration -lt 1000 * $settings.minSeconds) { return 'short' }
+        if ($Kind -eq 'complete') {
+            if (Test-ChimeSessionMuted $settings $Notification.'thread-id' $Notification.'turn-id') { return 'muted' }
+            if ($settings.minSeconds -gt 0 -and $null -ne $delivery.durationMs -and
+                $delivery.durationMs -ge 0 -and $delivery.durationMs -lt 1000 * $settings.minSeconds) { return 'short' }
+        }
     }
     if ($Kind -eq 'allDone') {
         $ruleDirectory = $Directory = ''
@@ -176,7 +202,8 @@ function Invoke-ChimeEvent {
     $profile = Get-ChimeProfile $settings $ruleDirectory
     $delivery.ruleDirectory = $ruleDirectory
     $rule = Get-ChimeRule $settings $profile $Kind $Notification.kind
-    if ($profile.displayName) { $delivery.label = $profile.displayName }
+    # Remote labels already combine the project override and local SSH alias.
+    if ($profile.displayName -and -not $delivery.route.hostLabel) { $delivery.label = $profile.displayName }
     if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
     if (-not $Preview) {
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
@@ -237,7 +264,7 @@ switch ($Signal) {
 $notification = $null
 if (-not $Preview) {
     # Existing PreToolUse and PermissionRequest hooks invoke the same command.
-    if (($FromLog -or $kind -ne 'complete') -and -not $EventJson -and [Console]::IsInputRedirected) {
+    if (($FromLog -or $FromRemote -or $kind -ne 'complete') -and -not $EventJson -and [Console]::IsInputRedirected) {
         $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
         $read = $reader.ReadToEndAsync()
         if (-not $read.Wait(2000)) { return }
@@ -256,7 +283,14 @@ if (-not $Preview) {
         $kind = 'timeout'
     }
     $Project = [string]$notification.cwd
-    if ($FromLog) {
+    if ($FromRemote) {
+        if ($FromLog -or $Signal -eq 'Repeat' -or -not (Test-ChimeRemoteEvent $notification $kind)) { return }
+        $delivery.route = $notification.route
+        $delivery.route | Add-Member -NotePropertyName id -NotePropertyValue $delivery.id -Force
+        $delivery.route | Add-Member -NotePropertyName remoteLabel -NotePropertyValue $notification.remoteLabel -Force
+        $Project = $delivery.route.project
+        Refresh-ChimeRouteFocus $delivery.route
+    } elseif ($FromLog) {
         if ($kind -in @('approval','timeout') -or -not $notification.route) { return }
         $delivery.route = $notification.route
         $delivery.route.id = $delivery.id
@@ -273,8 +307,12 @@ if (-not $Preview) {
         $Project = $delivery.route.project
     }
 }
-$Project = $Project.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
-$delivery.label = [IO.Path]::GetFileName($Project)
+if ($delivery.route.remote -or $Project -like 'ssh:*') {
+    $delivery.label = $delivery.route.remoteLabel
+} else {
+    $Project = $Project.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
+    $delivery.label = [IO.Path]::GetFileName($Project)
+}
 
 try {
     $reason = Invoke-ChimeEvent $notification $kind $Project
@@ -283,7 +321,7 @@ try {
     $reason = 'error'
 }
 if (-not $Preview -and $reason) {
-    if ($FromLog -and $reason -eq 'duplicate') { return }
+    if (($FromLog -or $FromRemote) -and $reason -eq 'duplicate') { return }
     if ($delivery.kind) { $kind = $delivery.kind }
     try {
         $entry = [ordered]@{
@@ -292,7 +330,7 @@ if (-not $Preview -and $reason) {
             event = $kind
             project = $delivery.label
             source = $delivery.route.source
-            trigger = if ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
+            trigger = if ($FromRemote) { 'remote' } elseif ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
@@ -314,6 +352,7 @@ if (-not $Preview -and $reason) {
                     Get-ChimeDigest $notification.tool_name
                 }
             }
+            if ($kind -eq 'approval') { $reference.approvalDelay = $delivery.approvalDelay }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))
         }
         [void](Add-ChimeEntry 'history.jsonl' (ConvertTo-Json -InputObject $entry -Compress))

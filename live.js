@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { registrations, routeFor } = require('./workspace');
+const { registrations, routeFor, remoteRoute } = require('./workspace');
 const { titles } = require('./identity');
 const { createHash } = require('node:crypto');
 
@@ -29,13 +29,33 @@ function snapshot(directory, live, settings, entries, references) {
     const routes = {};
     const byThread = new Map();
     const requests = new Map();
+    const remoteState = {};
+    const review = new Map();
+    let reviewAt = null;
+    function reviewing(thread, since, delay) {
+        const due = since + 1000 * delay;
+        if (!delay || !since || due <= Date.now()) return false;
+        reviewAt = Math.min(reviewAt || due, due);
+        review.set(thread, (review.get(thread) || 0) + 1);
+        return true;
+    }
     for (const item of live.tasks) {
         const { threadId, startedAt, updatedAt, status } = item;
-        const route = routeFor(owners, threadId, item.cwd, threadId, settings.sessions?.[threadId]?.binding);
+        const route = item.remote ? remoteRoute(owners, item, threadId)
+            : routeFor(owners, threadId, item.cwd, threadId, settings.sessions?.[threadId]?.binding);
         rows.set(threadId, { id: threadId, startedAt, updatedAt, status, unread: false });
         routes[threadId] = route;
         byThread.set(threadId, item);
         requests.set(threadId, new Map((item.questionIds || []).map(key => ['question/' + key, item.waitingSince || startedAt])));
+        if (item.remote) {
+            const { turnId, status, online, questionIds, approvalIds } = item;
+            remoteState[threadId] = { turnId, status, online, questionIds, approvalIds };
+            for (const key of approvalIds) {
+                if (!reviewing(threadId, item.waitingSince, settings.approvalDelay)) {
+                    requests.get(threadId).set('approval/' + key, item.waitingSince || startedAt);
+                }
+            }
+        }
     }
     const matched = new Set();
     for (const entry of entries) {
@@ -44,12 +64,16 @@ function snapshot(directory, live, settings, entries, references) {
         const thread = ref.route.session || entry.id;
         const current = byThread.get(thread);
         const sameTurn = current && ref.turn_id === current.turnId;
+        if (ref.route.remote && !current?.remote) continue;
+        if (entry.pending && entry.event === 'approval' && !ref.route.remote &&
+            reviewing(thread, entry.at, ref.approvalDelay ?? settings.approvalDelay)) continue;
         const waiting = entry.pending && (!current || sameTurn || entry.at >= current.startedAt ||
             (entry.event === 'question' && current.questionIds?.includes(ref.tool_use_id)));
         const completion = sameTurn && ((entry.event === 'complete' && current.status === 'completed') ||
             (['failed', 'disconnected', 'quota'].includes(entry.event) && current.status === 'failed') ||
             (entry.event === 'cancelled' && current.status === 'cancelled'));
         if (!waiting && !completion) continue;
+        if (waiting && current?.remote && !requests.get(thread).has(entry.event + '/' + ref.tool_use_id)) continue;
         if (waiting && sameTurn && ['completed', 'failed', 'cancelled'].includes(current.status)) continue;
         if (waiting) {
             if (!requests.has(thread)) requests.set(thread, new Map());
@@ -65,7 +89,7 @@ function snapshot(directory, live, settings, entries, references) {
         const preference = settings.sessions?.[thread];
         const existing = routes[thread] || routeFor(owners, thread, ref.route.project, id, preference?.binding);
         const valid = owners.some(owner => owner.windowId === ref.route.windowId && owner.roots.includes(ref.route.project));
-        const route = valid && existing.source !== 'manual' && entry.trigger !== 'log' ? ref.route : existing;
+        const route = valid && !current?.remote && existing.source !== 'manual' && entry.trigger !== 'log' ? ref.route : existing;
         delete routes[thread];
         routes[id] = { ...route, id };
         rows.set(thread, {
@@ -79,7 +103,11 @@ function snapshot(directory, live, settings, entries, references) {
         const preference = settings.sessions?.[thread];
         const profile = projectRule(settings, route.project || '', current?.cwd);
         const projectName = path.win32.basename(route.project || '');
-        row.project = profile?.displayName || projectName || row.project || 'Codex';
+        row.project = profile?.displayName || current?.projectName || projectName || row.project || 'Codex';
+        if (current?.remote) {
+            row.hostLabel = current.hostLabel;
+            row.offline = !current.online;
+        }
         row.color = profile?.color || '';
         row.projectKey = createHash('sha256').update((route.project || row.project).toLowerCase()).digest('hex').slice(0, 16);
         row.title = preference?.alias || names.get(thread) || '';
@@ -87,19 +115,23 @@ function snapshot(directory, live, settings, entries, references) {
         row.bound = !!preference?.binding;
         const pending = requests.get(thread);
         row.pendingCount = pending?.size || 0;
+        row.reviewing = review.get(thread) || 0;
+        if (pending && [...pending.keys()].some(key => key.startsWith('approval/'))) row.status = 'approval';
         row.waitingSince = row.pendingCount ? Math.min(...pending.values()) : null;
         row.remaining = current?.remaining || 0;
         row.running = current?.running ?? row.status === 'running';
         row.lastActivity = current?.lastActivity || row.updatedAt;
-        row.stale = row.running && !row.pendingCount && (current?.restored === true || (settings.idleMinutes > 0 &&
+        row.longCommand = !!current?.longCommand;
+        row.stale = row.running && !row.pendingCount && !row.reviewing && !row.offline && (current?.restored === true || (settings.idleMinutes > 0 &&
             Date.now() - row.lastActivity >= settings.idleMinutes * 60000));
         row.pinned = preference?.pinned === true;
         row.round = createHash('sha256').update(String(current?.turnId || references.get(row.id)?.turn_id || row.id)).digest('hex');
+        row.muted = preference?.muteUntil > Date.now() || preference?.mutedTurn === row.round;
         row.hidden = preference?.dismissed === row.round;
     }
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
         Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
-    return { owner: process.pid, monitor: live.monitor, tasks, routes, finishes: live.finishes || [], language: settings.language,
+    return { owner: process.pid, monitor: live.monitor, tasks, routes, remoteState, reviewAt, finishes: live.finishes || [], language: settings.language,
         floating: settings.floating === true && !settings.presentation };
 }
 
@@ -161,7 +193,7 @@ function floatingPanel({ directory, powershell, extensionPath, action }) {
                 let message;
                 try { message = JSON.parse(line); } catch { return; }
                 if (message.action === 'close') action('close');
-                else if (['open', 'read', 'dismiss', 'pin', 'bind', 'unbind', 'rename'].includes(message.action)) {
+                else if (['open', 'read', 'dismiss', 'pin', 'bind', 'unbind', 'rename', 'muteTurn', 'mute30', 'unmute'].includes(message.action)) {
                     action(message.action, message.id);
                 }
             });

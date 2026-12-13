@@ -15,10 +15,10 @@ function Read-ChimePolicy {
     return Read-ChimeJson 'settings.json'
 }
 
-function Read-ChimeLive {
+function Read-ChimeLive([switch]$Remote) {
     try {
         $live = Read-ChimeJson 'live.json'
-        if ($live.monitor.status -eq 'listening' -and $live.owner -and
+        if (($Remote -or $live.monitor.status -eq 'listening') -and $live.owner -and
             (Get-Process -Id $live.owner -ErrorAction SilentlyContinue)) { return $live }
     } catch { return }
 }
@@ -27,10 +27,11 @@ function Test-ChimeStalled($Notice, $Settings) {
     if ($Settings.monitor -eq $false -or $Settings.idleMinutes -notin @(3,5,10,15,30)) { return $false }
     $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 60000 * $Settings.idleMinutes
     if (-not $Notice.activityAt -or $Notice.activityAt -gt $cutoff) { return $false }
-    $live = Read-ChimeLive
+    $live = Read-ChimeLive -Remote:([bool]$Notice.route.remote)
     foreach ($task in $live.tasks) {
         if ($live.routes.($task.id).session -ne $Notice.route.session) { continue }
-        return $task.running -and -not $task.pendingCount -and $task.lastActivity -eq $Notice.activityAt
+        return $task.running -and -not $task.offline -and -not $task.pendingCount -and
+            -not $task.reviewing -and $task.lastActivity -eq $Notice.activityAt
     }
     return $false
 }
@@ -43,6 +44,9 @@ function Test-ChimePresentation {
 function Test-ChimeDelayMuted($Settings, $Job) {
     $profile = Get-ChimeProfile $Settings $Job.ruleDirectory
     $kind = $Job.notice.kind
+    if ($kind -eq 'complete' -and (Test-ChimeSessionMuted $Settings $Job.notice.route.session $Job.notice.turn_id)) {
+        return $true
+    }
     if ($Settings.enabled -eq $false -or $profile.events.$kind.enabled -eq $false -or
         $Settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return $true }
     return (Get-ChimeMode $Settings $profile $kind) -in @('quiet', 'silent')
@@ -64,6 +68,7 @@ function Wait-ChimeAway($Job) {
         } else {
             if (-not $away) { $away = [Diagnostics.Stopwatch]::StartNew() }
             if ($away.Elapsed.TotalSeconds -ge $Job.awaySeconds) {
+                if ($notice.route.remote -and (Get-ChimeRemotePrompt $notice $notice.kind) -eq 'offline') { return 'expired' }
                 if (-not (Test-ChimePending $notice $notice.kind)) { return 'resolved' }
                 return
             }
@@ -75,10 +80,11 @@ function Wait-ChimeAway($Job) {
 
 function Test-ChimeProjectBusy([string]$Directory) {
     # When the monitor is disconnected there is no evidence the group is idle.
-    $live = Read-ChimeLive
+    $live = Read-ChimeLive -Remote:($Directory -like 'ssh:*')
     if (-not $live) { return $true }
     foreach ($task in $live.tasks) {
-        if ($task.stale -or (-not $task.running -and -not $task.pendingCount)) { continue }
+        if ($task.offline -and $live.routes.($task.id).project -ceq $Directory) { return $true }
+        if ($task.stale -or (-not $task.running -and -not $task.pendingCount -and -not $task.reviewing)) { continue }
         if ($live.routes.($task.id).project -eq $Directory) { return $true }
     }
     return $false
@@ -148,12 +154,96 @@ function Wait-ChimeBatch($Job, [string]$Directory) {
     if ($clock.Elapsed.TotalSeconds - $quietStart -lt $seconds) { return 'expired' }
 }
 
+function Start-ChimeCardAction($Job, [ValidateSet('open','fallback')][string]$Kind) {
+    $folder = Join-Path $chimeDirectory 'actions'
+    [void][IO.Directory]::CreateDirectory($folder)
+    $base = Join-Path $folder ([guid]::NewGuid().ToString())
+    $request = @{
+        at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        id = $Job.id
+        kind = $Kind
+        event = $Job.notice.kind
+        route = $Job.notice.route
+    }
+    try {
+        [IO.File]::WriteAllText("$base.tmp", (ConvertTo-Json $request -Compress -Depth 4))
+        [IO.File]::Move("$base.tmp", "$base.json")
+    } finally { [IO.File]::Delete("$base.tmp") }
+    return @{ path = $base; elapsed = [Diagnostics.Stopwatch]::StartNew() }
+}
+
+function Get-ChimeActionResult($Request) {
+    $result = $Request.path + '.result'
+    try {
+        if ([IO.File]::Exists($result)) {
+            $ok = [IO.File]::ReadAllText($result) -ceq 'ok'
+            [IO.File]::Delete($result)
+            if ($ok) { return 'ok' }
+            return 'failed'
+        }
+        if ($Request.elapsed.Elapsed.TotalSeconds -lt 8) { return 'pending' }
+        [IO.File]::Delete($Request.path + '.json')
+    } catch { }
+    return 'failed'
+}
+
+# A slot holds one small record. A newer completion for the same session
+# replaces its lease; a waiting request can displace the oldest completion.
+function Set-ChimeCardSlot($Job, [int]$Slots, $Release) {
+    $lock = [Threading.Mutex]::new($false, 'Local\CodexChimeCardSlots')
+    $owned = $false
+    try {
+        try { $owned = $lock.WaitOne(1200) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (-not $owned) { return }
+        if ($Release) {
+            if ((Read-ChimeJson $Release.name).id -eq $Release.id) {
+                [IO.File]::Delete((Join-Path $chimeDirectory $Release.name))
+            }
+            return
+        }
+        $session = $Job.notice.route.session
+        $kind = $Job.notice.kind
+        $selected = $null
+        $oldest = $null
+        [void][IO.Directory]::CreateDirectory((Join-Path $chimeDirectory 'queue'))
+        for ($i = 0; $i -lt $Slots; $i++) {
+            $current = Read-ChimeJson "queue\$i.card"
+            if (-not $current -or -not (Get-Process -Id $current.pid -ErrorAction SilentlyContinue)) {
+                if ($null -eq $selected) { $selected = $i }
+                continue
+            }
+            if ($current.kind -ne 'complete') { continue }
+            if ($kind -eq 'complete' -and $session -and $current.session -eq $session) {
+                if ($current.at -gt $Job.notice.at) { return @{ superseded = $true } }
+                $selected = $i
+                break
+            }
+            if (-not $oldest -or $current.at -lt $oldest.at) { $oldest = $current }
+        }
+        if ($null -eq $selected -and $kind -in @('approval','question','timeout')) { $selected = $oldest.index }
+        if ($null -eq $selected) { return }
+        $lease = @{
+            index = $selected; name = "queue\$selected.card"; id = [guid]::NewGuid().ToString()
+            pid = $PID; session = $session; kind = $kind; at = $Job.notice.at
+        }
+        $file = Join-Path $chimeDirectory $lease.name
+        try {
+            [IO.File]::WriteAllText("$file.tmp", (ConvertTo-Json $lease -Compress))
+            Publish-ChimeFile "$file.tmp" $file
+        } finally { [IO.File]::Delete("$file.tmp") }
+        return $lease
+    } finally {
+        if ($owned) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
+}
+
 function Get-ChimeCardArea($Job) {
     $primary = [Windows.SystemParameters]::WorkArea
     if ($Job.cardScreen -ne 'source') { return $primary }
     try {
         $route = $Job.notice.route
-        if (-not $route.windowId) { return $primary }
+        if (-not $route.windowId -or $route.remote) { return $primary }
         Initialize-ChimeWindows
         $folder = if ($route.source -eq 'multi') { $route.name } else { $route.project }
         $target = [ChimeWindows]::Target($folder)

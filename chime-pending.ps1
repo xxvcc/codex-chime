@@ -5,11 +5,12 @@ $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env
 $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
 . (Join-Path $PSScriptRoot 'chime-events.ps1')
 . (Join-Path $PSScriptRoot 'chime-history.ps1')
+. (Join-Path $PSScriptRoot 'chime-delivery.ps1')
 
 function Test-ChimeFinished($Notice, $Age, $Kind) {
     if ($Age -lt 5000) { return $false }
     return $Age -gt 86400000 -or (Test-ChimeResolved $Notice) -or
-        ($Age -gt 30000 -and $Notice.turn_id -and $Notice.session_id -and
+        (-not $Notice.route.remote -and $Age -gt 30000 -and $Notice.turn_id -and $Notice.session_id -and
             -not (Test-ChimePending $Notice $Kind))
 }
 

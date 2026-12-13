@@ -91,6 +91,7 @@ function applyRecord(state, record, modified) {
             if (!request.async) questions.delete(key);
         }
         state.turnId = turnId;
+        state.tools?.clear();
         state.terminal = false;
         state.status = 'running';
         state.startedAt = timestamp;
@@ -143,6 +144,14 @@ function applyRecord(state, record, modified) {
             break;
         case 'custom_tool_call':
         case 'function_call': {
+            // PermissionRequest can arrive on either side of the tool's log entry.
+            // Track local shells and remote identifiers without retaining arguments.
+            const shell = ['shell', 'shell_command', 'exec_command', 'local_shell', 'Bash'].includes(item.name);
+            if ((state.remote || shell) && typeof id === 'string' && typeof item.name === 'string') {
+                state.tools ??= new Map();
+                if (state.tools.size >= 64) state.tools.delete(state.tools.keys().next().value);
+                state.tools.set(id, { id, name: item.name, at: timestamp, shell, done: false });
+            }
             if (typeof id !== 'string' || !id || !state.turnId || typeof item.name !== 'string' ||
                 !/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
             if (questions.has(id) || timestamp < Date.now() - day) return;
@@ -154,6 +163,11 @@ function applyRecord(state, record, modified) {
         }
         case 'function_call_output':
         case 'custom_tool_call_output': {
+            const tool = state.tools?.get(id);
+            if (tool) {
+                if (state.remote) tool.done = true;
+                else state.tools.delete(id);
+            }
             const question = questions.get(id);
             if (!question) return;
             const output = parse(item.output);
@@ -177,12 +191,15 @@ function applyRecord(state, record, modified) {
 function taskFrom(state) {
     const { file, threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
     const waiting = [...questions.values()];
+    const tools = state.tools ? [...state.tools.values()] : [];
     return {
         file, threadId, turnId, cwd, startedAt, updatedAt,
         running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
         remaining: waiting.reduce((count, q) => count + q.count - q.answers.size, 0),
         waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
-        status: questions.size ? 'question' : status, questionIds: [...questions.keys()]
+        status: questions.size ? 'question' : status, questionIds: [...questions.keys()],
+        longCommand: status === 'running' && tools.some(tool => tool.shell && !tool.done),
+        ...(state.remote ? { tools } : {})
     };
 }
 
@@ -288,7 +305,7 @@ function eventKey(event) {
     return createHash('sha256').update(JSON.stringify(key)).digest('base64');
 }
 
-function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
+function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
     onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
@@ -320,7 +337,9 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
         const same = previous && previous.ino === stat.ino && previous.birth === stat.birthtimeMs;
         if (same && size === previous.size && stat.mtimeMs === previous.mtime) return;
 
-        const handle = await fs.promises.open(file, 'r');
+        if (remoteProject && await fs.promises.realpath(file) !== file) return;
+        const flags = remoteProject ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW : 'r';
+        const handle = await fs.promises.open(file, flags);
         lastRead = Date.now();
         const events = [];
         let state;
@@ -343,6 +362,7 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
                     const cwd = header.record.payload.cwd;
                     state.cwd = typeof cwd === 'string' ? cwd : '';
                     state.questions = new Map();
+                    if (remoteProject) state.remote = true;
                 }
             }
             if (state.main) {
@@ -382,6 +402,7 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
         for (const event of events) {
             if (disposed) return;
             if (event.kind === 'question' && !state.questions.has(event.callId)) continue;
+            if (remoteProject && !remoteProject(event.cwd)) continue;
             batch.push(event);
             onEvent(event);
         }
@@ -391,7 +412,7 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
         const cutoff = Date.now() - day;
         const latest = new Map();
         for (const state of cursors.values()) {
-            if (!state.turnId || !state.status) continue;
+            if (!state.turnId || !state.status || (remoteProject && !remoteProject(state.cwd))) continue;
             const previous = latest.get(state.threadId);
             if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
         }
@@ -468,6 +489,7 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
         const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
             recent.some(state => state.main && state.status) ? 'listening' : formatFiles ? 'format' : 'unverified';
         const health = { status, lastRead, lastParsed, files: recent.length, formatFiles };
+        if (remoteProject) health.polling = !watcher;
         const fingerprint = JSON.stringify(health);
         if (!disposed && previousHealth !== fingerprint) {
             previousHealth = fingerprint;
@@ -486,8 +508,35 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
         return queue;
     }
 
+    // Remote filesystems can hold years of logs. Poll active files and the two
+    // newest day folders between full sweeps, including across UTC midnight.
+    async function hotFiles() {
+        const files = new Set(cursors.keys());
+        watch();
+        for (const at of [Date.now(), Date.now() - day]) {
+            const folder = path.join(root, ...new Date(at).toISOString().slice(0, 10).split('-'));
+            try {
+                const entries = await fs.promises.readdir(folder);
+                for (const name of entries) if (filename.test(name)) files.add(path.join(folder, name));
+            } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+            }
+        }
+        return files;
+    }
+
     // A periodic rescan repairs missed/coalesced watch events and a missing sessions root.
-    const timer = setInterval(() => refresh(), 10000);
+    let lastSweep = Date.now();
+    const timer = setInterval(() => {
+        if (remoteProject && Date.now() - lastSweep < 300000) {
+            queue = queue.then(async () => {
+                if (!disposed) await scan(await hotFiles(), false);
+            }).catch(onError);
+        } else {
+            lastSweep = Date.now();
+            refresh();
+        }
+    }, 10000);
     timer.unref();
     return {
         ready: refresh(undefined, true),

@@ -4,6 +4,10 @@ function Get-ChimeProfile {
     $profile = $Settings
     $longest = 0
     foreach ($entry in $Settings.projects) {
+        if ($entry.path -like 'ssh:*') {
+            if ($entry.path -ceq $Directory) { return $entry }
+            continue
+        }
         $path = ([string]$entry.path).Replace('/', '\').TrimEnd('\')
         if ($path.Length -gt $longest -and
             ($Directory -eq $path -or $Directory.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase))) {
@@ -12,6 +16,13 @@ function Get-ChimeProfile {
         }
     }
     return $profile
+}
+
+function Test-ChimeSessionMuted($Settings, [string]$Session, [string]$Turn) {
+    if (-not $Session) { return $false }
+    $pref = $Settings.sessions.$Session
+    if ($Turn -and $pref.mutedTurn -and $pref.mutedTurn -ceq (Get-ChimeDigest $Turn -Hex)) { return $true }
+    return $pref.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 }
 
 # Both the foreground player and the delayed worker may run before the

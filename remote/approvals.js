@@ -1,0 +1,148 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { parse } = require('smol-toml');
+const { digest, uuid, readFile, save } = require('./storage');
+
+const observer = fs.readFileSync(path.join(__dirname, 'approval.py'), 'utf8');
+const marker = '# Codex Chime Remote · PermissionRequest';
+const separator = '# Codex Chime Remote added a newline';
+
+function pythonPath() {
+    for (const executable of ['/usr/bin/python3', '/usr/local/bin/python3']) {
+        try {
+            fs.accessSync(executable, fs.constants.X_OK);
+            return executable;
+        } catch { /* A missing interpreter only affects the optional integration. */ }
+    }
+}
+
+function quote(value) {
+    return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function hookState(directory, python = pythonPath()) {
+    const script = path.join(directory, 'approval.py');
+    const command = quote(python || '/usr/bin/python3') + ' -I ' + quote(script);
+    const jsonFile = path.join(directory, '..', 'hooks.json');
+    const tomlFile = path.join(directory, '..', 'config.toml');
+    const json = readFile(jsonFile);
+    const toml = readFile(tomlFile);
+    const data = json === undefined ? {} : JSON.parse(json.replace(/^\uFEFF/, ''));
+    const config = parse((toml || '').replace(/^\uFEFF/, ''));
+    const entries = data.hooks?.PermissionRequest ?? [];
+    if (!Array.isArray(entries) || !data || typeof data !== 'object' || Array.isArray(data) ||
+        (data.hooks !== undefined && (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)))) {
+        throw new Error('Invalid hooks configuration');
+    }
+    const owned = group => group.hooks?.some(hook => hook.type === 'command' &&
+        hook.command?.endsWith(' -I ' + quote(script)));
+    const jsonGroup = entries.find(owned);
+    const tomlGroup = config.hooks?.PermissionRequest?.find(owned);
+    const installed = !!(tomlGroup || jsonGroup);
+    const inline = !!tomlGroup || (!jsonGroup && !data.hooks && !!config.hooks);
+    const file = inline ? tomlFile : jsonFile;
+    const original = inline ? toml : json;
+    const current = installed && readFile(script) === observer;
+    const status = !python ? 'unavailable' : !installed ? 'off' : current ? 'installed' : 'unknown';
+
+    function jsonUpdate(remove) {
+        if (remove) {
+            jsonGroup.hooks = jsonGroup.hooks.filter(hook => !owned({ hooks: [hook] }));
+            if (!jsonGroup.hooks.length) entries.splice(entries.indexOf(jsonGroup), 1);
+            if (!entries.length) delete data.hooks.PermissionRequest;
+            if (!Object.keys(data.hooks).length) delete data.hooks;
+        } else {
+            data.hooks ??= {};
+            data.hooks.PermissionRequest = entries;
+            entries.push({ hooks: [{ type: 'command', command, async: true, timeout: 3 }] });
+        }
+        return JSON.stringify(data, null, 2) + '\n';
+    }
+
+    function tomlUpdate(remove) {
+        const text = original || '';
+        const nl = text.includes('\r\n') ? '\r\n' : '\n';
+        const lines = [marker, '[[hooks.PermissionRequest]]', '[[hooks.PermissionRequest.hooks]]',
+            'type = "command"', 'command = ' + JSON.stringify(command), 'async = true', 'timeout = 3',
+            '# End Codex Chime Remote', ''];
+        const block = lines.join(nl);
+        const added = nl + separator + nl;
+        let next;
+        if (remove) {
+            if (!text.includes(block)) throw new Error('Changed integration');
+            next = text.includes(added + block) ? text.replace(added + block, '') : text.replace(block, '');
+        } else {
+            next = text + (text && !text.endsWith('\n') ? added : '') + block;
+        }
+        const updated = parse(next.replace(/^\uFEFF/, '')).hooks?.PermissionRequest ?? [];
+        if (updated.some(owned) !== !remove) throw new Error('Invalid integration');
+        return next;
+    }
+
+    function change(remove) {
+        if (!remove && !python) return { ok: false, reason: 'python' };
+        if (remove && !installed) return { ok: true };
+        const changeConfig = remove || !installed;
+        const next = changeConfig && (inline ? tomlUpdate(remove) : jsonUpdate(remove));
+        const lock = path.join(directory, 'integration.lock');
+        const fd = fs.openSync(lock, 'wx', 0o600);
+        try {
+            if (readFile(jsonFile) !== json || readFile(tomlFile) !== toml) {
+                return { ok: false, reason: 'invalidConfig' };
+            }
+            if (changeConfig && original !== undefined) save(file + '.chime-' + randomUUID() + '.bak', original, true);
+            if (!remove && !current) save(script, observer);
+            if (changeConfig) save(file, next, original === undefined);
+            if (remove && !(tomlGroup && jsonGroup) && readFile(script) === observer) fs.unlinkSync(script);
+            return { ok: true };
+        } finally {
+            fs.closeSync(fd);
+            fs.unlinkSync(lock);
+        }
+    }
+    return { installed, status, file, change };
+}
+
+function matches(request, tool) {
+    if (request.callHash) return digest(tool.id) === request.callHash;
+    if (digest(tool.name) === request.toolHash) return true;
+    return request.toolHash === digest('Bash') &&
+        ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(tool.name);
+}
+
+// Only clear a request early when its tool can be identified unambiguously.
+// Native PermissionRequest often lacks a call ID. Two parallel shell calls in
+// one turn must not clear each other's pending prompts.
+function pendingApprovals(task, records) {
+    if (!task.running) return [];
+    const turn = digest(task.turnId);
+    return records.filter(record => {
+        if (record.threadId !== task.threadId || record.turnHash !== turn) return false;
+        const candidates = task.tools.filter(tool => matches(record, tool));
+        return candidates.length !== 1 || !candidates[0].done;
+    });
+}
+
+function requests(folder) {
+    const latest = [];
+    const cutoff = Date.now() - 86400000;
+    for (const name of fs.readdirSync(folder)) {
+        const id = name.slice(0, -5);
+        if (!name.endsWith('.json') || !uuid.test(id)) continue;
+        const file = path.join(folder, name);
+        try {
+            const item = JSON.parse(readFile(file, 1024));
+            if (!Number.isSafeInteger(item.at) || item.at < cutoff) {
+                fs.rmSync(file, { force: true });
+            } else if (uuid.test(item.threadId) && item.at <= Date.now() + 1000) {
+                latest.push({ ...item, id });
+            }
+        } catch { /* Other windows may have removed expired records. */ }
+    }
+    return latest.sort((a, b) => a.at - b.at).slice(-1024);
+}
+
+module.exports = { hookState, pendingApprovals, requests };

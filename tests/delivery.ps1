@@ -296,11 +296,116 @@ try {
             throw "Late receipt resurrected after $operation or pending approval disappeared"
         }
     }
+    & {
+        Clear-ChimeHistory
+        $sourceId = [guid]::NewGuid().ToString()
+        $remoteId = [guid]::NewGuid().ToString()
+        $turn = [guid]::NewGuid().ToString()
+        $request = [guid]::NewGuid().ToString()
+        $project = "ssh:$sourceId/abc"
+        $route = @{
+            source = 'remote'; remote = $true; sourceId = $sourceId
+            session = $remoteId; project = $project
+        }
+        $entry = @{
+            remote = $true; sourceId = $sourceId; remoteLabel = 'Example SSH'; route = $route
+            'thread-id' = $remoteId; 'turn-id' = $turn; durationMs = 5100
+        }
+        $policy = @{
+            approvalDelay = 2; voice = $false; desktop = $false; repeatSeconds = 0
+            sessions = @{ $remoteId = @{mutedTurn = (Get-ChimeDigest $turn -Hex)} }
+            events = @{complete=@{volume=0};approval=@{volume=0};question=@{volume=0}}
+            projects = @(@{path=$project;displayName='Test SSH';events=@{
+                complete=@{volume=0};approval=@{volume=0};question=@{volume=0}
+            }})
+        }
+        $state = @{ online=$true; turnId=$turn; approvalIds=@(); questionIds=@() }
+        $snapshot = @{owner=$PID; remoteState=@{ $remoteId=$state }}
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy -Depth 6))
+        [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
+        $json = ConvertTo-Json $entry -Depth 4 -Compress
+        & $player -Signal TurnComplete -FromRemote -EventJson $json
+        & $player -Signal TurnComplete -FromRemote -EventJson $json
+        $state.turnId = $entry.'turn-id' = [guid]::NewGuid().ToString()
+        $state.approvalIds = @($request)
+        [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
+        & $player -Signal TurnComplete -FromRemote -EventJson (ConvertTo-Json $entry -Depth 4 -Compress)
+        $entry.session_id = $remoteId
+        $entry.turn_id = $state.turnId
+        $entry.tool_use_id = $request
+        $json = ConvertTo-Json $entry -Depth 4 -Compress
+        & $player -Signal PermissionRequest -FromRemote -EventJson $json
+        & $player -Signal PermissionRequest -FromRemote -EventJson $json
+        & $player -Signal PermissionRequest -FromLog -EventJson $json
+        $events = @(Get-Content -LiteralPath $history -Encoding UTF8 | ConvertFrom-Json)
+        if ($events.Count -ne 3 -or $events[0].reason -ne 'muted' -or $events[1].reason -ne 'silent' -or
+            $events[1].durationMs -ne 5100 -or $events[1].project -ne 'Test SSH' -or
+            $events[2].trigger -ne 'remote' -or $events[2].event -ne 'approval') {
+            throw 'Remote delivery, project matching, mute or duplicate handling failed'
+        }
+        $ref = Read-ChimeJson "receipts\$($events[2].id).ref"
+        if ($ref.route.sourceId -ne $sourceId -or $ref.approvalDelay -ne 2 -or
+            -not (Test-ChimePending $ref 'approval')) { throw 'Lost remote approval state' }
+        $queued = @{notice=$ref;ruleDirectory=$project}
+        $state.online = $false
+        [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
+        if ((Get-ChimeDeliveryBlock $queued @{}) -ne 'expired' -or (Test-ChimeResolved $ref) -or
+            (Test-ChimePending $ref 'approval')) { throw 'Offline state repeated or resolved' }
+        $state.online = $true
+        $state.approvalIds = @()
+        $state.questionIds = @($request)
+        [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
+        if ((Get-ChimeDeliveryBlock $queued @{}) -ne 'resolved') { throw 'Stale approval survived reconnect' }
+        if (-not (Test-ChimePending $ref 'question')) { throw 'Remote unanswered question was lost' }
+        $policy.sessions.$remoteId.muteUntil = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy -Depth 6))
+        $queued.notice = @{kind='complete';turn_id=$state.turnId;route=$route}
+        if ((Get-ChimeDeliveryBlock $queued @{}) -ne 'muted') { throw 'Queued completion ignored timed mute' }
+        if (Test-ChimeSessionMuted $policy $session $turn) { throw 'Unrelated session muted' }
+    }
+
+    & {
+        $job = @{ id=[guid]::NewGuid().ToString(); notice=@{kind='complete';at=100;route=@{session=$session}} }
+        $original = Set-ChimeCardSlot $job 1
+        $job.notice.at++
+        $updated = Set-ChimeCardSlot $job 1
+        Set-ChimeCardSlot -Release $original
+        if (-not $original -or $updated.index -ne $original.index -or
+            (Read-ChimeJson $updated.name).id -ne $updated.id) { throw 'Replaced a newer card on release' }
+        $job.notice.at--
+        if (-not (Set-ChimeCardSlot $job 1).superseded) { throw 'Older completion replaced latest card' }
+        $job.notice.route.session = [guid]::NewGuid().ToString()
+        if (Set-ChimeCardSlot $job 1) { throw 'Completion took unrelated card slot' }
+        $job.notice.kind = 'question'
+        $waitingCard = Set-ChimeCardSlot $job 1
+        if (-not $waitingCard -or (Set-ChimeCardSlot $job 1)) { throw 'Incorrect waiting card priority' }
+        Set-ChimeCardSlot -Release $waitingCard
+        $action = Start-ChimeCardAction $job 'open'
+        $wire = [IO.File]::ReadAllText($action.path + '.json') | ConvertFrom-Json
+        if ($wire.id -ne $job.id -or $wire.kind -ne 'open' -or (Get-ChimeActionResult $action) -ne 'pending') {
+            throw 'Missing card click request'
+        }
+        [IO.File]::WriteAllText($action.path + '.result', 'failed')
+        [IO.File]::Delete($action.path + '.json')
+        if ((Get-ChimeActionResult $action) -ne 'failed') { throw 'Failed card click should remain retryable' }
+        $retry = Start-ChimeCardAction $job 'open'
+        [IO.File]::WriteAllText($retry.path + '.result', 'ok')
+        [IO.File]::Delete($retry.path + '.json')
+        if ((Get-ChimeActionResult $retry) -ne 'ok') { throw 'Successful retry was not acknowledged' }
+    }
     Write-Output 'Codex Chime delivery checks passed'
 } finally {
     $env:CODEX_HOME = $previousHome
     if ((Split-Path $sandbox -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
         (Split-Path $sandbox -Leaf) -match '^chime-delivery-[0-9a-f-]{36}$') {
-        Remove-Item -LiteralPath $sandbox -Recurse -Force
+        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $sandbox -Recurse -Force
+                break
+            } catch [IO.IOException] {
+                if ($attempt -eq 3) { throw }
+                Start-Sleep -Milliseconds 120
+            }
+        }
     }
 }

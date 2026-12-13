@@ -1,5 +1,11 @@
 # Codex Chime 更新日志
 
+## 1.2.0 预览版 · 2026-12-13
+
+- Windows 主扩展搭配 Codex Chime Remote 从 Linux Remote-SSH 接收主任务完成、结构化提问和失败提醒。审批按需在远端接入并信任 PermissionRequest。
+- 任务中心显示主机、项目、连接状态与等待情况。命令面板提供“切换 Codex 会话”搜索。
+- 支持单会话本轮或 30 分钟完成静音、审批复核状态、卡片点击重试和最近提醒说明。
+
 ## 1.1.0 · 2026-12-13
 
 首个正式版，发布者为 Longlan，扩展 ID 为 `Longlan.codex-chime`。从预发布版升级时，请先卸载 `codex-chime-local.codex-chime`，再安装正式版并重新加载窗口。新版沿用本机 Chime 设置与已有的 Codex 接入。

@@ -36,7 +36,8 @@ main { max-width: 880px; margin: clamp(20px, 6vh, 68px) auto; }
 #presenter { max-width: 480px; text-align: center; padding: 32px 18px; }
 #privateCounts { font-size: 17px; color: var(--accent); font-variant-numeric: tabular-nums; }
 header, .controls, nav, .toolbar, .identity, .actions, .level, .play, .rule, .duration, .strip { display: flex; align-items: center; gap: 12px; }
-.brand { margin-right: auto; }
+.brand { margin-right: auto; min-width: 0; }
+#host { display: block; max-width: 100%; margin: 3px 0 0; padding: 0; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
 h1, h2 { margin: 0; font-size: 15px; font-weight: 600; }
 h1 { font-size: 23px; letter-spacing: -.75px; line-height: 1.24; }
 #state { color: var(--muted); font-size: 12px; margin-top: 4px; }
@@ -140,6 +141,16 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 #runtime { user-select: text; }
 .actions:not(:empty) { flex-shrink: 0; }
 #check > .actions { margin-top: 14px; flex-wrap: wrap; }
+#remoteTitle { overflow-wrap: anywhere; }
+#remote .toolbar button { flex: none; }
+.remoteStatus { padding: 16px 22px; overflow-wrap: anywhere; }
+.remoteStatus .actions { flex-wrap: wrap; gap: 8px; }
+.remoteStatus .actions:has(button:not([hidden])) { margin-top: 12px; }
+#remoteEvents .line { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+#remoteEvents span { white-space: normal; overflow-wrap: anywhere; }
+#remoteEvents span:last-child { font-size: 13px; color: var(--muted); }
+#remoteHooks { border-top: 1px solid var(--line); }
+#remoteResult { overflow-wrap: anywhere; }
 .indicator { margin-left: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .indicator::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; }
 .channelTests { margin-top: 18px; flex-wrap: wrap; }
@@ -172,6 +183,7 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 #groupTasks { margin: 0; accent-color: var(--accent); }
 #liveCounts { margin-right: auto; font-variant-numeric: tabular-nums; }
 #searchTasks { flex: 1 1 200px; cursor: text; }
+#hostFilter { max-width: min(100%, 210px); }
 #nextTask { color: var(--accent); }
 #replayResult { padding: 12px 22px; margin: 0; font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; background: var(--well); }
 #scenario { margin-left: auto; }
@@ -180,8 +192,8 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 .liveRow { display: grid; grid-template-columns: 1fr auto; align-items: center; border-left: 3px solid transparent; }
 .liveRow + .liveRow { border-top: 1px solid var(--line); }
 .rowMenu { width: 51px; margin-right: 14px; padding: 6px; }
-.taskInfo { display: grid; gap: 3px; }
-.taskSource { font-size: 12px; }
+.taskInfo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.taskSource { font-size: 12px; overflow-wrap: anywhere; }
 .taskSource:empty { display: none; }
 #liveTasks .empty { width: 100%; padding: 20px 12px; margin: 0; border: 0; text-align: center; font-size: 13px; color: var(--muted); }
 #liveTasks button { background-color: transparent; border: 0; border-radius: 0; }
@@ -196,6 +208,7 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 .running .taskStatus { color: var(--accent); }
 .approval .taskStatus, .failed .taskStatus { color: var(--orange); }
 .question .taskStatus { color: var(--purple); }
+.offline .taskStatus { color: var(--muted); }
 .elapsed { font-variant-numeric: tabular-nums; text-align: right; }
 .entryInfo .pending { color: var(--orange); order: -1; }
 .entry .actions { flex-wrap: wrap; gap: 7px; }
@@ -238,6 +251,7 @@ summary:hover { color: var(--accent); }
 .stats button:hover, .stats [aria-pressed=true] { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); color: var(--accent); border-color: var(--accent); }
 .stats button:focus-visible { outline-offset: -4px; }
 #tasks { margin-top: 14px; }
+#lastDelivery { color: var(--muted); }
 @media(max-width: 760px) {
     header { flex-wrap: wrap; }
     .controls { gap: 8px; }
@@ -282,6 +296,9 @@ summary:hover { color: var(--accent); }
     .rowMenu { margin-right: 9px; }
     #replayResult { padding: 12px 14px; }
     .rule:has(#completionPolicy, #cardScreen, #scenario) { flex-wrap: wrap; }
+    .remoteStatus { padding: 14px; }
+    #remoteEvents .line { grid-template-columns: 1fr; }
+    #remoteEvents span:last-child { text-align: left; }
     #completionPolicy { flex: 1 0 100%; }
     #scenario { flex: 1; min-width: 140px; }
     .indicator { display: block; margin: 3px 0; }

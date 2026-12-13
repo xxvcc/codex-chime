@@ -3,6 +3,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
 const { observeSidebar } = require('./identity');
+const { virtualId } = require('./remote-bridge');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const editor = 'chatgpt.conversationEditor';
@@ -46,7 +47,8 @@ function requestOpen(route) {
             resolve(reply[0] === 49);
             socket.destroy();
         });
-        socket.write(JSON.stringify({ host, windowId, session, project, id, previous, verify: true }) + '\n');
+        socket.write(JSON.stringify({ host, windowId, session, project, id, previous, verify: true,
+            remote: route.remote, sourceId: route.sourceId, remoteSession: route.remoteSession }) + '\n');
     });
 }
 
@@ -60,6 +62,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     let disposed = false;
     const visiting = new Set();
     const hint = observeSidebar(context, update);
+    let remote;
 
     // Only restore visits that VS Code brought back with this workspace.
     const saved = context.workspaceState?.get('visiting');
@@ -77,6 +80,17 @@ function trackWorkspace(context, vscode, directory, onOpened) {
 
     function current() {
         const folders = vscode.workspace.workspaceFolders || [];
+        if (remote) {
+            const originals = (vscode.window.tabGroups.all || []).flatMap(group =>
+                group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean));
+            const active = activeSession(vscode);
+            return {
+                ...remote, name: vscode.workspace.name || '', host: process.pid, windowId,
+                focused: vscode.window.state.focused, originals,
+                sessions: originals.map(id => virtualId(remote.sourceId, id)),
+                activeSession: active ? virtualId(remote.sourceId, active) : ''
+            };
+        }
         const roots = folders.map(folder => folder.uri)
             .filter(uri => uri.scheme === 'file' && /^[a-z]:\\./i.test(uri.fsPath))
             .map(uri => uri.fsPath.replace(/\\+$/, ''));
@@ -119,12 +133,16 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     }
 
     function owns(route) {
+        if (remote || route.remote) {
+            if (!remote || !route.remote || route.sourceId !== remote.sourceId ||
+                !validId(route.remoteSession) || virtualId(remote.sourceId, route.remoteSession) !== route.session) return false;
+        }
         return !disposed && route.host === process.pid && route.windowId === windowId &&
             current().roots.some(root => root.toLowerCase() === route.project.toLowerCase());
     }
 
     async function reveal(route, localFallback = false) {
-        const session = route.session.toLowerCase();
+        const session = (route.remote ? route.remoteSession : route.session).toLowerCase();
         const available = () => !disposed && (localFallback || owns(route));
         if (!available()) return false;
         try {
@@ -134,7 +152,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             }
             if (!available() || !vscode.window.state.focused) return false;
             if (activeSession(vscode) !== session) {
-                if (!vscode.extensions.getExtension('openai.chatgpt')) return false;
+                if (route.remote ? !remote?.codex : !vscode.extensions.getExtension('openai.chatgpt')) return false;
                 // Viewing a task from a closed project must not rename it to this workspace.
                 if (localFallback && !current().sessions.includes(session)) {
                     visiting.add(session);
@@ -166,7 +184,8 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         const owner = current();
         const session = owner.activeSession || owner.visibleSidebar;
         const previous = session && session !== route.session && owner.roots.length ? {
-            host: owner.host, windowId, project: owner.roots[0], session, id: randomUUID()
+            host: owner.host, windowId, project: owner.roots[0], session, id: randomUUID(),
+            ...(remote && { remote: true, sourceId: remote.sourceId, remoteSession: activeSession(vscode) })
         } : undefined;
         return { ...route, previous };
     }
@@ -181,12 +200,24 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         if (disposed || !validId(route?.session) || !validId(route.id)) return false;
         const owners = registrations(directory);
         const { session, id, project } = route;
+        if (route.remote) {
+            const fresh = remoteRoute(owners, route, id);
+            if (fresh.ambiguous) {
+                const options = matchingWindows(owners, route).map(owner => ({
+                    label: owner.name || owner.hostLabel, description: owner.hostLabel + ' · PID ' + owner.host, owner
+                }));
+                const picked = await vscode.window.showQuickPick(options, { title: 'Codex Chime · SSH' });
+                return !!picked && open(remoteRoute([picked.owner], route, id));
+            }
+            return validRoute(fresh) && open(fresh);
+        }
         // A task or receipt can outlive the window that published it.
         const bound = binding && owners.some(owner => owner.windowId === binding.windowId && owner.roots.includes(binding.project));
         const fresh = routeFor(owners, session, binding?.project || project, id, bound ? binding : undefined);
         if (validRoute(fresh)) return open(fresh);
         if (!binding && validRoute(route) && owners.some(owner => owner.host === route.host &&
             owner.windowId === route.windowId && owner.roots.includes(project))) return open(route);
+        if (vscode.env?.remoteName) return false;
         return reveal(withPrevious({ session, id }), true);
     }
 
@@ -253,7 +284,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             clear();
         } }
     );
-    return { current, open, openTask, back };
+    return { current, open, openTask, back, windowId, setRemote(value) { remote = value; update(); } };
 }
 
 // A background editor can own a resumed session whose original cwd is elsewhere.
@@ -275,7 +306,25 @@ function registrations(directory) {
     return result;
 }
 
+function matchingWindows(owners, route) {
+    const matches = owners.filter(owner => owner.sourceId === route.sourceId && owner.roots.includes(route.project));
+    const tabs = matches.filter(owner => owner.sessions?.includes(route.session));
+    return tabs.length ? tabs : matches;
+}
+
+function remoteRoute(owners, task, id) {
+    const project = task.cwd || task.project;
+    const session = task.threadId || task.session;
+    const route = { id, project, session, remote: true, source: 'remote', sourceId: task.sourceId,
+        remoteSession: task.remoteSession, hostLabel: task.hostLabel, projectName: task.projectName };
+    const matches = matchingWindows(owners, route);
+    if (matches.length !== 1) return { ...route, ambiguous: matches.length > 1 };
+    const { host, windowId, focused, activeSession } = matches[0];
+    return { ...route, host, windowId, focused, activeSession };
+}
+
 function routeFor(owners, session, cwd, id, binding) {
+    owners = owners.filter(owner => !owner.sourceId);
     const directory = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').replace(/\\+$/, '');
     const fallback = { session, project: directory, id, source: 'session' };
     if (!validId(session)) return fallback;
@@ -307,4 +356,4 @@ function routeFor(owners, session, cwd, id, binding) {
         activeSession: activeSession || owner.visibleSidebar || '' };
 }
 
-module.exports = { trackWorkspace, registrations, routeFor };
+module.exports = { trackWorkspace, registrations, routeFor, remoteRoute };

@@ -222,17 +222,25 @@ function Show-ChimeCard {
     $window.Height = if ($Job.summary) { 154 } else { 116 }
     $area = Get-ChimeCardArea $Job
     $slots = [Math]::Max(1, [int][Math]::Floor(($area.Height - 18) / 166))
-    for ($slot = 0; $slot -lt $slots; $slot++) {
-        $position = [Threading.Mutex]::new($false, "Local\CodexChimeCard-$slot")
-        try { $locked = $position.WaitOne(0) }
-        catch [Threading.AbandonedMutexException] { $locked = $true }
-        if ($locked) { break }
-        $position.Dispose()
+    $position = Set-ChimeCardSlot $Job $slots
+    if (-not $position) {
+        if (-not $Job.id) { throw 'No free notification space.' }
+        $request = Start-ChimeCardAction $Job 'fallback'
+        do {
+            Start-Sleep -Milliseconds 150
+            [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
+            $result = Get-ChimeActionResult $request
+        } while ($result -eq 'pending')
+        $channels.desktop = if ($result -eq 'ok') { 'fallback' } else { 'error' }
+        return
     }
-    if (-not $locked) { throw 'No free notification space.' }
+    if ($position.superseded) {
+        $channels.desktop = 'off'
+        return
+    }
     try {
         $window.Left = $area.Right - $window.Width - 18
-        $window.Top = $area.Bottom - $window.Height - 18 - 166 * $slot
+        $window.Top = $area.Bottom - $window.Height - 18 - 166 * $position.index
         $window.Background = '#172226'
         $window.BorderThickness = 1
         $window.BorderBrush = '#41605D'
@@ -280,16 +288,21 @@ function Show-ChimeCard {
             [void]$panel.Children.Add($summary)
         }
 
+        $route = $Job.notice.route
+        $canRoute = Test-ChimeRouteId $route.session
+        $useHost = $canRoute -and ($route.remote -or (Read-ChimeLive -Remote))
         $target = $null
-        try {
-            Initialize-ChimeWindows
-            $target = [ChimeWindows]::Find($Directory)
-        } catch {
-            # A restricted host can still display a passive card.
+        if (-not $useHost -and -not $route.remote) {
+            try {
+                Initialize-ChimeWindows
+                $target = [ChimeWindows]::Find($Directory)
+            } catch {
+                # A restricted host can still display a passive card.
+            }
         }
         $window.Tag = 'unavailable'
-        $route = $Job.notice.route
-        $canRoute = $route.windowId -and $route.session
+        $action = @{ request = $null }
+        $retry = if ($Job.language -eq 'en') { 'Could not open · Click to retry' } else { '未能打开会话 · 点击重试' }
         if ($canRoute -or $null -ne $target) {
             $window.Tag = 'dismissed'
             $window.Cursor = 'Hand'
@@ -297,13 +310,24 @@ function Show-ChimeCard {
             $panel.Children[2].Text = $UnavailableHint
         }
         $window.Add_MouseLeftButtonUp({
-            $window.Tag = 'unavailable'
+            if ($action.request) { return }
             try {
-                if ($canRoute) {
-                    if (Request-ChimeOpen $route) { $window.Tag = 'activated' }
-                } elseif ($target -and $target.Activate($Directory)) { $window.Tag = 'activated' }
-            } finally {
-                $window.Close()
+                if ($useHost) {
+                    $timer.Stop()
+                    $action.request = Start-ChimeCardAction $Job 'open'
+                    $panel.Children[0].Text = if ($Job.language -eq 'en') { 'Opening conversation…' } else { '正在打开会话…' }
+                } elseif ($canRoute -and $route.windowId -and (Request-ChimeOpen $route)) {
+                    $window.Tag = 'activated'
+                    $window.Close()
+                } elseif ($target -and $target.Activate($Directory)) {
+                    $window.Tag = 'activated'
+                    $window.Close()
+                } elseif ($canRoute) {
+                    $panel.Children[0].Text = $retry
+                } else { $window.Close() }
+            } catch {
+                $panel.Children[0].Text = $retry
+                $timer.Start()
             }
         })
         $window.Add_MouseRightButtonUp({ $window.Close() })
@@ -329,12 +353,27 @@ function Show-ChimeCard {
         $poll = [Windows.Threading.DispatcherTimer]::new()
         $poll.Interval = [TimeSpan]::FromMilliseconds(350)
         $poll.Add_Tick({
+            try { $slot = Read-ChimeJson $position.name } catch { return }
+            if ($slot.id -ne $position.id) { $window.Close(); return }
             if (Test-ChimePresentation) {
                 if ($speech -and -not $speech.finished) {
                     try { $speech.synth.SpeakAsyncCancelAll() } catch { }
                 }
                 $window.Close()
                 return
+            }
+            if ($action.request) {
+                $result = Get-ChimeActionResult $action.request
+                if ($result -eq 'ok') {
+                    $window.Tag = 'activated'
+                    $window.Close()
+                    return
+                }
+                if ($result -eq 'failed') {
+                    $action.request = $null
+                    $panel.Children[0].Text = $retry
+                    $timer.Start()
+                }
             }
             [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
         })
@@ -353,8 +392,7 @@ function Show-ChimeCard {
         }
         return $window.Tag
     } finally {
-        $position.ReleaseMutex()
-        $position.Dispose()
+        Set-ChimeCardSlot -Release $position
     }
 }
 
@@ -398,11 +436,19 @@ function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
 
 function Get-ChimeDeliveryBlock($Job, $Channels) {
     $notice = $Job.notice
-    if ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
+    if ($notice.route.remote) {
+        if ($notice.kind -in @('question','approval','timeout')) {
+            $kind = if ($notice.kind -eq 'timeout') { $notice.promptKind } else { $notice.kind }
+            $remote = Get-ChimeRemotePrompt $notice $kind
+            if ($remote -eq 'offline') { return 'expired' }
+            if ($remote -eq 'resolved') { return 'resolved' }
+        } elseif (-not (Get-ChimeRemoteTask $notice.route)) { return 'expired' }
+    } elseif ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
     if ($Job.settleSeconds -and (Test-ChimeProjectBusy $notice.chimeProject)) { return 'expired' }
     $settings = Read-ChimePolicy
     if ($notice.kind -eq 'stalled' -and -not (Test-ChimeStalled $notice $settings)) { return 'resolved' }
-    if ($notice.kind -eq 'timeout' -and -not (Test-ChimePending $notice $notice.promptKind)) { return 'resolved' }
+    if ($notice.kind -eq 'timeout' -and -not $notice.route.remote -and
+        -not (Test-ChimePending $notice $notice.promptKind)) { return 'resolved' }
     if (-not $settings) { return }
     $profile = Get-ChimeProfile $settings $Job.ruleDirectory
     $rule = Get-ChimeRule $settings $profile $notice.kind $notice.promptKind
@@ -410,6 +456,9 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
     if ($notice.kind -eq 'timeout' -and ($profile.events.($notice.promptKind).enabled -eq $false -or
         $settings.repeatSeconds -ne $Job.repeatSeconds)) { return 'disabled' }
     if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
+    if ($notice.kind -eq 'complete' -and (Test-ChimeSessionMuted $settings $notice.route.session $notice.turn_id)) {
+        return 'muted'
+    }
     $mode = Get-ChimeMode $settings $profile $notice.kind
     if ($mode -in @('quiet','silent')) { return 'quiet' }
     if ($settings.focusQuiet -or $Job.awaySeconds) {
@@ -595,7 +644,7 @@ function Start-ChimeNotification {
 
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
     $summary = ''
-    if ($Kind -eq 'complete' -and $Settings.showSummary -eq $true) {
+    if ($Kind -eq 'complete' -and -not $delivery.route.remote -and $Settings.showSummary -eq $true) {
         $short = ([string]$Notification.'last-assistant-message' -replace '\s+', ' ').Trim()
         $summary = $short.Substring(0, [Math]::Min(100, $short.Length))
     }
@@ -640,7 +689,7 @@ function Start-ChimeNotification {
             chimeProject = $Directory
             route = $delivery.route
             session_id = $Notification.session_id
-            turn_id = $Notification.turn_id
+            turn_id = if ($Notification.'turn-id') { $Notification.'turn-id' } else { $Notification.turn_id }
             tool_use_id = $Notification.tool_use_id
             hook_event_name = $Notification.hook_event_name
             tool_name = $Notification.tool_name
