@@ -10,7 +10,7 @@ const player = 'codex-sound.ps1';
 const assets = [
     player, 'codex-sound-complete.wav', 'codex-sound-approval.wav',
     'chime-routing.ps1', 'chime-queue.ps1', 'chime-modes.ps1', 'chime-audio.ps1',
-    'chime-events.ps1', 'chime-pending.ps1', 'chime-flash.ps1', 'chime-windows.ps1',
+    'chime-events.ps1', 'chime-pending.ps1', 'chime-flash.ps1', 'chime-delivery.ps1', 'chime-windows.ps1',
     'sounds/wood.wav', 'sounds/wood-pair.wav', 'sounds/glass.wav', 'sounds/glass-pair.wav'
 ];
 const questions = '^request_user_input(_async)?$';

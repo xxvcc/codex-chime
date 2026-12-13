@@ -196,6 +196,10 @@ async function readRecords(handle, state, size, modified, observe) {
                 continue;
             }
             const record = parse(bytes.toString('utf8'));
+            if (record?.payload && ['event_msg', 'response_item', 'turn_context'].includes(record.type)) {
+                state.lastActivity = Date.parse(record.timestamp) || modified;
+                state.parsed = true;
+            }
             const event = applyRecord(state, record, modified);
             if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message);
         }
@@ -208,7 +212,8 @@ async function readRecords(handle, state, size, modified, observe) {
     }
 }
 
-function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, onError = () => {}, includeSummary = false }) {
+function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, onError = () => {},
+    onHealth = () => {}, includeSummary = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
     const seen = new Set();
@@ -218,6 +223,9 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
     let watcher;
     let pending;
     let lastSnapshot;
+    let lastRead = null;
+    let lastParsed = null;
+    let previousHealth;
     let queue = Promise.resolve();
 
     async function update(file, initial) {
@@ -235,6 +243,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
         if (same && size === previous.size && stat.mtimeMs === previous.mtime) return;
 
         const handle = await fs.promises.open(file, 'r');
+        lastRead = Date.now();
         const events = [];
         let state;
         try {
@@ -247,7 +256,8 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                     return;
                 }
                 const main = isMain(header.record, threadId);
-                state = { file, threadId, main, ino: stat.ino, birth: stat.birthtimeMs };
+                state = { file, threadId, main, ino: stat.ino, birth: stat.birthtimeMs,
+                    malformed: header.record?.type !== 'session_meta' };
                 if (main) {
                     const offset = await snapshotStart(handle, header.offset, size);
                     state.offset = offset;
@@ -271,6 +281,7 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                     events.push(event);
                 });
             }
+            if (state.parsed) lastParsed = Date.now();
             state.hash = await fingerprint(handle, size);
             state.size = size;
             state.mtime = stat.mtimeMs;
@@ -341,12 +352,26 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
 
     async function scan(changed, initial) {
         if (disposed) return;
+        let errorSeen = false;
         for (const file of changed ?? await listFiles()) {
             if (disposed) return;
             try { await update(file, initial); } catch (error) {
                 if (error.code === 'ENOENT') cursors.delete(file);
-                else onError(error);
+                else {
+                    errorSeen = true;
+                    onError(error);
+                }
             }
+        }
+        const recent = [...cursors.values()];
+        const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
+            recent.some(state => state.malformed || (state.main && state.parsed && !state.status)) ? 'format' :
+            recent.some(state => state.main && state.status) ? 'listening' : 'unverified';
+        const health = { status, lastRead, lastParsed, files: recent.length };
+        const fingerprint = JSON.stringify(health);
+        if (!disposed && previousHealth !== fingerprint) {
+            previousHealth = fingerprint;
+            onHealth(health);
         }
         publish();
     }

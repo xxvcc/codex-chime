@@ -4,7 +4,7 @@ const net = require('node:net');
 const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { createMonitor } = require('./session-monitor');
-const { signals } = require('./settings');
+const { signals, readSettings } = require('./settings');
 const { registrations, routeFor } = require('./workspace');
 
 // The named pipe has one owner per Codex home. Peers keep a connection open
@@ -65,7 +65,8 @@ function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
 async function dispatch({ directory, powershell, extensionPath }, event) {
     const { kind, threadId, turnId, callId, cwd } = event;
     if (alreadyHandled(directory, event)) return;
-    const route = routeFor(registrations(directory), threadId, cwd, '');
+    const prefs = readSettings(directory).sessions[threadId];
+    const route = routeFor(registrations(directory), threadId, cwd, '', prefs?.binding);
     const payload = kind === 'complete' ? {
         type: 'agent-turn-complete', 'thread-id': threadId, 'turn-id': turnId, cwd, route,
         'last-assistant-message': event.summary
@@ -89,6 +90,7 @@ function logService(options) {
     let leader = false;
     let monitor;
     let status = 'starting';
+    let health = {};
     let lastEvent = null;
     let tasks = [];
     let enabled = false;
@@ -106,6 +108,12 @@ function logService(options) {
         const current = createMonitor({
             sessionsDir: path.join(path.dirname(directory), 'sessions'),
             includeSummary: options.includeSummary,
+            onHealth(info) {
+                if (current !== monitor) return;
+                health = info;
+                status = info.status;
+                changed();
+            },
             onChange(next) {
                 if (current !== monitor) return;
                 tasks = next;
@@ -131,7 +139,7 @@ function logService(options) {
         });
         monitor = current;
         current.ready.then(() => {
-            if (current === monitor && status === 'starting') update('listening');
+            if (current === monitor && status === 'starting') update('waiting');
         }, () => {
             if (current === monitor) update('error');
         });
@@ -144,6 +152,7 @@ function logService(options) {
         for (const timer of timers) clearTimeout(timer);
         timers.clear();
         status = 'off';
+        health = {};
         tasks = [];
     }
 
@@ -157,7 +166,7 @@ function logService(options) {
             enabled = value;
             if (enabled) start();
             else stop();
-            return { leader, monitor: { status, lastEvent }, tasks };
+            return { leader, monitor: { ...health, status, lastEvent }, tasks };
         },
         dispose() {
             leader = false;

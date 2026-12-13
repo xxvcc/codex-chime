@@ -8,6 +8,24 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { trackWorkspace } = require('../workspace');
+const { routeFor } = require('../workspace');
+const { sidebarHint } = require('../identity');
+
+test('sidebar evidence overrides the old cwd and manual bindings require a live window', () => {
+    const session = randomUUID();
+    const marker = 'thread_stream_view_activity_changed active=true conversationId=' + session;
+    const original = { roots: ['D:\\Old'], windowId: randomUUID() };
+    const resumed = { roots: ['D:\\New'], windowId: randomUUID(), ...sidebarHint(marker) };
+    const binding = { windowId: original.windowId, project: original.roots[0] };
+    const locate = pref => routeFor([original, resumed], session, 'D:\\Old', session, pref);
+    assert.equal(locate().project, 'D:\\New');
+    assert.equal(locate().source, 'sidebar');
+    assert.equal(locate(binding).source, 'manual');
+    assert.equal(locate({ ...binding, windowId: randomUUID() }).host, undefined);
+    assert.equal(sidebarHint(marker + '\nActivating Codex extension').sidebar, '');
+    assert.equal(sidebarHint(marker + '\n' + marker.replace(session, randomUUID())).sidebar, '');
+    assert.equal(sidebarHint(marker + '\n' + marker.replace('true', 'false')).visible, '');
+});
 
 function setup(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-workspace-'));

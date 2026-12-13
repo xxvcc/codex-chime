@@ -15,6 +15,9 @@
 !chime-modes.ps1
 !chime-pending.ps1
 !workspace.js
+!identity.js
+!replay.js
+!chime-delivery.ps1
 !session-monitor.js
 !log-service.js
 !live.js

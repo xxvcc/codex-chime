@@ -6,6 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const integration = require('./integration');
 const { checkHooks } = require('./hooks');
+const { replay } = require('./replay');
 const { readSettings, updateSettings, history, reference, markRead, checkWave, signals, validPolicy, themes, builtins } = require('./settings');
 const { packSounds, unpackSounds } = require('./soundpack');
 
@@ -13,7 +14,7 @@ const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-const { trackWorkspace } = require('./workspace');
+const { trackWorkspace, registrations } = require('./workspace');
 const { logService } = require('./log-service');
 const { shareTasks, floatingPanel } = require('./live');
 const { inspectAudio, diagnosticReport } = require('./diagnostics');
@@ -147,7 +148,7 @@ function activate(context) {
         pending = entries.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.status === 'running').length;
         const waiting = snapshot.tasks.filter(task => ['approval', 'question'].includes(task.status)).length;
-        const issue = connection.issue || snapshot.monitor.status === 'error' ||
+        const issue = connection.issue || ['format', 'error'].includes(snapshot.monitor.status) ||
             (snapshot.monitor.status === 'off' && connection.optional);
         status.command = waiting || running ? 'codexChime.history' : issue ? 'codexChime.check' : 'codexChime.open';
         const icon = !settings.enabled || muted ? 'bell-slash' : issue ? 'warning' : 'bell';
@@ -164,7 +165,7 @@ function activate(context) {
         if (!settings.projects.some(project => project.path === scope)) scope = '';
         const { name, roots, focused } = workspace.current();
         panel.webview.postMessage({
-            type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
+            type: 'state', settings: { ...settings, sessions: undefined }, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
             monitor: snapshot.monitor, tasks: snapshot.tasks, diagnostics, entries: activeTab === 'history' ? entries : []
         });
@@ -190,6 +191,41 @@ function activate(context) {
     async function edit(change) {
         await updateSettings(directory, change);
         refresh();
+    }
+
+    async function editTask(id, action) {
+        const task = snapshot.tasks.find(row => row.id === id);
+        const thread = snapshot.routes[id]?.session;
+        if (!task || !thread) return;
+        let value;
+        if (action === 'rename') {
+            const alias = await vscode.window.showInputBox({
+                prompt: tr('会话别名，留空恢复原始标题', 'Session alias, leave blank to restore the original title'),
+                value: settings.sessions[thread]?.alias || task.title
+            });
+            if (alias === undefined) return;
+            value = alias.trim().slice(0, 60);
+        } else if (action === 'bind') {
+            const options = registrations(directory).flatMap(owner => owner.roots.map(project => ({
+                label: owner.name || path.basename(project),
+                description: project,
+                detail: (owner.host === process.pid ? tr('当前窗口 · ', 'Current window · ') : '') + 'PID ' + owner.host,
+                windowId: owner.windowId, project
+            })));
+            if (!options.length) return vscode.window.showInformationMessage(tr(
+                '请先打开本地项目窗口。', 'Open a local project window first.'));
+            const picked = await vscode.window.showQuickPick(options, {
+                title: tr('绑定至当前打开的项目窗口', 'Bind to an open workspace window'), matchOnDescription: true
+            });
+            if (!picked) return;
+            value = { windowId: picked.windowId, project: picked.project };
+        } else if (action !== 'unbind') return;
+        await edit(next => {
+            const pref = next.sessions[thread] ??= {};
+            if (action === 'rename') pref.alias = value;
+            if (action === 'bind') pref.binding = value;
+            if (action === 'unbind') delete pref.binding;
+        });
     }
 
     async function changeEvent(message) {
@@ -302,8 +338,9 @@ function activate(context) {
             case 'enabled':
                 return edit(next => { next.enabled = !!message.value; });
             case 'project':
-                if (!scope || scope !== message.scope || !['displayName', 'spokenName'].includes(message.field)
+                if (!scope || scope !== message.scope || !['displayName', 'spokenName', 'color'].includes(message.field)
                     || typeof message.value !== 'string') return refresh();
+                if (message.field === 'color' && message.value && !/^#[0-9a-f]{6}$/i.test(message.value)) return refresh();
                 return edit(next => {
                     const project = next.projects.find(item => item.path === message.scope);
                     if (project) project[message.field] = message.value.trim().slice(0, 40);
@@ -339,6 +376,19 @@ function activate(context) {
             case 'readAll':
                 for (const item of history(directory)) if (item.unread) markRead(directory, item.id);
                 return refresh();
+            case 'task': return editTask(message.id, message.action);
+            case 'replay': {
+                const target = panel;
+                let report;
+                try {
+                    report = await replay({ scenario: message.scenario, settings, scope, connection, trust,
+                        monitor: snapshot.monitor });
+                } catch {
+                    report = tr('回放未完成，请检查 PowerShell 和临时目录。', 'Replay failed. Check PowerShell and temporary storage.');
+                }
+                if (target && target === panel) target.webview.postMessage({ type: 'replayResult', message: report });
+                return;
+            }
             case 'openTask':
             case 'openEntry': {
                 const route = message.type === 'openTask' ? snapshot.routes[message.id] : reference(directory, message.id)?.route;
@@ -442,6 +492,7 @@ function activate(context) {
         }).catch(() => {});
     }
     const files = ['settings.json', 'history.jsonl', 'receipts', 'workspaces'].map(file => path.join(directory, file));
+    files.push(path.join(home, 'session_index.jsonl'));
     const stateFile = path.join(directory, 'live.json');
     const readPeer = () => { if (!live?.leader) refresh(); };
     fs.watchFile(stateFile, { persistent: false, interval: 600 }, readPeer);

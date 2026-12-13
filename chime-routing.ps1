@@ -22,6 +22,41 @@ function Test-ChimeRouteId([string]$Value) {
     return $Value.Length -eq 36 -and [guid]::TryParseExact($Value, 'D', [ref]$parsed) -and $parsed -ne [guid]::Empty
 }
 
+function Get-ChimeSessionPreference([string]$Session) {
+    if (-not (Test-ChimeRouteId $Session)) { return }
+    $file = Join-Path $chimeDirectory 'settings.json'
+    if ([IO.File]::Exists($file)) {
+        try { return (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))).sessions.$Session }
+        catch { return }
+    }
+}
+
+function Get-ChimeSessionTitle([string]$Session) {
+    if (-not (Test-ChimeRouteId $Session)) { return }
+    $pref = Get-ChimeSessionPreference $Session
+    if ($pref.alias) { return $pref.alias }
+    $file = Join-Path $codexDirectory 'session_index.jsonl'
+    if (-not [IO.File]::Exists($file)) { return }
+    try {
+        $stream = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete')
+        [void]$stream.Seek([Math]::Max(0L, $stream.Length - 1MB), 'Begin')
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+        $lines = $reader.ReadToEnd().Split([char]10)
+        for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+            if (-not $lines[$i].Contains($Session)) { continue }
+            try { $row = ConvertFrom-Json -InputObject $lines[$i] } catch { continue }
+            if ($row.id -eq $Session -and $row.thread_name) {
+                $title = ([string]$row.thread_name -replace '\s+', ' ').Trim()
+                return $title.Substring(0, [Math]::Min(80, $title.Length))
+            }
+        }
+    } catch { return }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
 function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
     $directoryPath = $Directory.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
     $route = @{
@@ -38,6 +73,25 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
     try {
         $hosts = Join-Path $chimeDirectory 'workspaces'
         if (-not [IO.Directory]::Exists($hosts)) { return $route }
+        $binding = (Get-ChimeSessionPreference $Session).binding
+        if (Test-ChimeRouteId $binding.windowId) {
+            foreach ($candidate in Get-ChildItem -LiteralPath $hosts -File -Filter '*.json') {
+                try {
+                    $entry = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($candidate.FullName))
+                    if ($entry.windowId -cne $binding.windowId -or $entry.roots -notcontains $binding.project -or
+                        [string]$entry.host -ne $candidate.BaseName) { continue }
+                    $process = Get-Process -Id $entry.host -ErrorAction Stop
+                    if ($candidate.LastWriteTimeUtc -lt $process.StartTime.ToUniversalTime()) { continue }
+                    $route.host = $entry.host
+                    $route.windowId = $entry.windowId
+                    $route.project = $binding.project
+                    $route.name = $entry.name
+                    $route.source = 'manual'
+                    Refresh-ChimeRouteFocus $route
+                    return $route
+                } catch { continue }
+            }
+        }
         $owner = Get-ChimeExtensionHost
         if (-not $owner -or -not $owner.CreationDate) { return $route }
         $base = Join-Path $hosts ([string]$owner.ProcessId)
@@ -78,6 +132,7 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
             if ($registration.name) { $route.name = [string]$registration.name }
             if ($registration.focused -is [bool]) { $route.focused = $registration.focused }
             if (Test-ChimeRouteId $registration.activeSession) { $route.activeSession = $registration.activeSession }
+            elseif (Test-ChimeRouteId $registration.visibleSidebar) { $route.activeSession = $registration.visibleSidebar }
         }
     } catch {
         # Missing process information or inaccessible files fall back to the event cwd.
@@ -107,6 +162,7 @@ function Refresh-ChimeRouteFocus($Route) {
             $registration.roots -notcontains $Route.project) { return }
         if ($registration.focused -is [bool]) { $Route.focused = $registration.focused }
         if (Test-ChimeRouteId $registration.activeSession) { $Route.activeSession = $registration.activeSession }
+        elseif (Test-ChimeRouteId $registration.visibleSidebar) { $Route.activeSession = $registration.visibleSidebar }
     } catch {
         # A closed or restarted window cannot suppress the reminder.
     }

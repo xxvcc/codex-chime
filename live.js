@@ -3,8 +3,10 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { registrations, routeFor } = require('./workspace');
+const { titles } = require('./identity');
+const { createHash } = require('node:crypto');
 
-function projectLabel(settings, root, cwd) {
+function projectRule(settings, root, cwd) {
     const base = root.toLowerCase() + '\\';
     const local = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').toLowerCase() + '\\';
     const location = local.startsWith(base) ? local : base;
@@ -13,7 +15,7 @@ function projectLabel(settings, root, cwd) {
         const folder = project.path.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
         if (location.startsWith(folder + '\\') && (!best || folder.length > best.path.length)) best = project;
     }
-    return best?.displayName || path.win32.basename(root) || 'Codex';
+    return best;
 }
 
 const rank = { approval: 0, question: 0, running: 1, completed: 2, failed: 2, cancelled: 2 };
@@ -22,14 +24,14 @@ const rank = { approval: 0, question: 0, running: 1, completed: 2, failed: 2, ca
 // is flushed, or survive it when the user turns off monitoring.
 function snapshot(directory, live, settings, entries, references) {
     const owners = registrations(directory);
+    const names = titles(directory);
     const rows = new Map();
     const routes = {};
     const byThread = new Map();
     for (const item of live.tasks) {
         const { threadId, startedAt, updatedAt, status } = item;
-        const route = routeFor(owners, threadId, item.cwd, threadId);
-        const project = projectLabel(settings, route.project, item.cwd);
-        rows.set(threadId, { id: threadId, startedAt, updatedAt, status, project, unread: false });
+        const route = routeFor(owners, threadId, item.cwd, threadId, settings.sessions?.[threadId]?.binding);
+        rows.set(threadId, { id: threadId, startedAt, updatedAt, status, unread: false });
         routes[threadId] = route;
         byThread.set(threadId, item);
     }
@@ -49,13 +51,29 @@ function snapshot(directory, live, settings, entries, references) {
         const prior = rows.get(thread);
         const status = waiting ? entry.event : 'completed';
         const id = entry.id;
-        const route = ref.route.windowId ? ref.route : (routes[thread] || ref.route);
+        const preference = settings.sessions?.[thread];
+        const existing = routes[thread] || routeFor(owners, thread, ref.route.project, id, preference?.binding);
+        const valid = owners.some(owner => owner.windowId === ref.route.windowId && owner.roots.includes(ref.route.project));
+        const route = valid && existing.source !== 'manual' && entry.trigger !== 'log' ? ref.route : existing;
         delete routes[thread];
         routes[id] = { ...route, id };
         rows.set(thread, {
-            id, status, project: entry.project || prior?.project || 'Codex', unread: entry.unread,
+            id, status, project: entry.project, unread: entry.unread,
             startedAt: prior?.startedAt || entry.at, updatedAt: completion ? current.updatedAt : entry.at
         });
+    }
+    for (const [thread, row] of rows) {
+        const current = byThread.get(thread);
+        const route = routes[row.id];
+        const preference = settings.sessions?.[thread];
+        const profile = projectRule(settings, route.project || '', current?.cwd);
+        const projectName = path.win32.basename(route.project || '');
+        row.project = profile?.displayName || projectName || row.project || 'Codex';
+        row.color = profile?.color || '';
+        row.projectKey = createHash('sha256').update((route.project || row.project).toLowerCase()).digest('hex').slice(0, 16);
+        row.title = preference?.alias || names.get(thread) || '';
+        row.source = route.ambiguous ? 'ambiguous' : route.source || 'session';
+        row.bound = !!preference?.binding;
     }
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] || b.updatedAt - a.updatedAt);
     return { owner: process.pid, monitor: live.monitor, tasks, routes, language: settings.language,

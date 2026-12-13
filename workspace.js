@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
+const { observeSidebar } = require('./identity');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const editor = 'chatgpt.conversationEditor';
@@ -56,6 +57,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     const file = path.join(hosts, process.pid + '.json');
     let previous = '';
     let disposed = false;
+    const hint = observeSidebar(context, update);
 
     function current() {
         const folders = vscode.workspace.workspaceFolders || [];
@@ -70,6 +72,8 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             focused: vscode.window.state.focused,
             sessions: (vscode.window.tabGroups.all || []).flatMap(group =>
                 group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean)),
+            sidebar: hint().sidebar || '',
+            visibleSidebar: hint().visible || '',
             activeSession: activeSession(vscode)
         };
     }
@@ -196,28 +200,35 @@ function registrations(directory) {
     return result;
 }
 
-function routeFor(owners, session, cwd, id) {
+function routeFor(owners, session, cwd, id, binding) {
     const directory = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').replace(/\\+$/, '');
     const fallback = { session, project: directory, id, source: 'session' };
     if (!validId(session)) return fallback;
-    const editors = owners.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
+    const manual = owners.find(owner => owner.windowId === binding?.windowId && owner.roots.includes(binding?.project));
+    if (binding && !manual) return { ...fallback, project: binding.project, ambiguous: true };
+    const tabs = owners.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
+    const sidebars = owners.filter(owner => owner.sidebar === session);
+    const editors = manual ? [manual] : tabs.length ? tabs : sidebars;
     const candidates = [];
     for (const owner of editors.length ? editors : owners) {
         for (const root of owner.roots) {
             if (typeof root !== 'string' || !/^[a-z]:\\./i.test(root)) continue;
-            if (editors.length && owner.roots.length === 1 ||
-                (directory + '\\').toLowerCase().startsWith(root.toLowerCase() + '\\')) {
+            const matches = (directory + '\\').toLowerCase().startsWith(root.toLowerCase() + '\\');
+            if (manual ? root === binding.project : matches || (editors.length && owner.roots.length === 1)) {
                 candidates.push({ owner, root });
             }
         }
     }
-    if (editors.length > 1) return fallback;
+    if (editors.length > 1) return { ...fallback, ambiguous: true };
     candidates.sort((a, b) => b.root.length - a.root.length);
-    if (!candidates.length || candidates[0].root.length === candidates[1]?.root.length) return fallback;
+    if (!candidates.length) return fallback;
+    if (candidates[0].root.length === candidates[1]?.root.length) return { ...fallback, ambiguous: true };
     const { owner, root } = candidates[0];
     const { host, windowId, focused, activeSession, name } = owner;
-    return { host, windowId, session, project: root, focused, activeSession, name, id,
-        source: owner.roots.length > 1 ? 'multi' : 'workspace' };
+    const source = manual ? 'manual' : tabs.length ? 'editor' : sidebars.length ? 'sidebar' :
+        owner.roots.length > 1 ? 'multi' : 'workspace';
+    return { host, windowId, session, project: root, focused, name, id, source,
+        activeSession: activeSession || owner.visibleSidebar || '' };
 }
 
 module.exports = { trackWorkspace, registrations, routeFor };

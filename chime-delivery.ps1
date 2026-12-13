@@ -1,0 +1,139 @@
+# Background-only work runs before entering the shared playback queue.
+function Read-ChimePolicy {
+    $file = Join-Path $chimeDirectory 'settings.json'
+    if ([IO.File]::Exists($file)) {
+        return ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
+    }
+}
+
+function Test-ChimePresentation {
+    try { return (Read-ChimePolicy).presentation -eq $true }
+    catch { return $true }
+}
+
+function Wait-ChimeAway($Job) {
+    $notice = $Job.notice
+    $route = $notice.route
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $away = $null
+    while ($clock.Elapsed.TotalMinutes -lt 5) {
+        $settings = Read-ChimePolicy
+        if ($settings.presentation -or $settings.awaySeconds -ne $Job.awaySeconds -or
+            $settings.enabled -eq $false -or $settings.mode -eq 'silent' -or
+            $settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'quiet' }
+        if ([IO.File]::Exists((Join-Path $chimeDirectory "receipts\$($Job.id).done"))) { return 'resolved' }
+        Refresh-ChimeRouteFocus $route
+        if ($route.focused -and (!$route.activeSession -or $route.activeSession -eq $route.session)) {
+            # The editor can momentarily lose its identity during a tab change.
+            $away = $null
+        } else {
+            if (-not $away) { $away = [Diagnostics.Stopwatch]::StartNew() }
+            if ($away.Elapsed.TotalSeconds -ge $Job.awaySeconds) {
+                if (-not (Test-ChimePending $notice $notice.kind)) { return 'resolved' }
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 750
+    }
+    return 'focus'
+}
+
+function Test-ChimeProjectBusy([string]$Directory) {
+    $file = Join-Path $chimeDirectory 'live.json'
+    if (-not [IO.File]::Exists($file)) { return $false }
+    try {
+        $live = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
+        if ($live.monitor.status -ne 'listening' -or -not (Get-Process -Id $live.owner -ErrorAction SilentlyContinue)) {
+            return $false
+        }
+        foreach ($task in $live.tasks) {
+            if ($task.stale -or (-not $task.running -and -not $task.pendingCount)) { continue }
+            if ($live.routes.($task.id).project -eq $Directory) { return $true }
+        }
+    } catch { return $false }
+    return $false
+}
+
+# One expiring counter per project (or one global counter). A newer completion
+# takes over the timer. Inactive workers never hold the playback or history lock.
+function Update-ChimeBatch($Job, [string]$Directory, [switch]$Join) {
+    $group = 'all'
+    if ($Job.settleSeconds) { $group = $Directory.TrimEnd('\').ToUpperInvariant() }
+    $hash = (Get-ChimeDigest ($chimeDirectory + '/' + $group)).Replace('/', '-').Substring(0, 24)
+    $mutex = [Threading.Mutex]::new($false, "Local\CodexChimeBatch-$hash")
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne(1500) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (-not $owned) { throw 'Batch counter busy.' }
+        $queue = Join-Path $chimeDirectory 'queue'
+        [void][IO.Directory]::CreateDirectory($queue)
+        $file = Join-Path $queue "$hash.batch"
+        $last = $null
+        if ([IO.File]::Exists($file)) {
+            try { $last = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file)) } catch { }
+        }
+        if (-not $Join) {
+            if ($last.id -ne $Job.id) { return 0 }
+            [IO.File]::Delete($file)
+            return [int]$last.count
+        }
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $count = 1
+        if ($last.at -le $now -and $last.at -gt $now - 60000) { $count += [int]$last.count }
+        $temp = "$file.$PID.tmp"
+        try {
+            $record = @{id = $Job.id; count = $count; at = $now}
+            [IO.File]::WriteAllText($temp, (ConvertTo-Json $record -Compress))
+            Publish-ChimeFile $temp $file
+        } finally { [IO.File]::Delete($temp) }
+    } finally {
+        if ($owned) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
+function Wait-ChimeBatch($Job, [string]$Directory) {
+    $seconds = if ($Job.settleSeconds) { $Job.settleSeconds } else { $Job.batchSeconds }
+    Update-ChimeBatch $Job $Directory -Join
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $quietStart = 0
+    $cancel = $null
+    while ($clock.Elapsed.TotalSeconds -lt 60) {
+        Start-Sleep -Milliseconds 500
+        $settings = Read-ChimePolicy
+        if ($settings.presentation -or $settings.mode -eq 'silent' -or $settings.enabled -eq $false -or
+            $settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) {
+            $cancel = 'quiet'
+            break
+        }
+        if ($Job.settleSeconds -and (Test-ChimeProjectBusy $Directory)) { $quietStart = $clock.Elapsed.TotalSeconds }
+        if ($clock.Elapsed.TotalSeconds - $quietStart -ge $seconds) { break }
+    }
+    $Job.batchCount = Update-ChimeBatch $Job $Directory
+    if ($cancel) { return $cancel }
+    if (-not $Job.batchCount) { return 'merged' }
+    if ($clock.Elapsed.TotalSeconds - $quietStart -lt $seconds) { return 'expired' }
+}
+
+function Get-ChimeCardArea($Job) {
+    $primary = [Windows.SystemParameters]::WorkArea
+    if ($Job.cardScreen -ne 'source') { return $primary }
+    try {
+        $route = $Job.notice.route
+        if (-not $route.windowId) { return $primary }
+        Initialize-ChimeWindows
+        $folder = if ($route.source -eq 'multi') { $route.name } else { $route.project }
+        $target = [ChimeWindows]::Target($folder)
+        if ($target -eq [IntPtr]::Zero) { return $primary }
+        $hostInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$([uint32]$route.host)" -Property ParentProcessId,Name
+        if ($hostInfo.Name -notin @('Code.exe', 'Code - Insiders.exe')) { return $primary }
+        Initialize-ChimeFlash
+        $title = [ChimeFlash]::Title($target, $hostInfo.ParentProcessId)
+        if ([ChimeWindows]::Rank($title, $folder) -ne $folder.Length) { return $primary }
+        Add-Type -AssemblyName System.Windows.Forms
+        $area = [Windows.Forms.Screen]::FromHandle($target).WorkingArea
+        $scale = [Windows.Media.VisualTreeHelper]::GetDpi([Windows.Controls.Border]::new())
+        return [Windows.Rect]::new($area.Left / $scale.DpiScaleX, $area.Top / $scale.DpiScaleY,
+            $area.Width / $scale.DpiScaleX, $area.Height / $scale.DpiScaleY)
+    } catch { return $primary }
+}

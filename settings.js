@@ -1,12 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { sessionPreferences } = require('./identity');
 
 const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
 const defaults = {
-    monitor: true, flash: false, floating: false, approvalDelay: 0,
+    monitor: true, flash: false, floating: false, approvalDelay: 0, speakTitle: false,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
     voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',
@@ -66,6 +67,7 @@ function readSettings(directory) {
     const projects = (source.projects || []).map(project => ({
         path: project.path,
         displayName: cleanName(project.displayName),
+        color: /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
         spokenName: cleanName(project.spokenName),
         muteUntil: Number.isSafeInteger(project.muteUntil) ? project.muteUntil : 0,
         events: normalizeEvents(project.events)
@@ -75,6 +77,7 @@ function readSettings(directory) {
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
         events: normalizeEvents(source.events),
+        sessions: sessionPreferences(source.sessions),
         projects
     };
 }
@@ -120,7 +123,7 @@ function history(directory, references) {
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
             const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
-            if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
+            if ((Object.hasOwn(signals, event) || event === 'failed') && Number.isFinite(at)) {
                 const item = { at, event, project, reason, durationMs, source };
                 if (['log', 'hook', 'notify', 'repeat'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
@@ -136,7 +139,8 @@ function history(directory, references) {
                         delete item.channels.outcome;
                     }
                     for (const channel of ['sound', 'voice', 'desktop', 'flash']) {
-                        if (item.channels[channel] === 'pending' && Date.now() - at > 90000) {
+                        const timeout = reason === 'deferred' ? 360000 : 90000;
+                        if (item.channels[channel] === 'pending' && Date.now() - at > timeout) {
                             item.channels[channel] = 'unknown';
                         }
                     }

@@ -174,6 +174,18 @@ test('native watcher discovers nested logs, limits recent results and respects d
     assert.equal(s.events.length, 25);
 });
 
+test('reports an empty directory separately from recognized activity', async t => {
+    const health = [];
+    const s = setup(t, { onHealth: state => health.push(state) });
+    await s.restart();
+    assert.equal(health.at(-1).status, 'waiting');
+    await s.append(meta(s.thread) + line('event_msg', { type: 'new_format' }));
+    assert.equal(health.at(-1).status, 'format');
+    await s.append(start('active'));
+    assert.equal(health.at(-1).status, 'listening');
+    assert.equal(health.at(-1).files, 1);
+});
+
 test('starts before the sessions directory exists and recovers on rescan', async t => {
     const s = setup(t);
     fs.rmSync(s.sessionsDir, { recursive: true });

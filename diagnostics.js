@@ -79,7 +79,7 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
     return {
         version: typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : 'unknown',
         connection: {
-            monitor: ['starting', 'listening', 'off', 'error'].includes(monitor?.status) ? monitor.status : 'unknown',
+            monitor: ['starting', 'listening', 'off', 'error', 'format', 'waiting', 'unverified'].includes(monitor?.status) ? monitor.status : 'unknown',
             complete: connection.complete === true,
             approval: connection.approval === true,
             question: connection.question === true,
