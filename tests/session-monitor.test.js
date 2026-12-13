@@ -370,3 +370,168 @@ test('finds the active turn beyond an oversized result and expires old task snap
     await s.append(done('big'));
     assert.deepEqual(s.events, []);
 });
+
+test('a bounded restart cannot declare completion when a previous prompt may be outside the snapshot', async t => {
+    const s = setup(t);
+    fs.writeFileSync(s.file, meta(s.thread) + start('before') + prompt('older'));
+    fs.truncateSync(s.file, 34 * 1024 * 1024);
+    fs.appendFileSync(s.file, '\n' + start('answer') + reply('older', 0));
+    await s.restart();
+    await s.append(done('answer') + start('other') + done('other'));
+    assert.deepEqual(s.events, []);
+    const fresh = line('response_item', { type: 'message', role: 'user', content: [{ text: 'Continue' }] });
+    await s.append(start('fresh') + fresh + done('fresh'));
+    assert.deepEqual(s.events.map(event => event.turnId), ['fresh']);
+});
+
+test('empty questions and replayed calls after answers do not reopen prompts', async t => {
+    const s = setup(t);
+    await s.restart();
+    const empty = line('response_item', {
+        type: 'function_call', name: 'request_user_input_async', call_id: 'empty', arguments: '{"questions":[]}'
+    });
+    const sync = prompt('sync', 'request_user_input');
+    await s.append(meta(s.thread) + start('sync') + empty + sync + output('sync', { answers: {} }) + sync);
+    assert.equal(s.tasks()[0].remaining, 0);
+    assert.deepEqual(s.events, []);
+    await s.append(done('sync') + start('two') + prompt('async') +
+        output('async', [{ type: 'input_text', text: '{"accepted":true}' }]));
+    assert.equal(s.tasks()[0].remaining, 2);
+    const structured = JSON.stringify([{ questionItemId: ['request_user_input_async', 'async', 0] }]);
+    const response = line('event_msg', { type: 'user_message',
+        message: '<send_user_message_question_reply>\n' + structured + '\n</send_user_message_question_reply>' });
+    await s.append(response + output('async', '[{"status":"pending"}]') + done('two'));
+    assert.equal(s.tasks()[0].remaining, 1);
+    await s.append(start('three') + reply('async', 1) + prompt('async'));
+    await s.restart();
+    assert.equal(s.tasks()[0].remaining, 0);
+    await s.append(done('three'));
+    assert.deepEqual(s.events.map(event => event.kind), ['complete', 'question', 'complete']);
+});
+
+const context = (turn_id, approval_policy = 'on-request', approvals_reviewer = 'user') =>
+    line('turn_context', { turn_id, approval_policy, approvals_reviewer });
+const command = (call_id, args, name = 'exec_command', stamp) => line('response_item', {
+    type: 'function_call', call_id, name, arguments: JSON.stringify(args)
+}, stamp);
+const escalated = { sandbox_permissions: 'require_escalated', cmd: 'private-command' };
+const access = { file_system: { entries: [
+    { path: { type: 'special', value: { kind: 'project_roots', subpath: 'private-path' } }, access: 'write' }
+] } };
+
+test('manual permission candidates use exact fields and follow per-call results across restarts', async t => {
+    const s = setup(t);
+    await s.restart();
+    const begin = meta(s.thread) + start('one') + context('one');
+    const initial = Date.now();
+    const first = command('one', escalated, 'functions.exec_command', new Date(initial + 1).toISOString());
+    const second = command('two', { permissions: access }, 'request_permissions', new Date(initial + 2).toISOString());
+    await s.append(begin + first + first + second);
+    const current = () => s.tasks()[0];
+    assert.equal(current().suspectedCount, 2);
+    assert.equal(current().suspectedSince, initial + 1);
+    assert.equal(current().status, 'running');
+    assert.doesNotMatch(JSON.stringify(current()), /private-path|private-command/);
+    await s.append(output('one', {}) + first);
+    await s.restart();
+    assert.deepEqual(current().suspectedIds, ['two']);
+    assert.equal(current().suspectedSince, initial + 2);
+    await s.append(output('two', {}) + second);
+    assert.equal(current().suspectedCount, 0);
+    assert.equal(current().suspectedSince, undefined);
+    await s.append(command('three', { sandbox_permissions: 'with_additional_permissions',
+        additional_permissions: { network: { enabled: true } } }));
+    assert.deepEqual(current().suspectedIds, ['three']);
+    await s.append(line('event_msg', { type: 'exec_command_begin', call_id: 'three' }));
+    assert.equal(current().suspectedCount, 0);
+    assert.equal(current().longCommand, true);
+    await s.append(line('event_msg', { type: 'exec_command_end', call_id: 'three' }));
+    assert.equal(current().longCommand, false);
+    await s.append(start('next') + command('same', escalated));
+    assert.equal(current().suspectedCount, 0);
+    assert.deepEqual(s.events, []);
+    await s.append(context('next') + command('one', escalated) + done('next') + command('late', escalated));
+    assert.equal(current().suspectedCount, 0);
+    assert.deepEqual(s.events.map(event => event.kind), ['complete']);
+});
+
+test('parallel candidates stay bounded and reset on interruption or a new turn', async t => {
+    const s = setup(t);
+    await s.restart();
+    const parallel = Array.from({ length: 40 }, (_, index) => command('cmd-' + index, escalated)).join('');
+    await s.append(meta(s.thread) + start('one') + context('one') + parallel);
+    assert.equal(s.tasks()[0].suspectedCount, 32);
+    await s.append(start('two') + context('two') + command('new', escalated));
+    assert.deepEqual(s.tasks()[0].suspectedIds, ['new']);
+    await s.append(line('event_msg', { type: 'turn_aborted', turn_id: 'two' }));
+    assert.equal(s.tasks()[0].suspectedCount, 0);
+    assert.deepEqual(s.events, []);
+});
+
+test('policy and reviewer checks exclude ordinary long tools and unrecognized or automated requests', async t => {
+    const s = setup(t);
+    await s.restart();
+    await s.append(meta(s.thread) + start('ordinary') + context('ordinary') +
+        command('plain', { cmd: 'sandbox_permissions require_escalated' }) +
+        command('nested', { tool_input: escalated }) + command('mcp', escalated, 'mcp__exec_command') +
+        command('empty', { permissions: {} }, 'request_permissions') +
+        command('other', { permissions: { file_system: { entries: [] } } }, 'request_permissions') +
+        command('previous', escalated, 'exec_command', new Date(Date.now() - 60000).toISOString()));
+    assert.equal(s.tasks()[0].longCommand, true);
+    assert.equal(s.tasks()[0].suspectedCount, 0);
+    for (const [policy, reviewer] of [
+        ['never'], ['unknown'], ['on-request', 'auto_review'], ['on-request', 'guardian_subagent'],
+        ['on-request', 'unknown'], [{ granular: { sandbox_approval: false, request_permissions: false } }]
+    ]) {
+        const id = randomUUID();
+        await s.append(start(id) + context(id, policy, reviewer) + command('one', escalated) +
+            command('two', { permissions: access }, 'request_permissions'));
+        assert.equal(s.tasks()[0].suspectedCount, 0);
+    }
+    await s.append(start('granular') + context('granular', { granular: { request_permissions: true } }) +
+        command('one', escalated) + command('two', { permissions: access }, 'request_permissions'));
+    assert.deepEqual(s.tasks()[0].suspectedIds, ['two']);
+    await s.append(start('untrusted') + context('untrusted', 'untrusted') +
+        command('plain', { cmd: 'test' }) + command('patch', {}, 'apply_patch'));
+    assert.deepEqual(s.tasks()[0].suspectedIds, ['plain', 'patch']);
+    await s.append(line('event_msg', { type: 'thread_settings_applied', thread_id: s.thread,
+        thread_settings: { approval_policy: 'on-request', approvals_reviewer: 'auto_review' } }));
+    assert.equal(s.tasks()[0].suspectedCount, 0);
+    assert.deepEqual(s.events, []);
+});
+
+test('remote versions track complete bytes and preserve the first tool completion time on replay', async t => {
+    const s = setup(t, { remoteProject: () => true });
+    const call = command('one', escalated);
+    const initial = meta(s.thread) + start('task') + context('task') + call;
+    fs.writeFileSync(s.file, initial);
+    await s.restart();
+    const task = () => s.tasks()[0];
+    const epoch = task().logEpoch;
+    assert.match(epoch, /^[0-9a-f]{32}$/);
+    assert.equal(task().logModified, fs.statSync(s.file).mtimeMs);
+    assert.equal(task().logOffset, Buffer.byteLength(initial));
+    const ended = Date.now();
+    const result = line('response_item', { type: 'function_call_output', call_id: 'one', output: 'private' },
+        new Date(ended).toISOString());
+    await s.append(result.slice(0, -1));
+    assert.equal(task().logOffset, Buffer.byteLength(initial));
+    await s.append('\n' + call + output('one', {}));
+    await s.restart();
+    assert.equal(task().logEpoch, epoch);
+    assert.equal(task().logOffset, fs.statSync(s.file).size);
+    assert.equal(task().tools[0].doneAt, ended);
+    assert.equal(task().suspectedCount, 0);
+    assert.doesNotMatch(JSON.stringify(task()), /private/);
+    const modified = task().logModified;
+    fs.writeFileSync(s.file, initial);
+    fs.utimesSync(s.file, new Date(), new Date(modified + 2000));
+    await s.refresh();
+    assert.equal(task().logEpoch, epoch);
+    assert.ok(task().logModified > modified);
+    assert.equal(task().logOffset, Buffer.byteLength(initial));
+    fs.renameSync(s.file, s.file + '.old');
+    fs.writeFileSync(s.file, initial);
+    await s.refresh();
+    assert.notEqual(task().logEpoch, epoch);
+});

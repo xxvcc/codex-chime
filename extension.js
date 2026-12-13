@@ -175,6 +175,7 @@ function activate(context) {
         pending = tracked.filter(item => item.pending).length;
         const running = snapshot.tasks.filter(task => task.running && !task.stale && !task.offline).length;
         const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
+        const suspected = snapshot.tasks.filter(task => task.suspected && !task.hidden).length;
         const issue = connection.issue || ['missing','offline','error','incompatible','format'].includes(remote.state?.status) ||
             ['format', 'error'].includes(snapshot.monitor.status) ||
             (snapshot.monitor.status === 'off' && connection.optional);
@@ -183,6 +184,7 @@ function activate(context) {
         status.text = '$(' + icon + ') Chime';
         if (running) status.text += ' · ' + running + tr(' 个运行中', ' running');
         if (waiting) status.text += ' · ' + waiting + tr(' 条待处理', ' pending');
+        if (suspected && !settings.presentation) status.text += ' · ' + suspected + tr(' 个疑似待审批', ' possible approvals');
         const label = !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
             : issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
         const hint = waiting || running ? tr('打开任务中心', 'Open tasks') :
@@ -661,7 +663,7 @@ function activate(context) {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
             }).catch(() => refresh());
         }
-        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(task => task.running && !task.pendingCount &&
+        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(task => task.running && !task.pendingCount && !task.suspected &&
             !task.stale && Date.now() - task.lastActivity >= settings.idleMinutes * 60000)) refresh();
     }, 5000);
     context.subscriptions.push(

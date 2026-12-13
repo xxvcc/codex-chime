@@ -347,6 +347,9 @@ function New-ChimeRow($Task, $Status) {
         $row.FindName('Open').BorderBrush = $Task.color
         $row.FindName('Open').BorderThickness = '3,0,0,0'
     }
+    if ($Task.suspected) {
+        $Status = if ($english) { 'Possible approval' } else { '疑似待审批' }
+    }
     if ($Task.reviewing) {
         $review = if ($english) { 'Reviewing approval' } else { '审批复核中' }
         $Status = if ($Task.pendingCount) { "$Status · $review" } else { $review }
@@ -365,7 +368,7 @@ function New-ChimeRow($Task, $Status) {
     }
     if ($Task.muted) { $Status += if ($english) { ' · Completions muted' } else { ' · 完成静音' } }
     $row.FindName('Status').Text = $Status
-    $row.FindName('Status').Foreground = $colors[$Task.status]
+    $row.FindName('Status').Foreground = if ($Task.suspected) { $colors.approval } else { $colors[$Task.status] }
     $open = $row.FindName('Open')
     $open.Tag = $Task.id
     $open.ToolTip = "$title`n$Status"

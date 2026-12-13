@@ -1,5 +1,12 @@
 # Codex Chime 更新日志
 
+## 1.3.0 预览版 · 2026-12-13
+
+- 本机和 Linux Remote-SSH 新增「疑似待审批」静默提示与筛选。根据结构化权限申请和执行策略判断，保留原有审批提醒和去重。审批声音与桌面卡片仍需信任 `PermissionRequest`。
+- 区分远端心跳、任务快照和事件，修复多窗口状态倒退、离线过早去重、同一次调用多份审批记录及后续命令让旧审批重新出现的问题。
+- 改进异步多题的送达回执和重复调用处理。大日志恢复时，若旧问题状态不明确，暂缓该轮的完成提醒。
+- Both extensions now show silent possible approvals, improve SSH reconnection and handle replayed questions and truncated session logs more conservatively.
+
 ## 1.2.1 预览版 · 2026-12-13
 
 - 在接入检查中标明 Linux 的等待回复提醒来自会话日志。Windows 开启自动监听后，已有的 `PreToolUse` 作为备用。

@@ -206,7 +206,7 @@ input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7
 .projectName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
 .taskStatus, .elapsed { color: var(--muted); }
 .running .taskStatus { color: var(--accent); }
-.approval .taskStatus, .failed .taskStatus { color: var(--orange); }
+.approval .taskStatus, .suspected .taskStatus, .failed .taskStatus { color: var(--orange); }
 .question .taskStatus { color: var(--purple); }
 .offline .taskStatus { color: var(--muted); }
 .elapsed { font-variant-numeric: tabular-nums; text-align: right; }

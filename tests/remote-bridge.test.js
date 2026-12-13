@@ -142,3 +142,210 @@ test('remote approval review, completion mute and offline status remain separate
     task.turnId = randomUUID();
     assert.equal(view().muted, false);
 });
+
+function approval(window, extra = {}) {
+    const callId = randomUUID();
+    const row = { ...window.row, status: 'running', running: true, approvalIds: [callId], ...extra };
+    return { ...window.message, tasks: [row], events: [{ ...row, kind: 'approval', callId }] };
+}
+
+test('source snapshot time survives duplicate-window heartbeats and delayed full snapshots', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const active = await connect(source, 'main');
+    const other = await connect(source, 'alias');
+    const pending = approval(active);
+    const now = pending.now;
+    const inbox = remoteInbox(dir);
+    const stale = { ...other.message, events: [], tasks: [{ ...pending.tasks[0], approvalIds: [] }], now: now - 1 };
+    other.receive(stale);
+    active.receive(pending);
+    other.receive({ ...stale, tasks: undefined, now: now + 1, seq: 2 });
+    const initial = inbox.scan(true);
+    assert.equal(initial.tasks[0].approvalIds.length, 1);
+    assert.deepEqual(initial.events.map(event => event.kind), ['approval']);
+
+    other.receive({ ...pending, token: other.message.token, seq: 3, now: now + 2, tasksAt: now });
+    active.receive({ ...stale, token: pending.token, seq: 2, now: now + 3, tasksAt: now + 1 });
+    assert.equal(inbox.scan(true).tasks[0].approvalIds.length, 0);
+    other.receive({ ...stale, tasks: undefined, seq: 4, now: now + 4 });
+    assert.equal(inbox.scan(true).tasks[0].approvalIds.length, 0);
+    other.receive({ ...pending, token: other.message.token, seq: 5, now: now + 5, tasksAt: now });
+    const delayed = remoteInbox(dir).scan(true);
+    assert.equal(delayed.tasks[0].approvalIds.length, 0);
+    assert.deepEqual(delayed.events, []);
+});
+
+test('log offsets order competing views only within the same file generation', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const active = await connect(source, 'main');
+    const other = await connect(source, 'alias');
+    const logEpoch = 'c'.repeat(32);
+    const pending = approval(other, { logEpoch, logOffset: 100 });
+    const inbox = remoteInbox(dir);
+    active.receive({ ...active.message, now: pending.now - 1, events: [],
+        tasks: [{ ...active.row, logEpoch, logOffset: 200 }] });
+    other.receive(pending);
+    const latest = inbox.scan(true);
+    assert.equal(latest.tasks[0].logOffset, 200);
+    assert.deepEqual(latest.events, []);
+    active.receive({ ...pending, token: active.message.token, seq: 2, now: pending.now + 1 });
+    assert.equal(inbox.scan(true).tasks[0].logOffset, 200);
+    const rotated = approval(other, { logEpoch: 'd'.repeat(32), logOffset: 5 });
+    other.receive({ ...rotated, seq: 2, now: pending.now + 2 });
+    const current = inbox.scan(true);
+    assert.equal(current.tasks[0].logOffset, 5);
+    assert.equal(current.events.length, 1);
+});
+
+test('a shorter rewrite clears a pending request despite a delayed view of the old bytes', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const active = await connect(source, 'main');
+    const peer = await connect(source, 'alias');
+    const logEpoch = 'd'.repeat(32);
+    const pending = approval(active, { logEpoch, logOffset: 900, logModified: 1000.1 });
+    const inbox = remoteInbox(dir);
+    active.receive(pending);
+    assert.equal(inbox.scan(true).tasks[0].approvalIds.length, 1);
+    active.receive({ ...active.message, seq: 2, events: [],
+        tasks: [{ ...active.row, logEpoch, logOffset: 300, logModified: 1000.2 }] });
+    peer.receive({ ...pending, token: peer.message.token, now: pending.now + 10 });
+    const current = inbox.scan(true);
+    assert.equal(current.tasks[0].logOffset, 300);
+    assert.equal(current.tasks[0].approvalIds.length, 0);
+    assert.deepEqual(current.events, []);
+});
+
+test('same-millisecond changes update the task view and an older sequence cannot restore a prompt', async t => {
+    const { connect, dir } = setup(t);
+    const client = await connect(randomUUID(), 'main');
+    const pending = approval(client);
+    const inbox = remoteInbox(dir);
+    const now = pending.now;
+    t.mock.method(Date, 'now', () => now);
+    client.receive(pending);
+    assert.equal(inbox.scan(true).tasks[0].approvalIds.length, 1);
+    client.receive({ ...client.message, seq: 2, events: [] });
+    const latest = inbox.scan(true);
+    assert.equal(latest.changed, true);
+    assert.equal(latest.tasks[0].approvalIds.length, 0);
+    client.receive(pending);
+    assert.equal(inbox.scan(true).changed, false);
+});
+
+test('defer offline approval claims until reconnection, including across inbox restarts', async t => {
+    const { connect, dir } = setup(t);
+    const client = await connect(randomUUID(), 'main');
+    const pending = approval(client);
+    let now = pending.now;
+    t.mock.method(Date, 'now', () => now);
+    client.receive(pending);
+    now += 46000;
+    const offline = remoteInbox(dir).scan(true);
+    assert.equal(offline.tasks[0].online, false);
+    assert.deepEqual(offline.events, []);
+    client.receive({ ...pending, seq: 2, now, events: [], tasks: undefined });
+    assert.deepEqual(remoteInbox(dir).scan(true).events.map(event => event.kind), ['approval']);
+    client.receive({ ...pending, seq: 3, now });
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+});
+
+test('an equivalent peer can take over an offline snapshot without another alert', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const latest = await connect(source, 'main');
+    const peer = await connect(source, 'alias');
+    const pending = approval(latest, { logEpoch: 'b'.repeat(32), logOffset: 220 });
+    let now = pending.now;
+    t.mock.method(Date, 'now', () => now);
+    peer.receive({ ...pending, token: peer.message.token, tasksAt: now - 1 });
+    latest.receive(pending);
+    assert.equal(remoteInbox(dir).scan(true).events.length, 1);
+    now += 46000;
+    peer.receive({ ...peer.message, now, seq: 2, tasks: undefined, events: [] });
+    const result = remoteInbox(dir).scan(true);
+    assert.equal(result.tasks[0].online, true);
+    assert.equal(result.tasks[0].hostLabel, 'SSH · alias');
+    assert.deepEqual(result.events, []);
+});
+
+test('a delayed approval is discarded after resolution or expiry even if a peer still has an old snapshot', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const active = await connect(source, 'main');
+    const other = await connect(source, 'alias');
+    const pending = approval(active, { logEpoch: 'c'.repeat(32), logOffset: 400 });
+    const delayed = { ...pending, token: other.message.token, events: [] };
+    let now = pending.now;
+    t.mock.method(Date, 'now', () => now);
+    active.receive(pending);
+    now += 46000;
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    active.receive({ ...active.message, now, seq: 2, events: [],
+        tasks: [{ ...active.row, logEpoch: 'c'.repeat(32), logOffset: 500 }] });
+    other.receive({ ...delayed, now: now + 1 });
+    const cleared = remoteInbox(dir).scan(true);
+    assert.equal(cleared.tasks[0].approvalIds.length, 0);
+    assert.deepEqual(cleared.events, []);
+
+    const another = approval(active, { logEpoch: 'c'.repeat(32), logOffset: 600 });
+    active.receive({ ...another, now, seq: 3 });
+    now += 46000;
+    other.receive({ ...delayed, now, seq: 2, tasks: undefined });
+    const stale = remoteInbox(dir).scan(true);
+    assert.equal(stale.tasks[0].online, false);
+    assert.deepEqual(stale.events, []);
+    now += 15000;
+    active.receive({ ...another, now, seq: 4, events: [] });
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    assert.ok(!fs.readdirSync(path.join(dir, 'remote')).some(file => file.endsWith('.batch')));
+});
+
+test('reconnect suppresses an old completion after the thread moves to a new turn', async t => {
+    const { connect, dir } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'main');
+    let now = message.now;
+    t.mock.method(Date, 'now', () => now);
+    receive(message);
+    now += 46000;
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    receive({ ...message, now, seq: 2, events: [], tasks: [{ ...row, turnId: randomUUID() }] });
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+});
+
+test('reconnect delivers a still-open cross-turn question once', async t => {
+    const { connect, dir } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'main');
+    const callId = randomUUID();
+    let now = message.now;
+    t.mock.method(Date, 'now', () => now);
+    receive({ ...message, events: [{ ...row, kind: 'question', callId }] });
+    now += 46000;
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    receive({ ...message, now, seq: 2, events: [], tasks: [
+        { ...row, turnId: randomUUID(), status: 'question', running: true, questionIds: [callId] }
+    ] });
+    assert.deepEqual(remoteInbox(dir).scan(true).events.map(event => event.kind), ['question']);
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+});
+
+test('remote suspected approvals carry only bounded counts and adjusted timestamps', async t => {
+    const { connect, dir } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'main');
+    const now = message.now + 30000;
+    t.mock.method(Date, 'now', () => now);
+    for (const invalid of [{ logEpoch: 'invalid' }, { logOffset: -1 }, { logOffset: 1.5 }, { logModified: 'bad' },
+        { suspectedCount: 33 }, { suspectedCount: -1 }, { suspectedSince: 'bad' }]) {
+        assert.equal(receive({ ...message, tasks: [{ ...row, ...invalid }] }).accepted, false);
+    }
+    assert.equal(receive({ ...message, tasksAt: 'bad' }).accepted, false);
+    const task = { ...row, logEpoch: 'a'.repeat(32), logOffset: 0, suspectedCount: 2, suspectedSince: message.now - 1500 };
+    assert.equal(receive({ ...message, events: [], tasks: [task] }).accepted, true);
+    const received = remoteInbox(dir).scan(true).tasks[0];
+    assert.equal(received.suspectedCount, 2);
+    assert.equal(received.suspectedSince, now - 1500);
+    assert.equal(received.logOffset, 0);
+    assert.equal(received.logEpoch, task.logEpoch);
+});

@@ -14,6 +14,8 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 安装 Linux 采集器并启用监听后，采集器在远端解析该用户的 Codex 日志，只上报匹配当前 SSH 窗口工作区根目录的任务。Chime 通过 VS Code 现有 SSH 连接发送来源、窗口、会话、轮次和请求标识、项目键、事件类别、任务状态、时间、计数及组件健康信息。项目键由远端目录和仅保存在该主机的随机值计算。聊天正文、会话标题、回复摘要、工具参数和输出、完整日志路径及凭据均排除在事件数据之外。主机与项目显示名来自 VS Code 窗口信息或本机设置，可能出现在语音、卡片与历史中。
 
+1.3.0 的日志推断在会话所在设备上处理。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。原始命令、工具参数和日志正文留在来源设备。
+
 Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。采集器扫描时清理超过 24 小时的审批记录。撤销接入并停止采集器后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
 
 Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和窗口快照、待投递事件及去重记录，`actions/` 用于传递临时卡片操作和响应。工作区登记、任务快照、设置与历史可能包含主机标签、项目键和跳转所需的会话标识。断线后保留的快照会在超过 24 小时后的扫描中清理。清空提醒记录会保留这些独立的状态文件。
@@ -55,6 +57,8 @@ Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/sessio
 ### Remote-SSH preview
 
 With the Linux collector installed and monitoring enabled, the collector parses the remote user’s Codex logs on that host. It reports tasks under the current SSH window’s workspace roots. Chime sends source, window, session, turn and request identifiers, project keys, event types, task state, timestamps, counts and component health over the existing VS Code SSH connection. Project keys use the remote directory and a random value stored only on that host. Events exclude conversation text, titles, summaries, tool arguments and output, full log paths and credentials. Host and project labels come from VS Code window information or local preferences and can appear in speech, cards and history.
+
+Version 1.3.0 evaluates possible approvals on the host where the session runs. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. Raw commands, arguments and log contents stay on the source device.
 
 Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. Collector scans remove approval records older than 24 hours. After removing the hook and stopping the collector, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
 

@@ -47,6 +47,19 @@ function check(value) {
     if (!value) throw new Error('Invalid Chime remote message');
 }
 
+// A truncate can keep the same inode and reduce the offset. Compare the
+// source file's modification time before byte counts, then snapshot times.
+function compareSnapshots(left, right) {
+    if (left.logEpoch && left.logEpoch === right.logEpoch) {
+        for (const key of ['logModified', 'logOffset']) {
+            if (left[key] !== undefined && right[key] !== undefined && left[key] !== right[key]) {
+                return left[key] - right[key];
+            }
+        }
+    }
+    return left.snapshotAt - right.snapshotAt;
+}
+
 function normalizeBatch(message, channel, at) {
     check(message.protocol === 1 && message.sourceId === channel.sourceId && message.token === channel.token);
     check(Number.isSafeInteger(message.now) && Number.isSafeInteger(message.seq) && message.seq >= 0);
@@ -80,9 +93,19 @@ function normalizeBatch(message, channel, at) {
     let tasks;
     if (message.tasks !== undefined) {
         check(Array.isArray(message.tasks) && message.tasks.length <= 64);
+        const snapshotAt = message.tasksAt ?? message.now;
+        check(Number.isSafeInteger(snapshotAt) && snapshotAt >= 0);
         tasks = message.tasks.map(task => {
             check(states.has(task.status));
-            return { ...base(task), status: task.status, running: task.running === true,
+            const { logEpoch, logOffset, logModified, suspectedSince, suspectedCount = 0 } = task;
+            check(logEpoch === undefined || (typeof logEpoch === 'string' && /^[a-f0-9]{32}$/.test(logEpoch)));
+            check(logOffset === undefined || (Number.isSafeInteger(logOffset) && logOffset >= 0));
+            check(logModified === undefined || (Number.isFinite(logModified) && logModified >= 0));
+            check(suspectedSince == null || (Number.isSafeInteger(suspectedSince) && suspectedSince >= 0));
+            check(Number.isInteger(suspectedCount) && suspectedCount >= 0 && suspectedCount <= 32);
+            return { ...base(task), snapshotAt, logEpoch, logOffset, logModified,
+                suspectedSince: localTime(suspectedSince), suspectedCount,
+                status: task.status, running: task.running === true,
                 restored: task.restored === true, lastActivity: localTime(task.lastActivity),
                 longCommand: task.longCommand === true, waitingSince: localTime(task.waitingSince),
                 remaining: Number.isSafeInteger(task.remaining) ? Math.max(0, task.remaining) : 0,
@@ -130,11 +153,30 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             const at = Date.now();
             const data = normalizeBatch(message, channel, at);
             if (message.seq <= channel.seq) return { accepted: true };
-            if (data.tasks) channel.tasks = data.tasks;
+            if (data.tasks) {
+                // A higher sequence accepts same-millisecond changes on this connection.
+                // A heartbeat with no tasks must not make the cached snapshot newer.
+                const previous = new Map(channel.tasks.map(task => [task.threadId, task]));
+                channel.tasks = data.tasks.map(task => {
+                    const prior = previous.get(task.threadId);
+                    return prior && compareSnapshots(prior, task) > 0 ? prior : task;
+                });
+                channel.snapshotId = digest([channel.token, message.seq]);
+            }
             const online = !['error', 'off', 'format'].includes(message.status);
-            atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks });
+            atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks, snapshotId: channel.snapshotId });
             if (data.batch.length) {
                 const key = digest([windowId, channel.token, message.seq]);
+                const snapshots = new Map((data.tasks || channel.tasks).map(task => [task.threadId, task]));
+                for (const event of data.batch) {
+                    const task = snapshots.get(event.threadId);
+                    if (task) {
+                        event.snapshotAt = task.snapshotAt;
+                        event.logEpoch = task.logEpoch;
+                        event.logOffset = task.logOffset;
+                        event.logModified = task.logModified;
+                    }
+                }
                 atomic(path.join(folder, key + '.batch'), { at, events: data.batch });
             }
             channel.seq = message.seq;
@@ -283,4 +325,4 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
     };
 }
 
-module.exports = { remoteBridge, normalizeBatch, virtualId, digest, atomic, day };
+module.exports = { remoteBridge, normalizeBatch, compareSnapshots, virtualId, digest, atomic, day };

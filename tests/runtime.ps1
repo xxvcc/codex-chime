@@ -82,6 +82,7 @@ try {
         throw 'A unique pending approval should match by tool name or its saved digest'
     }
     Write-Record 'response_item' @{type='function_call_output';call_id='approval';output='ok'}
+    Write-Record 'response_item' @{type='function_call';name='exec_command';call_id='approval'}
     if (Test-ChimePending $approval 'approval') { throw 'Approval already resolved' }
     Write-Record 'response_item' @{type='function_call';name='other_tool';call_id='other'}
     if ((Test-ChimePending $unnumbered 'approval') -or -not (Test-ChimeResolved $stored)) {
@@ -151,6 +152,48 @@ try {
     if ($next.done -or $next.aborted -or -not $next.questions.ContainsKey('next-question')) {
         throw 'A late event from the old turn ended the current one'
     }
+
+    Write-Record 'event_msg' @{type='task_started';turn_id='wrapped'}
+    Write-Record 'event_msg' @{type='user_message';message='Ask again'}
+    $complete.'turn-id' = 'wrapped'
+    $asyncCall = @{type='function_call';name='request_user_input_async';call_id='test-call';arguments='{"questions":[{},{}]}'}
+    Write-Record 'response_item' $asyncCall
+    Write-Record 'response_item' @{type='function_call_output';call_id='test-call';output=@(@{type='text';text='{"accepted":true}'})}
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Send-Answer 0
+    Write-Record 'response_item' $asyncCall
+    Write-Record 'response_item' @{type='function_call_output';call_id='test-call';output=@(@{status='pending'})}
+    Write-Record 'response_item' @{type='function_call_output';call_id='test-call';output='[{"text":"{\"status\":\"accepted\"}"}]'}
+    Write-Record 'event_msg' @{type='user_message';message='<send_user_message_question_reply>['}
+    Assert-Event 'TurnComplete' $complete 'pending'
+    $reply = '[{"questionItemId":"broken"},{"question_item_id":["request_user_input_async","test-call",1]}]'
+    Write-Record 'event_msg' @{type='user_message';message="<send_user_message_question_reply>$reply</send_user_message_question_reply>"}
+    if ((Get-ChimeTurnState $sessionPath 'wrapped').questions.Count) { throw 'Array answer did not resolve the pending question' }
+    Write-Record 'response_item' $asyncCall
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='empty';arguments='{"questions":[]}'}
+    Write-Record 'response_item' @{type='custom_tool_call';name='request_user_input_async';call_id='empty-custom';input=@{questions=@()}}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input';call_id='resolved'}
+    Write-Record 'response_item' @{type='function_call_output';call_id='resolved';output='{"skipped":true}'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input';call_id='resolved'}
+    Assert-Event 'TurnComplete' $complete 'disabled'
+
+    # The asynchronous request is outside the bounded tail. Its partial reply
+    # and a fresh task_started alone cannot establish that the session is clear.
+    Write-Record 'event_msg' @{type='task_started';turn_id='large-start'}
+    Write-Record 'event_msg' @{type='user_message';message='Start'}
+    Write-Record 'response_item' $asyncCall
+    $padding = '{"type":"ignored","payload":"' + ('x' * 1MB) + '"}' + [Environment]::NewLine
+    for ($i = 0; $i -lt 33; $i++) { [IO.File]::AppendAllText($sessionPath, $padding, $encoding) }
+    Write-Record 'event_msg' @{type='task_started';turn_id='large-answer'}
+    Send-Answer 0
+    Write-Record 'event_msg' @{type='task_complete';turn_id='large-answer'}
+    $complete.'turn-id' = 'large-answer'
+    Assert-Event 'TurnComplete' $complete 'invalid'
+    Write-Record 'event_msg' @{type='task_started';turn_id='recovered'}
+    Write-Record 'event_msg' @{type='user_message';message='Fresh work'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='recovered'}
+    $complete.'turn-id' = 'recovered'
+    Assert-Event 'TurnComplete' $complete 'disabled'
 
     $childId = [guid]::NewGuid().ToString()
     $sessionPath = Join-Path $sandbox "sessions\rollout-test-$childId.jsonl"

@@ -21,23 +21,86 @@ function isMain(record, threadId) {
     return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
 }
 
-function answer(questions, text) {
+function answer(state, text) {
     if (typeof text !== 'string' || !text.trim()) return;
+    const { questions } = state;
     const match = text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
     if (!match) {
+        if (text.includes('<send_user_message_question_reply>')) return;
+        state.unknownQuestions = false;
+        for (const id of questions.keys()) rememberCall(state, id);
         questions.clear();
         return;
     }
     const replies = parse(match[1]);
     if (!Array.isArray(replies)) return;
     for (const reply of replies) {
-        const parts = parse(reply?.questionItemId);
-        if (!Array.isArray(parts) || parts[0] !== 'request_user_input_async') continue;
+        const parts = parse(reply?.questionItemId ?? reply?.question_item_id);
+        if (!Array.isArray(parts) || parts.length !== 3 || parts[0] !== 'request_user_input_async') continue;
         const [, id, index] = parts;
         const question = questions.get(id);
         if (!question || !Number.isInteger(index) || index < 0 || index >= question.count) continue;
         question.answers.add(index);
-        if (question.answers.size === question.count) questions.delete(id);
+        if (question.answers.size === question.count) {
+            rememberCall(state, id);
+            questions.delete(id);
+        }
+    }
+}
+
+function isPendingOutput(output) {
+    const value = parse(output);
+    const parts = Array.isArray(value) ? value : [value];
+    return parts.some(part => {
+        const result = parse(part?.text ?? part);
+        return result?.accepted === true || result?.status === 'pending' || result?.status === 'accepted';
+    });
+}
+
+// A replayed call after a result must not reopen a question or a shell. Call
+// IDs can be reused in another turn. Bound memory for unusually long turns.
+function rememberCall(state, id) {
+    const calls = state.seenCalls;
+    if (calls.has(id)) return false;
+    if (calls.size >= 2048) calls.delete(calls.values().next().value);
+    calls.add(id);
+    return true;
+}
+
+function manualApprovals(context) {
+    const policy = context.approval_policy;
+    if (context.approvals_reviewer != null && context.approvals_reviewer !== 'user') return;
+    if (['on-request', 'on-failure', 'untrusted'].includes(policy)) {
+        return { shell: true, permissions: true, untrusted: policy === 'untrusted' };
+    }
+    if (policy?.granular) {
+        return {
+            shell: policy.granular.sandbox_approval === true,
+            permissions: policy.granular.request_permissions === true
+        };
+    }
+}
+
+function requestsAccess(profile) {
+    const fsAccess = profile?.file_system;
+    if (profile?.network?.enabled === true) return true;
+    if ([fsAccess?.read, fsAccess?.write].some(paths =>
+        Array.isArray(paths) && paths.some(p => typeof p === 'string' && p.trim()))) return true;
+    return Array.isArray(fsAccess?.entries) && fsAccess.entries.some(entry =>
+        ['read', 'write'].includes(entry?.access) && entry.path?.type && entry.path.value);
+}
+
+// Classify only structured permission requests without retaining arguments.
+function approvalKind(state, item, name, shell, timestamp) {
+    if (!state.approvals || timestamp < state.startedAt || timestamp < Date.now() - day) return;
+    if (state.approvals.untrusted && (shell || name === 'apply_patch')) return 'untrusted';
+    if (!shell && name !== 'request_permissions') return;
+    const args = parse(item.arguments ?? item.input);
+    if (name === 'request_permissions') {
+        if (state.approvals.permissions && requestsAccess(args?.permissions)) return 'permissions';
+    } else if (state.approvals.shell && (args?.sandbox_permissions === 'require_escalated' ||
+        (args?.sandbox_permissions === 'with_additional_permissions' && requestsAccess(args.additional_permissions)))) {
+        return 'shell';
     }
 }
 
@@ -72,16 +135,26 @@ function finish(state, item, timestamp, cancelled) {
 
 function applyRecord(state, record, modified) {
     const item = record?.payload;
-    if (!item || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
+    if (!item || typeof item !== 'object' || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
     const type = record.type === 'turn_context' ? record.type : item.type;
     const turn = item.turn_id ?? item.turnId;
     const turnId = typeof turn === 'string' ? turn : undefined;
     const timestamp = Date.parse(record.timestamp) || (item.started_at * 1000) || modified;
     const questions = state.questions;
+    if (record.type === 'event_msg' && type === 'thread_settings_applied') {
+        if (item.thread_id && item.thread_id !== state.threadId) return;
+        state.threadApprovals = manualApprovals(item.thread_settings ?? {});
+        state.approvals = state.threadApprovals;
+        return;
+    }
     const started = record.type === 'event_msg' && type === 'task_started';
     if (started || type === 'turn_context') {
         if (typeof item.cwd === 'string') state.cwd = item.cwd;
         if (!turnId) return;
+        if (turnId !== state.turnId) state.approvals = state.threadApprovals;
+        if (type === 'turn_context' && ('approval_policy' in item || 'approvals_reviewer' in item)) {
+            state.approvals = manualApprovals(item);
+        }
         if (turnId === state.turnId) {
             if (started && !state.terminal) return { kind: 'started', callId: '' };
             return;
@@ -92,6 +165,8 @@ function applyRecord(state, record, modified) {
         }
         state.turnId = turnId;
         state.tools?.clear();
+        state.suspected.clear();
+        state.seenCalls.clear();
         state.terminal = false;
         state.status = 'running';
         state.startedAt = timestamp;
@@ -140,47 +215,63 @@ function applyRecord(state, record, modified) {
             state.status = 'completed';
             state.startedAt ??= timestamp - Math.max(0, Number(item.duration_ms) || 0);
             state.updatedAt = timestamp;
-            if (!questions.size) return { kind: 'complete', callId: '', terminal: true };
+            if (!questions.size && !state.unknownQuestions) return { kind: 'complete', callId: '', terminal: true };
             break;
         case 'custom_tool_call':
         case 'function_call': {
             // PermissionRequest can arrive on either side of the tool's log entry.
             // Track local shells and remote identifiers without retaining arguments.
-            const shell = ['shell', 'shell_command', 'exec_command', 'local_shell', 'Bash'].includes(item.name);
-            if ((state.remote || shell) && typeof id === 'string' && typeof item.name === 'string') {
+            if (record.type !== 'response_item' || typeof id !== 'string' || !id.trim() || !state.turnId ||
+                state.terminal || typeof item.name !== 'string' || !rememberCall(state, id)) return;
+            const name = item.name.replace(/^functions\./, '');
+            const shell = ['shell', 'shell_command', 'exec_command', 'local_shell', 'Bash'].includes(name);
+            if (state.remote || shell) {
                 state.tools ??= new Map();
                 if (state.tools.size >= 64) state.tools.delete(state.tools.keys().next().value);
                 state.tools.set(id, { id, name: item.name, at: timestamp, shell, done: false });
             }
-            if (typeof id !== 'string' || !id || !state.turnId || typeof item.name !== 'string' ||
-                !/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
+            if (state.interactive && state.suspected.size < 32) {
+                const kind = approvalKind(state, item, name, shell, timestamp);
+                if (kind) state.suspected.set(id, { at: timestamp, kind });
+            }
+            if (!/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
             if (questions.has(id) || timestamp < Date.now() - day) return;
-            const items = parse(item.arguments)?.questions;
-            const count = Array.isArray(items) && items.length ? items.length : 1;
+            const items = parse(item.arguments ?? item.input)?.questions;
+            if (Array.isArray(items) && !items.length) return;
+            const count = Array.isArray(items) ? items.length : 1;
             questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set(), at: timestamp });
             state.updatedAt = timestamp;
             return { kind: 'question', callId: id, toolName: item.name };
         }
+        case 'exec_command_begin':
+            // Some producers record command start separately from the final output.
+            state.suspected.delete(id);
+            return;
+        case 'exec_command_end':
         case 'function_call_output':
         case 'custom_tool_call_output': {
+            if (typeof id !== 'string' || !id) return;
+            rememberCall(state, id);
+            state.suspected.delete(id);
             const tool = state.tools?.get(id);
             if (tool) {
-                if (state.remote) tool.done = true;
-                else state.tools.delete(id);
+                if (state.remote) {
+                    tool.done = true;
+                    tool.doneAt ??= timestamp;
+                } else state.tools.delete(id);
             }
             const question = questions.get(id);
             if (!question) return;
-            const output = parse(item.output);
-            if (question.async && (output?.accepted === true || output?.status === 'pending')) return;
+            if (question.async && isPendingOutput(item.output)) return;
             questions.delete(id);
             break;
         }
         case 'user_message':
-            answer(questions, item.message);
+            answer(state, item.message);
             break;
         case 'message':
-            if (item.role !== 'user' || !questions.size) return;
-            for (const part of [item.content].flat()) answer(questions, part?.text ?? part);
+            if (item.role !== 'user' || (!questions.size && !state.unknownQuestions)) return;
+            for (const part of [item.content].flat()) answer(state, part?.text ?? part);
             break;
         default:
             return;
@@ -192,6 +283,7 @@ function taskFrom(state) {
     const { file, threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
     const waiting = [...questions.values()];
     const tools = state.tools ? [...state.tools.values()] : [];
+    const suspected = status === 'running' ? [...state.suspected].filter(([, call]) => state.approvals?.[call.kind]) : [];
     return {
         file, threadId, turnId, cwd, startedAt, updatedAt,
         running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
@@ -199,7 +291,12 @@ function taskFrom(state) {
         waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
         status: questions.size ? 'question' : status, questionIds: [...questions.keys()],
         longCommand: status === 'running' && tools.some(tool => tool.shell && !tool.done),
-        ...(state.remote ? { tools } : {})
+        suspectedCount: suspected.length,
+        ...(suspected.length && {
+            suspectedSince: Math.min(...suspected.map(([, call]) => call.at)),
+            suspectedIds: suspected.map(([id]) => id)
+        }),
+        ...(state.remote ? { tools, logEpoch: state.logEpoch, logOffset: state.logOffset, logModified: state.logModified } : {})
     };
 }
 
@@ -278,6 +375,7 @@ async function readRecords(handle, state, size, modified, observe) {
             const bytes = lines.subarray(start, end);
             start = end + 1;
             state.offset = position - lines.length + start;
+            state.logOffset = state.offset;
             // Never decode a partial UTF-8 character or retain tool output between polls.
             if (state.skip || bytes.length > maxLine) {
                 state.skip = false;
@@ -359,14 +457,27 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     const offset = await snapshotStart(handle, header.offset, size);
                     state.offset = offset;
                     state.skip = offset !== header.offset;
+                    // A request from before the bounded snapshot can still be open.
+                    // A normal user message establishes a fresh reply boundary.
+                    state.unknownQuestions = state.skip;
                     const cwd = header.record.payload.cwd;
                     state.cwd = typeof cwd === 'string' ? cwd : '';
                     state.questions = new Map();
-                    if (remoteProject) state.remote = true;
+                    state.seenCalls = new Set();
+                    state.suspected = new Map();
+                    state.interactive = !['exec', 'mcp'].includes(header.record.payload.source);
+                    if (remoteProject) {
+                        state.remote = true;
+                        state.logOffset = header.offset;
+                        state.logEpoch = createHash('sha256').update(JSON.stringify(
+                            [threadId, stat.dev, stat.ino, stat.birthtimeMs]
+                        )).digest('hex').slice(0, 32);
+                    }
                 }
             }
             if (state.main) {
                 const priorActivity = state.lastActivity;
+                const priorOffset = state.logOffset;
                 await readRecords(handle, state, size, modified, (event, lastMessage, timestamp) => {
                     if (!includeLifecycle) {
                         if (event.kind === 'disconnected' || event.kind === 'quota') event.kind = 'failed';
@@ -388,6 +499,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     uncommitted.add(key);
                     events.push(event);
                 });
+                if (state.remote && state.logOffset !== priorOffset) state.logModified = stat.mtimeMs;
                 if ((initial && !events.length) || state.lastActivity < started) state.restored = true;
                 else if (state.lastActivity !== priorActivity) state.restored = false;
             }

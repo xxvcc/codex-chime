@@ -4,9 +4,17 @@
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.2.1 preview · Remote-SSH
+## 1.3.0 preview · Local and remote approval status
 
-Use the main extension on Windows and add the companion to each Linux host you connect to over Remote-SSH. Linux detects questions from session logs. The optional `PreToolUse` hook listed under Windows applies to local tasks. Both VSIX files are also available in the [GitHub preview](https://github.com/xxvcc/codex-chime/releases/tag/v1.2.1-preview.1).
+Choose **Tasks → Possible approval** to find conversations worth checking. With session monitoring enabled, Chime can flag explicit permission requests, commands requesting additional access and some calls under stricter policies after about 1.5 seconds without a result. Click the task to check Codex. A command may already be running.
+
+These visual hints appear in Tasks, the status bar and the floating panel without hooks. They are silent and separate from the pending count. Approval sounds, speech and desktop cards still require the optional `PermissionRequest` integration.
+
+This preview also improves ordering across SSH windows, retries after reconnect and duplicate question handling. When a large log prevents Chime from determining whether a question is still open, it suppresses the completion alert for that turn.
+
+### Remote-SSH
+
+Use the main extension on Windows and add the companion to each Linux host you connect to over Remote-SSH. Linux detects questions from session logs. The optional `PreToolUse` hook listed under Windows applies to local tasks. Both VSIX files are also available in the [GitHub preview](https://github.com/xxvcc/codex-chime/releases/tag/v1.3.0-preview.1).
 
 1. On Windows, search for `@id:Longlan.codex-chime` in the Extensions view, select **Switch to Pre-Release Version** or **Install Pre-Release Version**, then reload the window.
 2. Connect to Linux using Remote-SSH, open a trusted project and search for `@id:Longlan.codex-chime-remote`. Install the [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) preview on **SSH: hostname**. For offline setup, use **Install from VSIX** on each side.
@@ -17,7 +25,7 @@ The collector parses logs on Linux and sends events for projects inside the curr
 
 **Optional remote approval alerts** require Python 3 on the host. Choose **Setup → Add remote approval hook** and confirm. The collector backs up any existing configuration before editing it. Open `/hooks` in remote Codex under the same Linux user and Codex home, then review and trust Chime’s `PermissionRequest` hook. Automatic review can also trigger an alert. Before uninstalling the collector, choose **Remove remote approval hook** in that SSH window.
 
-**Hook trust checks** use Codex’s `hooks/list` separately on Windows and Linux. The collector returns only the status for this check. **Awaiting trust** means Codex needs you to review the command. If the check fails, trust is unknown. Verify it in `/hooks` on the corresponding host. **Approval event received** records a past request only. Upgrade both extensions to 1.2.1 to check remote trust. The 1.2.0 collector still sends completion, question and failure alerts.
+**Hook trust checks** use Codex’s `hooks/list` separately on Windows and Linux. The collector returns only the status for this check. **Awaiting trust** means Codex needs you to review the command. If the check fails, trust is unknown. Verify it in `/hooks` on the corresponding host. **Approval event received** records a past request only. Remote trust checks require version 1.2.1 or newer on both sides. The 1.2.0 collector still sends completion, question and failure alerts.
 
 Keep the SSH window connected for live alerts. During a disconnect, task state can become stale. Recovery uses available logs and a short retry queue. Some approval prompts and errors only exist while Codex is running. See [Privacy](PRIVACY.md) for data handling and cleanup.
 

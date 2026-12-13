@@ -59,6 +59,10 @@ const text = {
     stale: ['状态待确认', 'Check status'],
     offline: ['主机离线', 'Host offline'],
     reviewing: ['审批复核中', 'Checking approval'],
+    suspected: ['疑似待审批', 'Possible approval'],
+    suspectedHint: ['会话日志显示可能需要审批，请打开 Codex 核对。此状态仅在界面提示。', 'Session activity suggests a possible approval. Open Codex to check. This indicator is visual only.'],
+    suspectedSource: ['日志推断 · 仅界面提示', 'Session logs · visual only'],
+    upgradeSuspected: ['需要 1.3.0 或更高版本的采集器', 'Requires collector 1.3.0 or later'],
     longCommand: ['等待命令结束', 'Awaiting command result'],
     activityAgo: ['距上次活动', 'Since last activity'],
     remaining: ['题待答', 'unanswered'],
@@ -314,7 +318,7 @@ const text = {
     remoteCodexMissing: ['远端未检测到 Codex 扩展。', 'Codex extension undetected on the remote host.'],
     remoteOffline: ['请重新连接 SSH 后检测。离线任务保留上次状态。', 'Reconnect to SSH and check again. Offline tasks keep their last known state.'],
     monitor: ['自动监听会话日志', 'Monitor session logs'],
-    monitorHint: ['读取本机会话日志，识别任务进度、等待回复和异常事件。', 'Read local session logs to detect task progress, questions and errors.'],
+    monitorHint: ['读取本机会话日志，识别任务进度、提问和异常。疑似待审批只在界面提示。', 'Read session logs for progress, questions and errors. Possible approvals are shown silently.'],
     starting: ['启动中', 'Starting'],
     listening: ['监听中', 'Listening'],
     monitorOff: ['监听已关闭', 'Monitor off'],
@@ -324,7 +328,7 @@ const text = {
     enhancements: ['可选接入', 'Optional integration'],
     localEnhancements: ['本机可选接入 · Windows', 'Local integrations · Windows'],
     questionBackup: ['等待回复（备用）', 'Question (backup)'],
-    approvalHint: ['审批提醒需要接入并信任 PermissionRequest。', 'Approval alerts require a trusted PermissionRequest hook.'],
+    approvalHint: ['日志可提示疑似待审批。审批铃声和桌面提醒需要接入并信任 PermissionRequest。', 'Session logs can flag possible approvals. Approval sounds and desktop alerts require a trusted PermissionRequest hook.'],
     installApproval: ['接入审批提醒', 'Add approval alerts'],
     removeApproval: ['撤销审批提醒接入', 'Remove approval hook'],
     refresh: ['重新检测', 'Check again'],
@@ -438,7 +442,7 @@ function localize(locale) {
     setOptions(byId('cardScreen'), [['primary', t('primary')], ['source', t('sourceScreen')]], 'primary');
     const choices = ['complete', 'question', 'approval', 'pending', 'duplicate', 'failed'];
     setOptions(byId('scenario'), choices.map(key => [key, eventName(key)]), byId('scenario').value || 'complete');
-    const filters = ['visible', 'waiting', 'running', 'hidden'];
+    const filters = ['visible', 'waiting', 'suspected', 'running', 'hidden'];
     setOptions(byId('liveFilter'), filters.map(key => [key, t(key)]), byId('liveFilter').value || 'visible');
     byId('searchTasks').placeholder = t('searchTasks');
     for (const kind of Object.keys(events)) {
@@ -795,6 +799,8 @@ function updateTaskRow(row, task, grouped) {
     }
     open.className = 'liveTask ' + task.status;
     open.classList.toggle('offline', !!task.offline);
+    open.classList.toggle('suspected', !!task.suspected);
+    status.title = task.suspected ? t('suspectedHint') : '';
     open.classList.toggle('unread', !!task.unread);
     open.title = [t('openEntry'), host, project, task.title].filter(Boolean).join(' · ');
     row.style.borderLeftColor = /^#[\da-f]{6}$/i.test(task.color) ? task.color : '';
@@ -805,7 +811,8 @@ function updateTaskRow(row, task, grouped) {
     } else {
         if (isRunning(task) && task.status !== 'running') labels.push(t('running'));
         if (task.reviewing) labels.push(t('reviewing') + (task.reviewing > 1 ? ' ×' + task.reviewing : ''));
-        if (task.longCommand && !pending && !task.reviewing) labels.push(t('longCommand'));
+        if (task.suspected) labels.push(t('suspected'));
+        else if (task.longCommand && !pending && !task.reviewing) labels.push(t('longCommand'));
         else if (task.stale && task.status === 'running') labels.push(t('stale'));
         else if (!task.reviewing || pending) labels.push(t(task.status) + (pending > 1 ? ' ×' + pending : ''));
         if (task.remaining > 0) labels.push(task.remaining + ' ' + t('remaining'));
@@ -848,6 +855,7 @@ function renderLive(holdOrder = false) {
         if (!!task.hidden !== (filter === 'hidden')) return false;
         if (selected && selected !== 'host:' + (task.hostLabel || '')) return false;
         if (filter === 'waiting' && !requests(task)) return false;
+        if (filter === 'suspected' && !task.suspected) return false;
         if (filter === 'running' && !isRunning(task)) return false;
         return [task.project, task.title, task.hostLabel].some(value => (value || '').toLowerCase().includes(query));
     });
@@ -1072,6 +1080,9 @@ function renderRemote(remote) {
         if (remote.lastParsed) details.push(t('monitorParsed') + ' ' + clock(remote.lastParsed));
         appendRow(events, [t('remoteLog'), details.join(' · ') || t(remoteLabels[status])], '');
         appendRow(events, [t('question'), t('sessionLog') + ' · ' + t(remoteLabels[status])], '');
+        const [major, minor] = (remote.version || '').split('.').map(Number);
+        const supported = major > 1 || (major === 1 && minor >= 3);
+        appendRow(events, [t('suspected'), t(supported ? 'suspectedSource' : 'upgradeSuspected')], '');
     }
     byId('remoteHooks').hidden = !active;
     const hook = byId('remoteHookStatus');

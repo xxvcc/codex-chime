@@ -4,9 +4,17 @@
 
 **Codex 主任务完成响一声，等你回复响两声。** 多个项目同时运行时，在 VS Code 的任务中心查看哪个会话需要你，点击任务名称就能返回。还可以按项目设置铃声、语音播报和桌面卡片。
 
-## 1.2.1 预览版 · Remote-SSH
+## 1.3.0 预览版 · 本机和远端的审批状态
 
-在 Windows 上使用主扩展。通过 Remote-SSH 连接 Linux 时，给每台主机安装配套采集器。也可从 [GitHub 预览版](https://github.com/xxvcc/codex-chime/releases/tag/v1.2.1-preview.1) 下载两个 VSIX。
+**任务中心 → 疑似待审批** 可以筛选需要核对的会话。开启默认的会话日志监听后，部分权限申请、提权命令和严格审批策略下的工具调用持续约 1.5 秒没有结果时，Chime 会在任务中心、状态栏和悬浮窗显示提示。点击任务查看 Codex 是否在等你批准。它也可能正在执行命令。
+
+这项提示无需 Hook，保持静音，待处理数只统计已有依据的请求。审批铃声、语音和桌面卡片需要可选的 `PermissionRequest` 接入。已有用户可继续使用原来的配置。
+
+预览版还修复了多个 SSH 窗口的状态覆盖、重连时漏报和已回答问题重复出现。超大日志恢复时，如果无法判断是否仍有问题待答，Chime 会暂缓该轮的完成提醒。
+
+### Remote-SSH
+
+在 Windows 上使用主扩展。通过 Remote-SSH 连接 Linux 时，给每台主机安装配套采集器。也可从 [GitHub 预览版](https://github.com/xxvcc/codex-chime/releases/tag/v1.3.0-preview.1) 下载两个 VSIX。
 
 1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，选择 **切换到预发布版本** 或 **安装预发布版本**，重新加载窗口。
 2. 用 Remote-SSH 连接 Linux 并打开受信任的项目，搜索 `@id:Longlan.codex-chime-remote`，在 **SSH: 主机名** 下安装 [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) 预览版。使用离线包时，通过 **从 VSIX 安装** 分别安装主扩展和远端采集器。
@@ -17,7 +25,7 @@
 
 **远端审批可选**。在主机对应的 **接入检查 → 接入远端审批提醒** 中确认。采集器需要远端 Python 3，会在修改前备份已有配置。请用同一 Linux 用户和 Codex 目录打开远端 Codex 的 `/hooks`，核对并信任 Chime 的 `PermissionRequest`。自动审核也可能触发提醒。卸载采集器前，先在该 SSH 窗口选择 **撤销远端审批接入**。
 
-**接入检查** 中，Linux 的“等待回复”来自会话日志。Windows 本机可选接入中的 `PreToolUse` 仅用于本机。两端分别调用各自 Codex 的 `hooks/list`，远端只回传查询状态。**待信任** 表示 Codex 要求你核对命令。查询失败时，信任状态未知，可在对应主机的 `/hooks` 中确认。**已收到审批事件** 仅说明曾收到请求。远端信任查询需要两端都升级到 1.2.1，1.2.0 采集器仍可发送完成、提问和失败提醒。
+**接入检查** 中，Linux 的“等待回复”来自会话日志。Windows 本机可选接入中的 `PreToolUse` 仅用于本机。两端分别调用各自 Codex 的 `hooks/list`，远端只回传查询状态。**待信任** 表示 Codex 要求你核对命令。查询失败时，信任状态未知，可在对应主机的 `/hooks` 中确认。**已收到审批事件** 仅说明曾收到请求。远端信任查询需要两端均为 1.2.1 或更高版本，1.2.0 采集器仍可发送完成、提问和失败提醒。
 
 保持对应 SSH 窗口在线才能实时接收事件。断线期间任务状态可能过期，重连后按可用日志和短期队列恢复。临时审批弹窗与部分错误可能仅存在于 Codex 运行期间。接入、数据范围和清理详见[隐私说明](PRIVACY.md)。
 

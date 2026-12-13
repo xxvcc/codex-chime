@@ -19,6 +19,7 @@ function projectRule(settings, root, cwd) {
 }
 
 const rank = { approval: 0, question: 0, running: 1, completed: 2, failed: 2, cancelled: 2 };
+const suspicionDelay = 1500;
 
 // A task has one row per conversation. A receipt may arrive before the rollout
 // is flushed, or survive it when the user turns off monitoring.
@@ -122,7 +123,15 @@ function snapshot(directory, live, settings, entries, references) {
         row.running = current?.running ?? row.status === 'running';
         row.lastActivity = current?.lastActivity || row.updatedAt;
         row.longCommand = !!current?.longCommand;
-        row.stale = row.running && !row.pendingCount && !row.reviewing && !row.offline && (current?.restored === true || (settings.idleMinutes > 0 &&
+        // The log can only suggest a wait. Never create a notification receipt
+        // or count it as an outstanding user request. A real request wins.
+        if (row.status === 'running' && row.running && !row.offline && !row.reviewing && !row.pendingCount &&
+            !current?.restored && current?.suspectedCount > 0 && current.suspectedSince > 0) {
+            const due = current.suspectedSince + suspicionDelay;
+            if (due > Date.now()) reviewAt = Math.min(reviewAt || due, due);
+            else row.suspected = true;
+        }
+        row.stale = row.running && !row.pendingCount && !row.reviewing && !row.suspected && !row.offline && (current?.restored === true || (settings.idleMinutes > 0 &&
             Date.now() - row.lastActivity >= settings.idleMinutes * 60000));
         row.pinned = preference?.pinned === true;
         row.round = createHash('sha256').update(String(current?.turnId || references.get(row.id)?.turn_id || row.id)).digest('hex');
@@ -130,6 +139,7 @@ function snapshot(directory, live, settings, entries, references) {
         row.hidden = preference?.dismissed === row.round;
     }
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
+        Number(!!b.suspected) - Number(!!a.suspected) ||
         Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
     return { owner: process.pid, monitor: live.monitor, tasks, routes, remoteState, reviewAt, finishes: live.finishes || [], language: settings.language,
         floating: settings.floating === true && !settings.presentation };

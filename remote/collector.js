@@ -97,6 +97,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
     let rows = [];
     let records = [];
     let tasks;
+    let tasksAt;
     let lastSnapshot = '';
     let seq = 0;
     let monitor;
@@ -140,7 +141,10 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
         const include = tasks && next !== lastSnapshot;
         const frame = { ...status(), seq: ++seq, token, events,
             lastRead: health.lastRead, lastParsed: health.lastParsed };
-        if (include) frame.tasks = tasks;
+        if (include) {
+            frame.tasks = tasks;
+            frame.tasksAt = tasksAt;
+        }
         let timeout;
         try {
             const ack = await Promise.race([send(frame), new Promise(resolve => { timeout = setTimeout(resolve, 7500); })]);
@@ -188,13 +192,20 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
             const waitingSince = Math.min(row.waitingSince ?? Infinity, approvals[0]?.at ?? Infinity);
             latest.push({
                 ...base, status: row.status, lastActivity: row.lastActivity || row.updatedAt,
+                logEpoch: row.logEpoch, logOffset: row.logOffset, logModified: row.logModified,
+                suspectedSince: row.suspectedSince, suspectedCount: row.suspectedCount,
                 running: row.running, restored: !!row.restored, remaining: row.remaining, longCommand: row.longCommand,
                 questionIds: row.questionIds.slice(-32).map(digest), approvalIds: approvals.slice(-32).map(item => item.id),
                 waitingSince: Number.isFinite(waitingSince) ? waitingSince : null
             });
         }
         latest.sort((a, b) => Number(!!b.waitingSince) - Number(!!a.waitingSince) || Number(b.running) - Number(a.running));
-        tasks = latest.slice(0, 64);
+        const snapshot = latest.slice(0, 64);
+        const serialized = JSON.stringify(snapshot);
+        if (serialized !== JSON.stringify(tasks)) {
+            tasks = snapshot;
+            tasksAt = Date.now();
+        }
         // A request can be answered while the SSH link is down.
         for (const [key, event] of queue.pending) {
             if (event.kind !== 'question' && event.kind !== 'approval') continue;
@@ -207,7 +218,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
         try {
             if (queue.enqueue(events) || latest.length > 64) issue = 'overload';
         } catch { issue = 'storage'; }
-        if (events.length || JSON.stringify(tasks) !== lastSnapshot) notify(events.length ? 0 : 300);
+        if (events.length || serialized !== lastSnapshot) notify(events.length ? 0 : 300);
     }
 
     function updateApprovals() {

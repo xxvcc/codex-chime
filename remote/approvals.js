@@ -122,17 +122,24 @@ function matches(request, tool) {
         ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(tool.name);
 }
 
-// Only clear a request early when its tool can be identified unambiguously.
-// Native PermissionRequest often lacks a call ID. Two parallel shell calls in
-// one turn must not clear each other's pending prompts.
+// A hook can precede the rollout entry. Exclude earlier completed tools and
+// commands started after this request's first possible completion. Concurrent
+// candidates keep the request open until all of them finish.
 function pendingApprovals(task, records) {
     if (!task.running) return [];
     const turn = digest(task.turnId);
-    return records.filter(record => {
-        if (record.threadId !== task.threadId || record.turnHash !== turn) return false;
-        const candidates = task.tools.filter(tool => matches(record, tool));
-        return candidates.length !== 1 || !candidates[0].done;
-    });
+    const pending = new Map();
+    for (const record of records) {
+        if (record.threadId !== task.threadId || record.turnHash !== turn) continue;
+        const matching = task.tools.filter(tool => matches(record, tool));
+        const candidates = matching.filter(tool => record.callHash || !tool.doneAt || tool.doneAt >= record.at);
+        const firstEnd = Math.min(...candidates.map(tool => tool.doneAt || Infinity));
+        const unresolved = candidates.some(tool => !tool.done && (!tool.at || tool.at <= firstEnd));
+        if (matching.length && !unresolved) continue;
+        const id = record.callHash ? digest(JSON.stringify([task.threadId, turn, record.callHash])) : record.id;
+        if (!pending.has(id)) pending.set(id, record.callHash ? { ...record, id } : record);
+    }
+    return [...pending.values()];
 }
 
 function requests(folder) {

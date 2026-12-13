@@ -1,10 +1,27 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { atomic, day, digest } = require('./remote-bridge');
+const { isDeepStrictEqual } = require('node:util');
+const { atomic, day, digest, compareSnapshots } = require('./remote-bridge');
 
 function eventKey(event) {
     const type = event.terminal ? 'terminal' : event.kind;
     return digest([event.sourceId, event.threadId, event.turnId, type, event.callId]);
+}
+
+function mergeTask(prior, row) {
+    if (!prior) return row;
+    const order = compareSnapshots(prior, row);
+    const latest = order > 0 || (order === 0 && prior.online) ? prior : row;
+    const peer = latest === row ? prior : row;
+    // A peer with identical progress can keep this task reachable even if the
+    // most recent publisher closed. A stale pending list cannot restore it.
+    if (!latest.online && peer.online && latest.turnId === peer.turnId && latest.status === peer.status &&
+        latest.logEpoch === peer.logEpoch && latest.logOffset === peer.logOffset &&
+        latest.suspectedCount === peer.suspectedCount && latest.remaining === peer.remaining &&
+        isDeepStrictEqual(latest.approvalIds, peer.approvalIds) && isDeepStrictEqual(latest.questionIds, peer.questionIds)) {
+        return { ...peer, snapshotAt: latest.snapshotAt };
+    }
+    return latest;
 }
 
 // Each local SSH window publishes independently. Only the existing elected
@@ -12,7 +29,6 @@ function eventKey(event) {
 function remoteInbox(directory) {
     const folder = path.join(directory, 'remote');
     const ledger = path.join(folder, 'claimed.json');
-    let claimed;
     let last = '';
     const cache = new Map();
     function readSnapshot(file) {
@@ -47,11 +63,11 @@ function remoteInbox(directory) {
             if (online) {
                 try { process.kill(data.pid, 0); } catch { online = false; }
             }
-            windows.push([name, data.at, online]);
+            windows.push([name, data.snapshotId ?? data.at, online]);
             for (const task of data.tasks) {
                 const prior = rows.get(task.threadId);
-                if (prior && (prior.online !== online ? prior.online : prior.seenAt >= data.at)) continue;
-                rows.set(task.threadId, { ...task, online, seenAt: data.at });
+                const row = { ...task, online, snapshotAt: task.snapshotAt ?? data.at };
+                rows.set(task.threadId, mergeTask(prior, row));
             }
         }
         for (const key of cache.keys()) if (!names.includes(path.basename(key))) cache.delete(key);
@@ -59,30 +75,39 @@ function remoteInbox(directory) {
         const changed = stamp !== last;
         const events = [];
         if (batches.length) {
-            if (!claimed) {
-                const saved = fs.existsSync(ledger) ? JSON.parse(fs.readFileSync(ledger, 'utf8')) : [];
-                claimed = new Map(saved);
-            }
-            const next = new Map([...claimed].filter(([, at]) => now - at < day));
+            const saved = fs.existsSync(ledger) ? readSnapshot(ledger) : [];
+            const next = new Map(saved.filter(([, at]) => now - at < day));
+            const deferred = new Set();
+            let dirty = next.size !== saved.length;
             for (const file of batches) {
                 const batch = JSON.parse(fs.readFileSync(file, 'utf8'));
                 if (!enabled || now - batch.at > 60000) continue;
                 for (const event of batch.events) {
                     const key = eventKey(event);
                     if (next.has(key)) continue;
-                    next.set(key, now);
                     const row = rows.get(event.threadId);
-                    if (!row?.online) continue;
+                    // Keep the original batch and its expiry across monitor restarts.
+                    // Only an online, up-to-date snapshot can confirm a pending request.
+                    if (!row?.online || (event.snapshotAt !== undefined && compareSnapshots(row, event) < 0)) {
+                        deferred.add(file);
+                        continue;
+                    }
+                    next.set(key, now);
+                    dirty = true;
+                    // An async question can survive a turn change. Other alerts
+                    // from an earlier turn go stale while the link is offline.
+                    if (event.kind !== 'question' && event.turnId !== row.turnId) continue;
                     if (event.kind === 'approval' && !row.approvalIds.includes(event.callId)) continue;
                     if (event.kind === 'question' && !row.questionIds.includes(event.callId)) continue;
-                    if (event.kind === 'complete' && (row.questionIds.length || row.approvalIds.length)) continue;
+                    if (event.kind === 'complete' && (row.status !== 'completed' || row.questionIds.length || row.approvalIds.length)) continue;
                     events.push(event);
                 }
             }
             while (next.size > 8192) next.delete(next.keys().next().value);
-            atomic(ledger, [...next]);
-            claimed = next;
-            for (const file of batches) fs.rmSync(file, { force: true });
+            if (dirty) atomic(ledger, [...next]);
+            for (const file of batches) {
+                if (!deferred.has(file)) fs.rmSync(file, { force: true });
+            }
         }
         last = stamp;
         events.sort((a, b) => a.updatedAt - b.updatedAt);

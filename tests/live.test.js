@@ -135,6 +135,37 @@ test('async requests are counted independently, without counting their hook rece
     assert.equal(row().pendingCount, 1);
 });
 
+test('possible approvals are delayed, silent and superseded by real requests', t => {
+    const { directory, task, live, settings } = fixture(t);
+    const now = Date.now();
+    Object.assign(task, { running: true, suspectedCount: 1, suspectedSince: now, suspectedIds: ['private-call'] });
+    const render = () => snapshot(directory, live, settings, [], new Map());
+    assert.equal(render().reviewAt, now + 1500);
+    assert.ok(!render().tasks[0].suspected);
+    task.suspectedSince -= 2000;
+    const view = render();
+    assert.equal(view.tasks[0].suspected, true);
+    assert.equal(view.tasks[0].pendingCount, 0);
+    assert.equal(view.tasks[0].status, 'running');
+    assert.doesNotMatch(JSON.stringify(view), /private-call/);
+    const entry = { id: randomUUID(), at: now, event: 'approval', pending: true };
+    const refs = new Map([[entry.id, { turn_id: task.turnId, route: { session: task.threadId } }]]);
+    const confirmed = snapshot(directory, live, settings, [entry], refs).tasks[0];
+    assert.equal(confirmed.status, 'approval');
+    assert.equal(confirmed.pendingCount, 1);
+    assert.ok(!confirmed.suspected);
+    settings.approvalDelay = 3;
+    assert.ok(!snapshot(directory, live, settings, [entry], refs).tasks[0].suspected);
+    task.restored = true;
+    assert.ok(!render().tasks[0].suspected);
+    Object.assign(task, { restored: false, remote: true, online: false, approvalIds: [], questionIds: [] });
+    assert.ok(!render().tasks[0].suspected);
+    task.online = true;
+    assert.equal(render().tasks[0].suspected, true);
+    task.suspectedCount = 0;
+    assert.ok(!render().tasks[0].suspected);
+});
+
 test('approval requires a pending receipt and is cleared by the corresponding terminal state', t => {
     const { directory, task, live, settings } = fixture(t);
     const entry = { id: randomUUID(), at: 110, event: 'approval', project: '来源窗口', pending: true, unread: true };

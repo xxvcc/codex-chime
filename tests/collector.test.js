@@ -100,6 +100,27 @@ test('SSH tracks command execution and cross-turn pending questions without send
     assert.doesNotMatch(JSON.stringify(s.frames), /private|shell123|exec_command|"kind":"complete"/);
 });
 
+test('SSH sends only metadata for possible approvals, with ordered snapshots and no sound event', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    s.begin();
+    s.append('turn_context', { turn_id: s.turnId, approval_policy: 'on-request', approvals_reviewer: 'user' });
+    s.append('response_item', { type: 'function_call', name: 'request_permissions', call_id: 'private-call',
+        arguments: JSON.stringify({ permissions: { file_system: { write: ['/private/path'] } } }) });
+    await service.refresh();
+    const frame = await waitFor(() => s.frames.find(item => item.tasks?.[0]?.suspectedCount === 1));
+    const task = frame.tasks[0];
+    assert.ok(frame.tasksAt <= frame.now && task.suspectedSince <= frame.now);
+    assert.match(task.logEpoch, /^[0-9a-f]{32}$/);
+    assert.ok(task.logOffset > 0);
+    s.append('response_item', { type: 'function_call_output', call_id: 'private-call', output: 'private-result' });
+    await service.refresh();
+    const cleared = await waitFor(() => s.frames.flatMap(item => item.tasks || []).find(item =>
+        item.logEpoch === task.logEpoch && item.logOffset > task.logOffset && !item.suspectedCount));
+    assert.ok(!cleared.suspectedSince);
+    assert.doesNotMatch(JSON.stringify(s.frames), /private|request_permissions|"kind":"approval"/);
+});
+
 test('SSH hook backs up and preserves existing TOML or JSON settings and rejects concurrent edits', t => {
     for (const [name, original] of [
         ['config.toml', 'model = "example"\n[hooks]\nStop = []'],
@@ -134,4 +155,25 @@ test('SSH approvals remain pending for ambiguous concurrent tools', () => {
     assert.deepEqual(pendingApprovals(task, [record]), [record]);
     task.running = false;
     assert.deepEqual(pendingApprovals(task, [record]), []);
+});
+
+test('a resolved approval stays resolved when the next shell starts, including after a restart', () => {
+    const threadId = randomUUID();
+    const turnId = randomUUID();
+    const first = { id: 'a', name: 'exec_command', at: 100, done: true, doneAt: 130 };
+    const second = { id: 'b', name: 'exec_command', at: 160, done: false };
+    const task = { threadId, turnId, running: true, tools: [first, second] };
+    const old = { threadId, turnHash: digest(turnId), toolHash: digest('Bash'), at: 105, id: randomUUID() };
+    const active = { ...old, id: randomUUID(), at: 161 };
+    assert.deepEqual(pendingApprovals({ ...task, tools: [first] }, [{ ...old, at: 140 }]), []);
+    assert.deepEqual(pendingApprovals({ ...task, tools: [] }, [active]), [active]);
+    assert.deepEqual(pendingApprovals(task, [old, active]), [active]);
+    const exact = { ...active, callHash: digest(second.id) };
+    const duplicate = { ...exact, id: randomUUID() };
+    const results = pendingApprovals(task, [old, exact, duplicate]);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].id, pendingApprovals(task, [duplicate])[0].id);
+    second.done = true;
+    second.doneAt = 200;
+    assert.deepEqual(pendingApprovals(task, [old, active, exact, duplicate]), []);
 });
