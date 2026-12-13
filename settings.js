@@ -45,6 +45,11 @@ function validPolicy(name, value) {
     return Object.hasOwn(defaults, name) && typeof defaults[name] === 'boolean' && typeof value === 'boolean';
 }
 
+function eventVolume(volume, legacyRing) {
+    if (legacyRing === false) return 0;
+    return Number.isInteger(volume) ? Math.min(100, Math.max(0, volume)) : 100;
+}
+
 function normalizeEvents(events, legacy) {
     const result = {};
     for (const name of Object.keys(signals)) {
@@ -54,8 +59,7 @@ function normalizeEvents(events, legacy) {
         const fallback = core ? (name === 'complete' ? 'complete' : 'approval') : name;
         const rule = {
             enabled: typeof item?.enabled === 'boolean' ? item.enabled : core || name === 'failed',
-            ring: item?.ring !== false,
-            volume: Number.isInteger(item?.volume) ? Math.min(100, Math.max(0, item.volume)) : 100,
+            volume: eventVolume(item?.volume, item?.ring),
             sound: builtins.includes(sound) || isLocalWave(sound) ? sound : fallback
         };
         for (const channel of ['voice', 'desktop']) {
@@ -65,8 +69,8 @@ function normalizeEvents(events, legacy) {
     }
     // Older releases used the completion rule for failures, with a separate sound preference.
     if (legacy && !events?.failed) {
-        const { enabled, volume } = result.complete;
-        result.failed = { enabled, volume, sound: 'wood', ring: legacy.failureSound === true, voice: false };
+        const volume = eventVolume(events?.complete?.volume, legacy.failureSound === true);
+        result.failed = { enabled: result.complete.enabled, volume, sound: 'wood', voice: false };
     }
     if (!events?.timeout && legacy?.repeatSeconds > 0) {
         result.timeout = { ...result.question, enabled: true };
@@ -234,4 +238,4 @@ function markRead(directory, id) {
 }
 
 module.exports = { readSettings, updateSettings, history, reference, markRead, checkWave, validateWave,
-    signals, coreSignals, extraSignals, themes, builtins, validPolicy };
+    signals, coreSignals, extraSignals, themes, builtins, validPolicy, eventVolume };

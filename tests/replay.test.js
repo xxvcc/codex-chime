@@ -32,13 +32,16 @@ test('replay reports the selected project policy, hook trust and failure sound',
     const settings = readSettings(path.join(os.tmpdir(), 'chime-replay-example'));
     const scope = 'C:\\Example';
     settings.projects = [{ path: scope, displayName: '示例', events: {
-        ...settings.events, complete: { ...settings.events.complete, ring: false }
+        ...settings.events, complete: { ...settings.events.complete, volume: 0 }
     }}];
     const run = scenario => replay({ scenario, settings, scope });
     assert.match(await run('complete'), /示例.*通道/);
+    settings.projects[0].events.complete.voice = true;
+    assert.match(await run('complete'), /规则允许 语音/);
+    settings.projects[0].events.complete.volume = 1;
+    assert.match(await run('complete'), /规则允许 铃声 \+ 语音/);
     settings.approvalDelay = 2;
     assert.match(await run('approval'), /规则允许 铃声.*2 秒.*信任/);
-    settings.projects[0].events.failed.ring = true;
     assert.match(await run('failed'), /规则允许 铃声/);
     settings.presentation = true;
     assert.match(await run('failed'), /静音/);

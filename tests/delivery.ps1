@@ -116,13 +116,13 @@ try {
         if (-not (Get-ChimeTitles 'en')[$kind] -or -not (Get-ChimeTitles 'zh')[$kind]) { throw "Missing title for $kind" }
     }
     $fresh = Get-ChimeRule $null $null 'failed'
-    if (-not $fresh.enabled -or -not $fresh.ring -or $fresh.sound -ne 'failed') { throw 'New failure defaults' }
+    if (-not $fresh.enabled -or $fresh.volume -ne 100 -or $fresh.sound -ne 'failed') { throw 'New failure defaults' }
     $legacy = @{ voice=$true; desktop=$true; failureSound=$true; events=@{complete=@{volume=37}} }
     $prior = Get-ChimeRule $legacy $legacy 'failed'
-    if ($prior.voice -or -not $prior.desktop -or -not $prior.ring -or $prior.volume -ne 37) { throw 'Legacy failure channels' }
-    $profile = @{events=@{failed=@{desktop=$false;voice=$true;ring=$false};allDone=@{enabled=$true}}}
+    if ($prior.voice -or -not $prior.desktop -or $prior.volume -ne 37) { throw 'Legacy failure channels' }
+    $profile = @{events=@{failed=@{desktop=$false;voice=$true;ring=$false;volume=42};allDone=@{enabled=$true}}}
     $custom = Get-ChimeRule $legacy $profile 'failed'
-    if ($custom.desktop -or -not $custom.voice -or $custom.ring) { throw 'Project channel overrides' }
+    if ($custom.desktop -or -not $custom.voice -or $custom.volume -ne 0 -or $custom.voiceVolume -ne 42) { throw 'Project channel overrides' }
     if ((Get-ChimeRule $legacy $profile 'allDone').enabled) { throw 'Project must not enable global summary' }
 
     # A queued idle warning must still refer to the same period without activity.
@@ -147,7 +147,7 @@ try {
     if (Test-ChimeCounts @{total=2;completed=1;failed=2;cancelled=0}) { throw 'Invalid total accepted' }
     $live.finishes = @(@{key=(Get-ChimeDigest "$session/example");counts=$counts})
     [IO.File]::WriteAllText($livePath, (ConvertTo-Json $live -Depth 5))
-    $settings = @{events=@{allDone=@{enabled=$true;ring=$false};complete=@{ring=$false}}}
+    $settings = @{events=@{allDone=@{enabled=$true;volume=0};complete=@{volume=0}}}
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 4))
     $payload.type = 'agent-turn-complete'
     $payload.'turn-id' = 'example'
@@ -175,14 +175,18 @@ try {
     $events = Get-Content -LiteralPath (Join-Path $chimeDirectory 'history.jsonl') -Encoding utf8 | ConvertFrom-Json
     if ($events.Count -ne 7 -or $events[-1].event -ne 'allDone') { throw 'Non-terminal alerts suppressed completion' }
 
-    # Preview follows the project rule even when the event and ringing are disabled.
+    # Preview follows the project volume even when the event is disabled.
     $customSound = Join-Path $sandbox 'independent.wav'
     $settings.projects = @(@{path=$sandbox;events=@{
-        timeout=@{enabled=$false;ring=$false;sound=$customSound;volume=42}
+        timeout=@{enabled=$false;sound=$customSound;volume=0}
     }})
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
     function Play-ChimeSound([string]$Sound, [int]$Volume) { return "$Sound/$Volume" }
     $Preview = $true
+    if (Invoke-ChimeEvent $null 'timeout' $sandbox) { throw 'Muted preview played' }
+    $timeout = $settings.projects[0].events.timeout
+    $timeout.volume = 42
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
     if ((Invoke-ChimeEvent $null 'timeout' $sandbox) -ne "$customSound/42") { throw 'Wrong custom preview' }
     $Preview = $false
 
@@ -199,8 +203,7 @@ try {
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
     $Signal = 'Repeat'
     if ((Invoke-ChimeEvent $prompt 'timeout' $sandbox) -ne 'disabled') { throw 'Disabled timeout played' }
-    $timeout = $settings.projects[0].events.timeout
-    $timeout.enabled = $timeout.ring = $true
+    $timeout.enabled = $true
     $timeout.voice = $true
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settings -Depth 6))
     $request.payload.call_id = $prompt.tool_use_id = 'other'

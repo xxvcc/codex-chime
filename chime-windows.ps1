@@ -400,7 +400,7 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
         if (Test-ChimeFocusQuiet $settings $notice.route $notice.kind) { return 'focus' }
     }
     # A queued notification can lose permission to use a channel, never gain it.
-    if ($Job.ring -and ($mode -eq 'meeting' -or -not $rule.ring -or $rule.volume -eq 0)) {
+    if ($Job.ring -and ($mode -eq 'meeting' -or $rule.volume -le 0)) {
         $Job.ring = $false
         $Channels.sound = 'off'
     }

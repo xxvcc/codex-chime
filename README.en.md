@@ -1,6 +1,6 @@
 # Codex Chime
 
-[中文](README.md) · [Download Windows prerelease v1.0.0](https://github.com/xxvcc/codex-chime/releases/tag/v1.0.0) · [Privacy](PRIVACY.md)
+[中文](README.md) · [Download Windows prerelease v1.0.1](https://github.com/xxvcc/codex-chime/releases/tag/v1.0.1) · [Privacy](PRIVACY.md)
 
 One chime marks a completed Codex turn. Two chimes signal a question, or an approval request if you opt in. Customize sounds by project, track progress in **Tasks** or the floating panel, and click a task to return to its conversation.
 
@@ -11,7 +11,7 @@ One chime marks a completed Codex turn. Two chimes signal a question, or an appr
 ## Install or upgrade
 
 1. Use Windows 10 or 11, Windows PowerShell 5.1, VS Code 1.95 or newer and a version of Codex that writes local session logs. Speech requires an installed Windows voice.
-2. Download `codex-chime-1.0.0.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
+2. Download `codex-chime-1.0.1.vsix`. Select **Extensions → Install from VSIX** in VS Code, then run **Developer: Reload Window** in each project window.
 3. Open a trusted local project, click **Chime** in the status bar and select **English**. **Setup → Monitor session logs** is on by default. Completion and question alerts work without editing `config.toml` or trusting hooks. Run **Setup → Runtime → Test all channels**, then check live alerts in a new conversation.
 
 For **optional approval alerts** on a fresh install, choose **Setup → Add approval alerts** and confirm. Chime backs up any existing `config.toml` and adds only `PermissionRequest`. Review and trust this command in **Codex Settings → Hooks** or the CLI’s `/hooks`. Two chimes mean the hook received a request. Automatic review can trigger it too. Check the decision in Codex. Your permission and approval policies still apply.
@@ -35,12 +35,12 @@ Under **Sounds → Scope**, add a project and set separate display and spoken na
 
 - **Tasks** shows how Chime identified the project. Chime checks Codex conversation tabs and sidebar activity markers in the current window. It can fall back to the longest workspace root matching the session directory. Sidebar markers may be missing or stale on some versions. Existing integrations can also use the process tree.
 - If a resumed conversation shows the wrong project, choose **Bind to a window** in its menu. Check the binding again after closing or reloading the original window. Set a project color and give each conversation a local alias to distinguish tasks in the same folder.
-- Project profiles start with a copy of the global sounds. The most specific matching folder wins. Set each event’s switch, chime, volume and sound independently. You can pause a project’s completion alerts for 30 minutes. **Use defaults** removes that project’s overrides.
+- Project profiles start with a copy of the global sounds. The most specific matching folder wins. Set each event’s switch, volume and sound independently. You can pause a project’s completion alerts for 30 minutes. **Use defaults** removes that project’s overrides.
 - Choose Classic, Marimba or Glass chimes or a local 16-bit mono or stereo PCM WAV up to 3 seconds and 4 MB. Previews bypass snooze. Exported JSON sound packs include custom audio.
 
 ## Choose your alerts
 
-In **Sounds**, the switch on the right controls all alerts for the event. The smaller one controls its chime. Expand the voice and card controls to override the global settings for either channel. Themes affect the original three events. Importing a three-event pack preserves the other rules.
+In **Sounds**, the switch on the right controls all alerts for the event. Set the volume to **0%** to mute just the chime. Raise the volume to hear it again. Expand the voice and card controls to override the global settings for either channel. Themes affect the original three events. Importing a three-event pack preserves the other rules.
 
 | Group | Events |
 | --- | --- |

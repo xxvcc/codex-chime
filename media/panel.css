@@ -50,7 +50,7 @@ button, select, input[type=number], input[type=text], input[type=search], input[
 select { text-overflow: ellipsis; }
 button:hover, select:hover, input[type=number]:hover, input[type=text]:hover { border-color: var(--accent); }
 button:disabled, select:disabled { opacity: .5; cursor: default; }
-:focus-visible, :is(.toggle, .ring) input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 3px; }
+:focus-visible, .toggle input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 3px; }
 nav { margin-top: 26px; gap: 28px; border-bottom: 1px solid var(--line); }
 nav button, .link { padding: 10px 0; background: none; border: none; border-radius: 0; color: var(--muted); }
 nav button { font-size: 14px; font-weight: 500; border-bottom: 2px solid transparent; }
@@ -84,10 +84,9 @@ input::placeholder { color: var(--muted); }
 }
 .event, .line + .line, .rule + .rule, details + .rule { border-top: 1px solid var(--line); }
 .sound { display: grid; gap: 6px; min-width: 0; }
-.soundControls { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; }
 .channelOptions {
     background: none; border: 0; padding: 0; min-height: 24px; font-size: 13px; color: var(--muted);
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 6px; justify-self: start;
 }
 .channelOptions::after {
     content: ""; height: 5px; width: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
@@ -119,25 +118,22 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 .play i { border-left: 8px solid var(--accent); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
 .play.playing i { border: 0; width: 8px; height: 9px; background: var(--accent); }
 .play.playing { border-color: var(--accent); }
-.toggle, .ring { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
-.toggle { --track-width: 35px; --track-height: 20px; flex-shrink: 0; }
-.ring {
-    --track-width: 28px; --track-height: 16px;
-    gap: 8px; width: fit-content; min-height: 24px; font-size: 13px; color: var(--muted);
+.toggle {
+    position: relative; display: inline-flex; align-items: center; cursor: pointer;
+    --track-width: 35px; --track-height: 20px; flex-shrink: 0;
 }
-.ring:hover { color: var(--fg); }
-:is(.toggle, .ring) input {
+.toggle input {
     position: absolute; left: 0; z-index: 1; margin: 0; width: var(--track-width); height: 100%; opacity: 0; cursor: pointer;
 }
-:is(.toggle, .ring) input + span {
+.toggle input + span {
     width: var(--track-width); height: var(--track-height); background: var(--muted); border-radius: 50px; padding: 3px;
 }
-:is(.toggle, .ring) input + span::after {
+.toggle input + span::after {
     content: ""; display: block; background: var(--surface); height: 100%; aspect-ratio: 1;
     border-radius: 50%; transition: transform .15s;
 }
-:is(.toggle, .ring) input:checked + span { background: var(--accent); }
-:is(.toggle, .ring) input:checked + span::after { transform: translateX(calc(var(--track-width) - var(--track-height))); }
+.toggle input:checked + span { background: var(--accent); }
+.toggle input:checked + span::after { transform: translateX(calc(var(--track-width) - var(--track-height))); }
 .note, #notice, .rule p { color: var(--muted); font-size: 13px; margin: 5px 0 0; }
 .card + p { margin-top: 17px; }
 #notice, #runtime, #error { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.95; }
@@ -274,7 +270,7 @@ summary:hover { color: var(--accent); }
     .themeHint { padding-inline: 14px; }
     .eventChannels { padding: 10px; }
     .eventChannels label { flex-basis: 100%; }
-    .channelOptions, .ring { font-size: 12px; }
+    .channelOptions { font-size: 12px; }
     .project { padding: 14px; }
     .names { grid-template-columns: 1fr; }
     .entry { grid-template-columns: auto minmax(0, 1fr); padding: 14px; gap: 6px 10px; }
@@ -325,5 +321,5 @@ summary:hover { color: var(--accent); }
     .themeHint { padding-inline: 11px; }
 }
 @media(prefers-reduced-motion: reduce) {
-    :is(.toggle, .ring) input + span::after { transition: none; }
+    .toggle input + span::after { transition: none; }
 }

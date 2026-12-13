@@ -38,11 +38,13 @@ function Get-ChimeRule($Settings, $Profile, [string]$Kind, [string]$PromptKind) 
     if ($null -ne $rule.enabled) { $enabled = $rule.enabled -eq $true }
     $clip = $rule.sound
     if (-not $clip) { $clip = if ($Kind -eq 'question') { 'approval' } else { $Kind } }
+    # Older profiles shared the volume with speech, but the ring switch muted only the chime.
+    $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
     return @{
         enabled = $enabled
-        ring = $rule.ring -ne $false
         sound = $clip
-        volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
+        volume = if ($rule.ring -eq $false) { 0 } else { $volume }
+        voiceVolume = if ($null -ne $Settings.voiceVolume) { [int]$Settings.voiceVolume } else { $volume }
         voice = if ($rule.voice -is [bool]) { $rule.voice } else { $Settings.voice -eq $true }
         desktop = if ($rule.desktop -is [bool]) { $rule.desktop } else { $Settings.desktop -eq $true }
     }

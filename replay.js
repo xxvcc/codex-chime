@@ -54,8 +54,8 @@ async function simulateRules(scenario, settings, project) {
 
         // Use a synthetic project path. Names, speech templates, WAV paths and
         // conversation preferences are unnecessary for determining the channels.
-        const { enabled: active, ring, volume, voice: speech, desktop: card } = (project || settings).events[kind];
-        const profile = { events: { [kind]: { enabled: active, ring, volume, voice: speech, desktop: card } } };
+        const { enabled: active, volume, voice: speech, desktop: card } = (project || settings).events[kind];
+        const profile = { events: { [kind]: { enabled: active, volume, voice: speech, desktop: card } } };
         const { enabled, mode, muteUntil, minSeconds, followDnd, quietStart, quietEnd,
             presentation, desktop, flash, voice, voiceVolume } = settings;
         const config = { enabled, mode, muteUntil, minSeconds, followDnd, quietStart, quietEnd,

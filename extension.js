@@ -254,9 +254,9 @@ function activate(context) {
             checkWave(value);
         } else if (field === 'sound' && !builtins.includes(value)) return;
         else if (field === 'volume' && (!Number.isInteger(value) || value < 0 || value > 100)) return;
-        else if (['enabled', 'ring'].includes(field) && typeof value !== 'boolean') return;
+        else if (field === 'enabled' && typeof value !== 'boolean') return;
         else if (['voice', 'desktop'].includes(field) && value !== null && typeof value !== 'boolean') return;
-        if (!['volume', 'enabled', 'sound', 'ring', 'voice', 'desktop'].includes(field)) return;
+        if (!['volume', 'enabled', 'sound', 'voice', 'desktop'].includes(field)) return;
         await edit(next => {
             const target = scoped(next, selected);
             if (!target) return;

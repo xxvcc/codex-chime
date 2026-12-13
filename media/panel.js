@@ -170,7 +170,6 @@ const text = {
     voiceVolume: ['朗读音量', 'Voice volume'],
     voiceTokens: ['可用变量为 {project} 项目、{event} 事件、{duration} 耗时、{time} 时间。留空恢复默认，每项最多 200 字。', 'Use {project}, {event}, {duration} and {time}. Leave empty for the default phrase. Limit 200 characters.'],
     tryVoice: ['试读', 'Test'],
-    ring: ['响铃', 'Chime'],
     cardOptions: ['卡片大小和显示方式', 'Card size and behavior'],
     cardWidth: ['卡片宽度', 'Card width'],
     cardSeconds: ['显示时长', 'Display time'],
@@ -391,7 +390,6 @@ function localize(locale) {
         row.querySelector('.sound select').setAttribute('aria-label', title + ' · ' + t('soundLabel'));
         row.querySelector('[type=range]').setAttribute('aria-label', title + ' · ' + t('volume'));
         row.querySelector('.toggle input').setAttribute('aria-label', title + ' · ' + t('alert'));
-        row.querySelector('.ring input').setAttribute('aria-label', title + ' · ' + t('ring'));
         row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + title);
         row.querySelector('.channelOptions').setAttribute('aria-label', title + ' · ' + t('eventChannels'));
         for (const select of row.querySelectorAll('[data-field]')) {
@@ -438,7 +436,6 @@ function createRow(kind, { group, symbol }) {
     const sound = row.querySelector('.sound select');
     const volume = row.querySelector('[type=range]');
     const enabled = row.querySelector('.toggle input');
-    const ring = row.querySelector('.ring input');
     const play = row.querySelector('.play');
     const options = row.querySelector('.channelOptions');
     const channels = row.querySelector('.eventChannels');
@@ -456,7 +453,6 @@ function createRow(kind, { group, symbol }) {
     }
     sound.onchange = () => sendEdit('sound', sound.value);
     enabled.onchange = () => sendEdit('enabled', enabled.checked);
-    ring.onchange = () => sendEdit('ring', ring.checked);
     volume.oninput = () => { row.querySelector('output').textContent = volume.value + '%'; };
     volume.onchange = () => sendEdit('volume', Number(volume.value));
     play.onclick = () => {
@@ -545,7 +541,6 @@ function updateSounds(settings, scope) {
         }
         row.querySelector('.play').disabled = rule.volume === 0;
         row.querySelector('.toggle input').checked = rule.enabled;
-        row.querySelector('.ring input').checked = rule.ring !== false;
         row.classList.toggle('inactive', !rule.enabled);
         updateChannels(row, rule, settings);
         const hint = row.querySelector('.eventHint');

@@ -68,13 +68,20 @@ test('zero setup leaves TOML alone and the optional approval hook preserves anot
 
 test('older settings gain quiet defaults and survive edits from different windows', async t => {
     const home = temp(t);
-    fs.writeFileSync(path.join(home, 'settings.json'), '{"enabled":false,"events":{"question":{"volume":38}}}');
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
+        enabled: false, events: { question: { volume: 38 }, approval: { ring: false, volume: 71 } },
+        projects: [{ path: home, events: { question: { ring: false, volume: 52, voice: true } } }]
+    }));
     await Promise.all([
         updateSettings(home, settings => { settings.language = 'en'; }),
         updateSettings(home, settings => { settings.repeatSeconds = 60; })
     ]);
     const settings = readSettings(home);
     assert.equal(settings.events.question.volume, 38);
+    assert.equal(settings.events.approval.volume, 0);
+    assert.deepEqual(settings.projects[0].events.question, { enabled: true, volume: 0, sound: 'approval', voice: true });
+    await updateSettings(home, next => { next.projects[0].events.question.volume = 25; });
+    assert.equal(readSettings(home).projects[0].events.question.volume, 25);
     assert.equal(settings.enabled, false);
     assert.equal(settings.repeatSeconds, 60);
     assert.equal(settings.language, 'en');
@@ -93,9 +100,10 @@ test('themes are portable and custom files are validated before importing', t =>
     events.approval.ring = false;
     const pack = packSounds(events);
     assert.ok(!pack.includes('wood.wav'));
+    assert.ok(!pack.includes('"ring"'));
     fs.writeFileSync(file, pack);
     const imported = unpackSounds(file, home);
-    assert.equal(imported.approval.ring, false);
+    assert.equal(imported.approval.volume, 0);
     assert.deepEqual(fs.readFileSync(imported.complete.sound), fs.readFileSync(events.complete.sound));
     const modified = JSON.parse(pack);
     modified.events.complete.sound = '../untrusted.wav';
@@ -118,7 +126,7 @@ test('upgrading preserves failure sound preferences and accepts three-event pack
         settings.events.stalled.desktop = true;
         settings.events.stalled.voice = false;
     });
-    assert.deepEqual(migrated.events.failed, { enabled: true, ring: false, volume: 27, sound: 'wood', voice: false });
+    assert.deepEqual(migrated.events.failed, { enabled: true, volume: 0, sound: 'wood', voice: false });
     assert.equal(migrated.events.timeout.enabled, true);
     assert.equal(migrated.events.timeout.sound, 'glass-pair');
     assert.deepEqual(readSettings(home), migrated);
@@ -126,8 +134,10 @@ test('upgrading preserves failure sound preferences and accepts three-event pack
     fs.writeFileSync(file, packSounds(migrated.events));
     assert.deepEqual(unpackSounds(file, home), migrated.events);
     const { complete, approval, question } = defaults.events;
-    fs.writeFileSync(file, packSounds({ complete, approval, question }));
-    assert.deepEqual(unpackSounds(file, home), { complete, approval, question });
+    const legacy = JSON.parse(packSounds({ complete, approval, question }));
+    legacy.events.question.ring = false;
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    assert.deepEqual(unpackSounds(file, home), { complete, approval, question: { ...question, volume: 0 } });
 });
 
 test('read state and pending state are independent, including across reloads', t => {

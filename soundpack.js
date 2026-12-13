@@ -1,21 +1,21 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { builtins, signals, coreSignals, checkWave, validateWave } = require('./settings');
+const { builtins, signals, coreSignals, checkWave, validateWave, eventVolume } = require('./settings');
 
 function packSounds(events) {
     const rules = {};
     const audio = {};
     for (const name of Object.keys(signals)) {
         if (!events[name] && !Object.hasOwn(coreSignals, name)) continue;
-        const { enabled, volume, sound, voice, desktop } = events[name];
+        const { enabled, volume, ring, sound, voice, desktop } = events[name];
         let id = sound;
         if (!builtins.includes(sound)) {
             const bytes = checkWave(sound);
             id = createHash('sha256').update(bytes).digest('hex');
             audio[id] = bytes.toString('base64');
         }
-        rules[name] = { enabled, volume, sound: id, ring: events[name].ring !== false, voice, desktop };
+        rules[name] = { enabled, volume: eventVolume(volume, ring), sound: id, voice, desktop };
     }
     return JSON.stringify({ format: 'codex-chime/1', events: rules, audio }, null, 2);
 }
@@ -30,10 +30,10 @@ function unpackSounds(file, directory) {
     const files = new Map();
     for (const name of Object.keys(signals)) {
         if (!Object.hasOwn(coreSignals, name) && !Object.hasOwn(pack.events || {}, name)) continue;
-        const { enabled, volume, sound } = pack.events?.[name] || {};
+        const { enabled, volume, ring, sound } = pack.events?.[name] || {};
         if (typeof enabled !== 'boolean' || !Number.isInteger(volume) || volume < 0 || volume > 100
             || typeof sound !== 'string') throw invalid;
-        imported[name] = { enabled, volume, sound, ring: pack.events[name].ring !== false };
+        imported[name] = { enabled, volume: eventVolume(volume, ring), sound };
         for (const channel of ['voice', 'desktop']) {
             const value = pack.events[name][channel];
             if (typeof value === 'boolean') imported[name][channel] = value;
