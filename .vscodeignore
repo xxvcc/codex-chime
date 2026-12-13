@@ -6,6 +6,7 @@
 !README.en.md
 !sounds/*.wav
 !chime-windows.ps1
+!chime-flash.ps1
 !chime-events.ps1
 !chime-routing.ps1
 !chime-audio.ps1

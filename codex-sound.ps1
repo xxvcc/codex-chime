@@ -193,17 +193,19 @@ function Invoke-ChimeEvent {
     $delivery.clip = $sound
     if ($volume -gt 0 -and $delivery.mode -ne 'meeting' -and $rule.ring -ne $false) { $delivery.sound = 'pending' }
     if ($settings.desktop) { $delivery.desktop = 'pending' }
+    if ($settings.flash -and $delivery.mode -ne 'meeting') { $delivery.flash = 'pending' }
     $delivery.voiceVolume = if ($null -ne $settings.voiceVolume) { [int]$settings.voiceVolume } else { $volume }
     if ($settings.voice -and $delivery.voiceVolume -gt 0 -and $delivery.mode -eq 'normal') { $delivery.voice = 'pending' }
     try {
         Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
     } catch {
-        foreach ($channel in 'sound','desktop','voice') {
+        foreach ($channel in 'sound','desktop','voice','flash') {
             if ($delivery[$channel] -eq 'pending') { $delivery[$channel] = 'error' }
         }
         return 'error'
     }
-    if ($delivery.sound -eq 'off' -and $delivery.voice -eq 'off' -and $delivery.desktop -eq 'off') { return 'silent' }
+    if ($delivery.sound -eq 'off' -and $delivery.voice -eq 'off' -and $delivery.desktop -eq 'off' -and
+        -not $delivery.flash) { return 'silent' }
     if ($repeat) { return 'repeat' }
     return 'played'
 }
@@ -277,6 +279,7 @@ if (-not $Preview -and $reason) {
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
         }
+        if ($delivery.flash) { $entry.channels.flash = $delivery.flash }
         $waiting = $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
             $reason -in @('played','silent','error','muted','quiet','focus')
         if ($waiting -or ($kind -eq 'complete' -and $reason -in @('played','error'))) {

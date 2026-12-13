@@ -355,7 +355,7 @@ function Invoke-ChimeWorker {
     if ($Job.ring -or $Job.voice) {
         $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge)
         if ($ticket.status -eq 'merged') {
-            Save-ChimeReceipt $Job @{ outcome = 'merged'; sound = 'off'; voice = 'off'; desktop = 'off' }
+            Save-ChimeReceipt $Job @{ outcome = 'merged'; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
             return
         }
         if ($ticket.status -eq 'expired') {
@@ -371,9 +371,10 @@ function Invoke-ChimeWorker {
     }
     if ($notice.kind -ne 'complete' -and (Test-ChimeResolved $notice)) {
         Exit-ChimePlayback $ticket
-        Save-ChimeReceipt $Job @{ outcome = 'resolved'; sound = 'off'; voice = 'off'; desktop = 'off' }
+        Save-ChimeReceipt $Job @{ outcome = 'resolved'; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
         return
     }
+    if ($Job.flash) { $channels.flash = Invoke-ChimeFlash $notice.route }
     if ($Job.ring) {
         try {
             Play-ChimeSound $Job.clip $Job.volume
@@ -415,7 +416,8 @@ function Start-ChimeNotification {
     }
     $voice = $delivery.voice -eq 'pending'
     $ring = $delivery.sound -eq 'pending'
-    if (-not ($Settings.desktop -or $voice -or $ring -or $delay)) { return }
+    $flash = $delivery.flash -eq 'pending'
+    if (-not ($Settings.desktop -or $voice -or $ring -or $delay -or $flash)) { return }
 
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
     $summary = ''
@@ -428,6 +430,7 @@ function Start-ChimeNotification {
         label = $delivery.label
         spoken = $delivery.spoken
         ring = $ring
+        flash = $flash
         clip = $delivery.clip
         merge = $Settings.mergeComplete -eq $true
         template = $Settings.("voice" + $Kind)
@@ -480,6 +483,7 @@ if ($TestChannel -or $ChimeDispatch) {
     $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
     . (Join-Path $PSScriptRoot 'chime-events.ps1')
     . (Join-Path $PSScriptRoot 'chime-queue.ps1')
+    . (Join-Path $PSScriptRoot 'chime-flash.ps1')
     . (Join-Path $PSScriptRoot 'chime-audio.ps1')
 }
 if ($TestChannel) {

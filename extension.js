@@ -130,13 +130,20 @@ function activate(context) {
         const entries = history(directory, references);
         snapshot = shared.sync(live, settings, entries, references);
         pending = entries.filter(item => item.pending).length;
-        status.command = pending ? 'codexChime.history' : 'codexChime.open';
-        const icon = !settings.enabled || muted ? 'bell-slash' : connection.issue ? 'warning' : 'bell';
+        const running = snapshot.tasks.filter(task => task.status === 'running').length;
+        const waiting = snapshot.tasks.filter(task => ['approval', 'question'].includes(task.status)).length;
+        const issue = connection.issue || snapshot.monitor.status === 'error' ||
+            (snapshot.monitor.status === 'off' && connection.optional);
+        status.command = waiting || running ? 'codexChime.history' : issue ? 'codexChime.check' : 'codexChime.open';
+        const icon = !settings.enabled || muted ? 'bell-slash' : issue ? 'warning' : 'bell';
         status.text = '$(' + icon + ') Chime';
-        if (pending) status.text += ' · ' + pending + tr(' 条待处理', ' pending');
+        if (running) status.text += ' · ' + running + tr(' 个运行中', ' running');
+        if (waiting) status.text += ' · ' + waiting + tr(' 条待处理', ' pending');
         const label = !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
-            : connection.issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
-        status.tooltip = 'Codex Chime · ' + label + tr('\n点击调整声音和提醒', '\nOpen sounds and notifications');
+            : issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
+        const hint = waiting || running ? tr('打开任务中心', 'Open tasks') :
+            issue ? tr('打开接入检查', 'Open setup') : tr('点击调整声音和提醒', 'Open sounds and notifications');
+        status.tooltip = 'Codex Chime · ' + label + '\n' + hint;
         status.show();
         if (!panel) return;
         if (!settings.projects.some(project => project.path === scope)) scope = '';
