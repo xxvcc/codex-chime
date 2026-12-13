@@ -2,37 +2,154 @@ const vscode = acquireVsCodeApi();
 const byId = id => document.getElementById(id);
 const send = (type, args = {}) => vscode.postMessage({ type, ...args });
 const events = {
-    complete: ['主任务完成', 'notify', '✓'],
-    approval: ['等待审批', 'PermissionRequest', '◇'],
-    question: ['等待回复', 'PreToolUse', '?']
+    complete: { hook: 'notify', symbol: '✓' },
+    approval: { hook: 'PermissionRequest', symbol: '◇' },
+    question: { hook: 'PreToolUse', symbol: '?' }
 };
-const reasons = {
-    played: '已播放', child: '子任务静音', unknown: '来源未确认', muted: '临时静音',
-    disabled: '提醒已关闭', duplicate: '重复事件', error: '播放失败', silent: '音量为零'
+const themes = {
+    original: ['complete', 'approval'],
+    wood: ['wood', 'wood-pair'],
+    glass: ['glass', 'glass-pair']
 };
-const trustLabels = { trusted: '已信任', disabled: '已停用', untrusted: '待信任', modified: '待重新信任' };
+const text = {
+    nav: ['功能', 'Sections'],
+    sounds: ['声音设置', 'Sounds'],
+    rules: ['智能提醒', 'Rules'],
+    history: ['提醒记录', 'History'],
+    check: ['接入检查', 'Setup'],
+    master: ['启用全部提醒', 'Enable alerts'],
+    mute: ['临时静音', 'Snooze'],
+    resume: ['立即恢复', 'Resume now'],
+    muted: ['静音中', 'Snoozed'],
+    until: ['静音至', 'Snoozed until'],
+    on: ['提醒已开启', 'Alerts on'],
+    off: ['提醒已关闭', 'Alerts off'],
+    setup: ['请检查接入', 'Check setup'],
+    scope: ['应用范围', 'Scope'],
+    global: ['全局默认', 'Global defaults'],
+    add: ['＋ 添加项目…', '＋ Add project…'],
+    reset: ['恢复继承', 'Use defaults'],
+    theme: ['声音主题', 'Sound theme'],
+    original: ['经典清铃', 'Classic'],
+    wood: ['木琴', 'Marimba'],
+    glass: ['玻璃风铃', 'Glass chimes'],
+    mixed: ['自定义', 'Custom'],
+    import: ['导入', 'Import'],
+    export: ['导出', 'Export'],
+    complete: ['主任务完成', 'Turn complete'],
+    approval: ['等待审批', 'Approval'],
+    question: ['等待回复', 'Question'],
+    voice: ['语音播报', 'Voice alerts'],
+    voiceHint: ['使用与界面语言匹配的本机语音，读出项目名称和提醒类型。', 'Read the project name and event using a local voice in the selected language.'],
+    preview: ['试听', 'Play'],
+    single: ['单音', 'Single'],
+    pair: ['双音', 'Double'],
+    choose: ['选择 WAV 文件…', 'Choose WAV file…'],
+    volume: ['音量', 'Volume'],
+    alert: ['开启提醒', 'Enable alert'],
+    globalHint: ['全局设置适用于所有未单独配置的项目。子任务结束时自动静音。', 'Global defaults apply to projects without overrides. Subagent completions stay silent.'],
+    projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。', 'These settings apply to this folder and its subfolders. Nested projects use their own settings.'],
+    wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
+    allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
+    focusQuiet: ['前台免打扰', 'Quiet while focused'],
+    focusHint: ['项目对应的 VS Code 窗口在前台时静音。', 'Silence alerts when the project’s VS Code window is in front.'],
+    minSeconds: ['短任务静音', 'Skip short turns'],
+    shortHint: ['耗时少于设定秒数时跳过完成提醒。设为 0 可关闭，最长 300 秒。', 'Skip completion alerts for turns shorter than this. Set to 0 to disable, up to 300 seconds.'],
+    seconds: ['秒', 'sec'],
+    repeatSeconds: ['再次提醒', 'Remind me again'],
+    repeatHint: ['到时若确认仍在等待审批或回复，再提醒一次。', 'Send one more alert if an approval or answer is still pending.'],
+    noRepeat: ['关闭', 'Off'],
+    desktop: ['桌面通知', 'Desktop alerts'],
+    desktopHint: ['点击 Windows 通知，返回对应的项目窗口。', 'Click a Windows notification to return to the project window.'],
+    recent: ['最近的提醒', 'Recent alerts'],
+    clear: ['清空记录', 'Clear history'],
+    all: ['全部事件', 'Total'],
+    played: ['已播放', 'Played'],
+    skipped: ['未播放', 'Skipped'],
+    filter: ['按播放结果筛选', 'Filter by result'],
+    child: ['子任务静音', 'Subagent'],
+    unknown: ['来源未确认', 'Unknown source'],
+    disabled: ['提醒已关闭', 'Alerts off'],
+    duplicate: ['重复事件', 'Duplicate'],
+    error: ['播放失败', 'Playback failed'],
+    silent: ['音量为零', 'Zero volume'],
+    pending: ['仍在等待回复', 'Awaiting input'],
+    short: ['短任务静音', 'Short turn'],
+    focus: ['前台静音', 'In focus'],
+    repeat: ['再次提醒', 'Reminder'],
+    unspecified: ['未指定项目', 'Unknown project'],
+    empty: ['暂无符合条件的提醒记录', 'No matching alerts yet'],
+    privacy: ['本机保留最近 100 条记录，仅保存时间、项目名、事件和处理结果。', 'The last 100 entries stay on this device. Each entry contains only the time, project name, event and result.'],
+    connection: ['Codex 接入', 'Codex integration'],
+    refresh: ['重新检测', 'Check again'],
+    checking: ['检测中…', 'Checking…'],
+    available: ['可用', 'Available'],
+    unavailable: ['不可用', 'Unavailable'],
+    missing: ['缺少运行文件', 'Missing files'],
+    installed: ['已接入', 'Connected'],
+    disconnected: ['未接入', 'Not connected'],
+    review: ['需核对信任', 'Review trust'],
+    untrusted: ['待信任', 'Awaiting trust'],
+    modified: ['待重新信任', 'Review changes'],
+    trusted: ['已信任', 'Trusted'],
+    hookOff: ['已停用', 'Disabled'],
+    trustHint: ['请在 Codex 的「设置 → Hooks」中核对并信任本扩展的命令。', 'Review and trust the Chime commands in Codex under Settings → Hooks.'],
+    update: ['更新运行文件', 'Update runtime'],
+    install: ['一键接入', 'Connect Codex'],
+    uninstall: ['撤销接入', 'Disconnect'],
+    environment: ['运行环境', 'Runtime'],
+    soundsCheck: ['音效文件', 'Sound files'],
+    broken: ['缺少文件', 'Missing files'],
+    runtime: ['运行脚本', 'Runtime script']
+};
+
+let language;
 let entries = [];
+let filter = 'all';
 let activePreview;
+const t = key => text[key][language === 'en' ? 1 : 0];
 
 function setOptions(select, options, selected) {
-    select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+    // Keep native dropdowns open across history updates.
+    const unchanged = select.options.length === options.length &&
+        options.every(([key, label], index) => select.options[index].value === key && select.options[index].text === label);
+    if (!unchanged) select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
     select.value = selected;
 }
 
-function createRow(kind, name, symbol) {
+function localize(locale) {
+    if (locale === language) return;
+    language = locale;
+    document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
+    byId('language').value = language;
+    for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
+    for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
+    const minute = value => value + (language === 'en' ? ' min' : ' 分钟');
+    setOptions(byId('mute'), [
+        ['', t('mute')], ['15', minute(15)], ['30', minute(30)], ['60', minute(60)], ['0', t('resume')]
+    ], '');
+    setOptions(byId('repeatSeconds'), [
+        ['0', t('noRepeat')], ['30', '30 ' + t('seconds')], ['60', minute(1)], ['120', minute(2)], ['300', minute(5)]
+    ], '0');
+    for (const kind of Object.keys(events)) {
+        const row = byId(kind);
+        row.querySelector('h2').textContent = t(kind);
+        row.querySelector('select').setAttribute('aria-label', t(kind) + ' · ' + t('sounds'));
+        row.querySelector('[type=range]').setAttribute('aria-label', t(kind) + ' · ' + t('volume'));
+        row.querySelector('[type=checkbox]').setAttribute('aria-label', t(kind) + ' · ' + t('alert'));
+        row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + t(kind));
+    }
+}
+
+function createRow(kind, symbol) {
     const row = byId('eventRow').content.firstElementChild.cloneNode(true);
     row.id = kind;
     row.querySelector('.glyph').textContent = symbol;
-    row.querySelector('h2').textContent = name;
     const sendEdit = (field, value) => send('event', { kind, field, value });
     const sound = row.querySelector('select');
     const volume = row.querySelector('[type=range]');
     const enabled = row.querySelector('[type=checkbox]');
     const play = row.querySelector('button');
-    sound.setAttribute('aria-label', name + '的声音');
-    volume.setAttribute('aria-label', name + '的音量');
-    enabled.setAttribute('aria-label', '启用' + name + '提醒');
-    play.setAttribute('aria-label', '试听' + name);
     sound.onchange = () => sendEdit('sound', sound.value);
     enabled.onchange = () => sendEdit('enabled', enabled.checked);
     volume.oninput = () => { row.querySelector('output').textContent = volume.value + '%'; };
@@ -45,24 +162,33 @@ function createRow(kind, name, symbol) {
     };
     byId('rows').append(row);
 }
-for (const [kind, [name, , symbol]] of Object.entries(events)) createRow(kind, name, symbol);
+for (const [kind, event] of Object.entries(events)) createRow(kind, event.symbol);
 
 function updateSounds(settings, scope) {
-    const options = [['', '全局默认'], ...settings.projects.map(p => [p.path, p.path]), ['add', '＋ 添加项目…']];
-    setOptions(byId('scope'), options, scope);
+    const projects = settings.projects.map(p => [p.path, p.path]);
+    setOptions(byId('scope'), [['', t('global')], ...projects, ['add', t('add')]], scope);
+    byId('scope').title = scope || t('global');
     byId('reset').hidden = !scope;
-    byId('scopeHint').textContent = scope
-        ? '这些设置适用于所选项目及其子目录。嵌套项目按最具体的目录匹配。'
-        : '默认适用于所有项目。子任务结束时自动静音。';
+    byId('scopeHint').textContent = t(scope ? 'projectHint' : 'globalHint');
     const rules = settings.projects.find(item => item.path === scope)?.events || settings.events;
+    const activeTheme = Object.keys(themes).find(key => {
+        const [single, pair] = themes[key];
+        return rules.complete.sound === single && rules.approval.sound === pair && rules.question.sound === pair;
+    });
+    const choices = Object.keys(themes).map(key => [key, t(key)]);
+    if (!activeTheme) choices.unshift(['', t('mixed')]);
+    setOptions(byId('theme'), choices, activeTheme || '');
+    byId('theme').options[0].disabled = !activeTheme;
     for (const [kind, rule] of Object.entries(rules)) {
         const row = byId(kind);
-        const sounds = [['complete', '清铃 · 单音'], ['approval', '叮咚 · 双音']];
-        if (!sounds.some(([key]) => key === rule.sound)) {
-            sounds.push([rule.sound, rule.sound.split(/[\\/]/).pop()]);
-        }
-        sounds.push(['custom', '选择 WAV 文件…']);
-        setOptions(row.querySelector('select'), sounds, rule.sound);
+        const sounds = Object.entries(themes).flatMap(([key, [single, pair]]) => [
+            [single, t(key) + ' · ' + t('single')], [pair, t(key) + ' · ' + t('pair')]
+        ]);
+        if (!sounds.some(([key]) => key === rule.sound)) sounds.push([rule.sound, rule.sound.split(/[\\/]/).pop()]);
+        sounds.push(['custom', t('choose')]);
+        const select = row.querySelector('select');
+        setOptions(select, sounds, rule.sound);
+        select.title = select.selectedOptions[0].text;
         const volume = row.querySelector('[type=range]');
         if (!volume.matches(':active')) {
             volume.value = rule.volume;
@@ -72,6 +198,12 @@ function updateSounds(settings, scope) {
         row.querySelector('[type=checkbox]').checked = rule.enabled;
         row.classList.toggle('inactive', !rule.enabled);
     }
+}
+
+function updateRules(settings) {
+    for (const key of ['desktop', 'focusQuiet', 'voice']) byId(key).checked = settings[key] || false;
+    if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
+    byId('repeatSeconds').value = settings.repeatSeconds || 0;
 }
 
 function appendRow(parent, values, status) {
@@ -89,38 +221,62 @@ function appendRow(parent, values, status) {
 function renderHistory() {
     const log = byId('log');
     log.replaceChildren();
-    const filter = byId('filter').value;
+    const counts = { all: entries.length, played: 0, skipped: 0 };
+    const timeFormat = new Intl.DateTimeFormat(document.documentElement.lang, {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    });
     for (const entry of entries) {
-        const played = entry.reason === 'played';
-        if ((filter === 'skipped' && played) || (filter === 'played' && !played)) continue;
-        const time = new Date(entry.at).toLocaleString('zh-CN', {
-            month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
-        });
-        appendRow(log, [time, entry.project || '未指定项目', events[entry.event][0],
-            reasons[entry.reason] || '已跳过'], played ? 'ok' : entry.reason === 'error' ? 'warning' : '');
+        const played = ['played', 'repeat'].includes(entry.reason);
+        const result = played ? 'played' : 'skipped';
+        counts[result]++;
+        if (filter !== 'all' && filter !== result) continue;
+        const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
+        appendRow(log, [timeFormat.format(entry.at), entry.project || t('unspecified'), t(entry.event), reason],
+            played ? 'ok' : entry.reason === 'error' ? 'warning' : '');
     }
-    if (!log.childElementCount) log.textContent = '暂无符合条件的提醒记录';
+    for (const item of byId('stats').querySelectorAll('button')) {
+        item.setAttribute('aria-pressed', item.dataset.filter === filter);
+        item.querySelector('strong').textContent = counts[item.dataset.filter];
+    }
+    byId('clear').disabled = !entries.length;
+    if (!log.childElementCount) log.textContent = t('empty');
 }
 
-function renderCheck({ connection, busy, trust }) {
+function renderCheck({ connection, busy, trust, diagnostics }) {
     const results = byId('results');
     results.replaceChildren();
-    for (const [kind, [name, hook]] of Object.entries(events)) {
-        let result = '未接入';
+    for (const [kind, { hook }] of Object.entries(events)) {
+        let status = 'disconnected';
         if (connection[kind]) {
-            if (!connection.script) result = '缺少运行文件';
-            else if (kind === 'complete') result = '已接入';
-            else result = busy ? '检测中…' : trustLabels[trust[kind]] || '需核对信任';
+            if (!connection.script) status = 'missing';
+            else if (kind === 'complete') status = 'installed';
+            else if (busy) status = 'checking';
+            else if (trust[kind] === 'disabled') status = 'hookOff';
+            else if (['trusted', 'untrusted', 'modified'].includes(trust[kind])) status = trust[kind];
+            else status = 'review';
         }
-        appendRow(results, [name, hook, result], ['已接入', '已信任'].includes(result) ? 'ok' : 'warning');
+        const ok = ['installed', 'trusted'].includes(status);
+        appendRow(results, [t(kind), hook, t(status)], ok ? 'ok' : 'warning');
     }
     const needsTrust = !busy && ['approval', 'question'].some(k => connection[k] && trust[k] !== 'trusted');
-    const note = needsTrust ? '请在 Codex 的「设置 → Hooks」中核对并信任本扩展的命令。' : '';
-    byId('notice').textContent = [connection.issue, note, connection.runtimeScript].filter(Boolean).join('\n');
+    byId('notice').textContent = [connection.issue, needsTrust && t('trustHint')].filter(Boolean).join('\n');
     byId('install').hidden = !connection.issue;
-    byId('install').textContent = connection.needsUpdate ? '更新运行文件' : '一键接入';
+    byId('install').textContent = t(connection.needsUpdate ? 'update' : 'install');
     byId('uninstall').hidden = !connection.managed;
     byId('refresh').disabled = busy;
+    byId('refresh').textContent = t(busy ? 'checking' : 'refresh');
+    byId('diagnostics').hidden = !diagnostics && !connection.runtimeScript;
+    const env = byId('environment');
+    env.replaceChildren();
+    if (diagnostics) {
+        for (const [name, ok] of [['Windows PowerShell', diagnostics.powershell], [t('voice'), diagnostics.voice]]) {
+            appendRow(env, [name, t(ok ? 'available' : 'unavailable')], ok ? 'ok' : 'warning');
+        }
+        const missing = diagnostics.missing;
+        appendRow(env, [t('soundsCheck'), missing ? t('broken') + ' (' + missing + ')' : t('available')], missing ? 'warning' : 'ok');
+    }
+    env.hidden = !diagnostics;
+    byId('runtime').textContent = connection.runtimeScript ? t('runtime') + ' · ' + connection.runtimeScript : '';
 }
 
 window.addEventListener('message', ({ data }) => {
@@ -136,20 +292,22 @@ window.addEventListener('message', ({ data }) => {
     }
     if (data.type !== 'state') return;
     const { settings, tab, scope } = data;
+    localize(settings.language || 'zh');
     for (const button of document.querySelectorAll('[data-tab]')) {
         const active = button.dataset.tab === tab;
         button.setAttribute('aria-pressed', active);
         byId(button.dataset.tab).hidden = !active;
     }
     const muted = settings.muteUntil > Date.now();
-    const until = new Date(settings.muteUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const until = new Date(settings.muteUntil).toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     byId('enabled').checked = settings.enabled;
-    byId('state').textContent = !settings.enabled ? '提醒已关闭' :
-        muted ? '静音至 ' + until : data.connection.issue ? '请检查接入' : '提醒已开启';
+    byId('state').textContent = !settings.enabled ? t('off') :
+        muted ? t('until') + ' ' + until : data.connection.issue ? t('setup') : t('on');
     byId('state').classList.toggle('on', settings.enabled && !muted && !data.connection.issue);
     byId('mute').value = '';
-    byId('mute').options[0].textContent = muted ? '静音中' : '临时静音';
+    byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
     if (tab === 'sounds') updateSounds(settings, scope);
+    if (tab === 'rules') updateRules(settings);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
         entries = data.entries;
@@ -160,10 +318,29 @@ window.addEventListener('message', ({ data }) => {
 for (const button of document.querySelectorAll('[data-tab]')) {
     button.onclick = () => send('tab', { tab: button.dataset.tab });
 }
+for (const button of document.querySelectorAll('[data-filter]')) {
+    button.onclick = () => {
+        filter = button.dataset.filter;
+        renderHistory();
+    };
+}
+for (const field of ['language', 'voice', 'desktop', 'focusQuiet', 'minSeconds', 'repeatSeconds']) {
+    const control = byId(field);
+    control.onchange = () => {
+        let value = control.value;
+        if (control.type === 'checkbox') value = control.checked;
+        if (field === 'repeatSeconds') value = Number(value);
+        if (field === 'minSeconds') {
+            value = Math.min(300, Math.max(0, Math.round(Number(value))));
+            control.value = value;
+        }
+        send('policy', { field, value });
+    };
+}
 byId('mute').onchange = event => send('mute', { minutes: Number(event.target.value) });
 byId('enabled').onchange = event => send('enabled', { value: event.target.checked });
 byId('scope').onchange = event => send('scope', { value: event.target.value });
-byId('filter').onchange = renderHistory;
+byId('theme').onchange = event => send('theme', { value: event.target.value });
 byId('refresh').onclick = () => send('check');
-for (const id of ['reset', 'install', 'uninstall']) byId(id).onclick = () => send(id);
+for (const id of ['reset', 'install', 'uninstall', 'clear', 'import', 'export']) byId(id).onclick = () => send(id);
 send('ready');

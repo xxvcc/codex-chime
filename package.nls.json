@@ -1,0 +1,8 @@
+{
+  "description": "Project sounds, desktop alerts and offline voice reminders for Codex on Windows.",
+  "open": "Sound settings",
+  "rules": "Notification rules",
+  "history": "Notification history",
+  "mute": "Snooze or resume",
+  "check": "Check Codex integration"
+}

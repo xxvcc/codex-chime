@@ -11,50 +11,110 @@
 <main>
   <header>
     <img src="{{media}}/icon.png" width="44" height="44" alt="">
-    <div class="brand"><h1>Codex Chime</h1><div id="state" aria-live="polite">正在读取设置</div></div>
-    <select id="mute" aria-label="临时静音">
-      <option value="">临时静音</option>
-      <option value="15">静音 15 分钟</option>
-      <option value="30">静音 30 分钟</option>
-      <option value="60">静音 1 小时</option>
-      <option value="0">立即恢复</option>
-    </select>
-    <label class="toggle"><input type="checkbox" id="enabled" aria-label="启用全部提醒"><span></span></label>
+    <div class="brand">
+      <h1>Codex Chime</h1>
+      <div id="state" aria-live="polite">…</div>
+    </div>
+    <div class="controls">
+      <select id="language" aria-label="语言 / Language">
+        <option value="zh">中文</option>
+        <option value="en">English</option>
+      </select>
+      <select id="mute" data-label="mute"></select>
+      <label class="toggle"><input type="checkbox" id="enabled" data-label="master"><span></span></label>
+    </div>
   </header>
-  <nav aria-label="功能">
-    <button data-tab="sounds">声音设置</button>
-    <button data-tab="history">提醒记录</button>
-    <button data-tab="check">接入检查</button>
+  <nav data-label="nav">
+    <button data-tab="sounds" data-text="sounds"></button>
+    <button data-tab="rules" data-text="rules"></button>
+    <button data-tab="history" data-text="history"></button>
+    <button data-tab="check" data-text="check"></button>
   </nav>
   <p id="error" role="alert" hidden></p>
   <section id="sounds" hidden>
-    <div class="toolbar"><label for="scope">应用范围</label><select id="scope"></select>
-      <button class="link" id="reset" hidden>恢复继承</button>
+    <div class="toolbar">
+      <label for="scope" data-text="scope"></label>
+      <select id="scope"></select>
+      <button class="link" id="reset" data-text="reset" hidden></button>
     </div>
-    <div class="card" id="rows"></div>
-    <p class="note" id="scopeHint"></p>
-    <p class="note">自定义音效支持 3 秒以内的 16 位 PCM WAV 文件。设置自动保存。</p>
+    <div class="card">
+      <div class="strip">
+        <label for="theme" data-text="theme"></label>
+        <select id="theme"></select>
+        <div class="actions">
+          <button id="import" data-text="import"></button>
+          <button id="export" data-text="export"></button>
+        </div>
+      </div>
+      <div id="rows"></div>
+    </div>
+    <p id="scopeHint" class="note"></p>
+    <p class="note" data-text="wav"></p>
+  </section>
+  <section id="rules" hidden>
+    <div class="toolbar"><h2 data-text="allProjects"></h2></div>
+    <div class="card">
+      <div class="rule">
+        <div><label for="focusQuiet" data-text="focusQuiet"></label><p data-text="focusHint"></p></div>
+        <label class="toggle"><input id="focusQuiet" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule">
+        <div><label for="minSeconds" data-text="minSeconds"></label><p data-text="shortHint"></p></div>
+        <div class="duration">
+          <input id="minSeconds" type="number" min="0" max="300" step="1" inputmode="numeric">
+          <span data-text="seconds"></span>
+        </div>
+      </div>
+      <div class="rule">
+        <div><label for="repeatSeconds" data-text="repeatSeconds"></label><p data-text="repeatHint"></p></div>
+        <select id="repeatSeconds"></select>
+      </div>
+    </div>
+    <div class="card">
+      <div class="rule">
+        <div><label for="desktop" data-text="desktop"></label><p data-text="desktopHint"></p></div>
+        <label class="toggle"><input id="desktop" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule">
+        <div><label for="voice" data-text="voice"></label><p data-text="voiceHint"></p></div>
+        <label class="toggle"><input id="voice" type="checkbox"><span></span></label>
+      </div>
+    </div>
   </section>
   <section id="history" hidden>
-    <div class="toolbar"><h2>最近的提醒</h2><select id="filter" aria-label="记录筛选">
-      <option value="all">全部事件</option><option value="played">已播放</option><option value="skipped">未播放</option>
-    </select></div>
+    <div class="toolbar">
+      <h2 data-text="recent"></h2>
+      <button id="clear" data-text="clear"></button>
+    </div>
+    <div id="stats" class="card" role="group" data-label="filter">
+      <button data-filter="all"><span data-text="all"></span><strong></strong></button>
+      <button data-filter="played"><span data-text="played"></span><strong></strong></button>
+      <button data-filter="skipped"><span data-text="skipped"></span><strong></strong></button>
+    </div>
     <div class="card" id="log"></div>
-    <p class="note">本机保留最近 100 条记录，仅保存时间、项目名、事件和处理结果。</p>
+    <p class="note" data-text="privacy"></p>
   </section>
   <section id="check" hidden>
-    <div class="toolbar"><h2>Codex 接入</h2><button id="refresh">重新检测</button></div>
+    <div class="toolbar">
+      <h2 data-text="connection"></h2>
+      <button id="refresh" data-text="refresh"></button>
+    </div>
     <div class="card" id="results"></div>
-    <p id="notice"></p>
-    <div class="actions"><button class="primary" id="install">一键接入</button><button id="uninstall">撤销接入</button></div>
+    <p id="notice" aria-live="polite"></p>
+    <div class="actions"><button class="primary" id="install"></button><button id="uninstall" data-text="uninstall"></button></div>
+    <div id="diagnostics" hidden>
+      <h2 data-text="environment"></h2>
+      <div class="card" id="environment"></div>
+      <p class="note" id="runtime"></p>
+    </div>
   </section>
 </main>
 <template id="eventRow">
   <div class="event">
-    <div class="identity"><div class="glyph"></div><h2></h2></div>
+    <div class="identity"><div class="glyph" aria-hidden="true"></div><h2></h2></div>
     <select class="sound"></select>
     <div class="level"><input type="range" min="0" max="100" step="1"><output></output></div>
-    <button class="play"><i></i>试听</button>
+    <button class="play"><i></i><span data-text="preview"></span></button>
     <label class="toggle"><input type="checkbox"><span></span></label>
   </div>
 </template>

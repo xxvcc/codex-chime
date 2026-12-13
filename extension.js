@@ -6,11 +6,27 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const integration = require('./integration');
 const { checkHooks } = require('./hooks');
-const { readSettings, updateSettings, history, checkWave, signals } = require('./settings');
+const { readSettings, updateSettings, history, checkWave, signals, validPolicy, themes, builtins } = require('./settings');
+const { packSounds, unpackSounds } = require('./soundpack');
 
 const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+function translatedIssue(message, language) {
+    if (language !== 'en' || !message || !/[\u4e00-\u9fff]/.test(message)) return message;
+    if (message.includes('其他 notify')) return 'A different notify command is configured. Review it before connecting.';
+    if (message.includes('音频缺失')) return 'The existing player or sound files are missing. Check the configured path.';
+    if (message.includes('运行文件有更新')) return 'An update to the local player is available.';
+    if (message.includes('接入尚未完成')) return 'Connect Codex to add the missing notification handlers.';
+    if (message.includes('试听失败')) return 'Preview failed. Check the audio file, output device and PowerShell.';
+    if (message.includes('WAV')) return 'Choose a local 16-bit PCM WAV file, up to 3 seconds and 4 MB.';
+    if (message.includes('音效包')) return 'Invalid Codex Chime sound pack.';
+    if (message.includes('设置文件')) return 'Check your Codex Chime settings file.';
+    if (message.includes('本地修改')) return 'The local player was modified. Check codex-chime/runtime.';
+    if (message.includes('项目文件夹')) return 'Choose a local project folder.';
+    return 'Check the Codex configuration, file permissions and TOML format.';
+}
 
 function webPage(context, webview) {
     const base = vscode.Uri.joinPath(context.extensionUri, 'media');
@@ -19,11 +35,35 @@ function webPage(context, webview) {
         .replaceAll('{{media}}', webview.asWebviewUri(base).toString());
 }
 
-async function pickMute() {
-    const options = [15, 30, 60].map(minutes => ({ label: '静音 ' + minutes + ' 分钟', minutes }));
-    options.unshift({ label: '立即恢复', minutes: 0 });
-    const picked = await vscode.window.showQuickPick(options, { title: 'Codex Chime · 临时静音' });
+async function pickMute(en) {
+    const options = [15, 30, 60].map(minutes => ({
+        label: en ? 'Mute for ' + minutes + ' minutes' : '静音 ' + minutes + ' 分钟', minutes
+    }));
+    options.unshift({ label: en ? 'Resume now' : '立即恢复', minutes: 0 });
+    const picked = await vscode.window.showQuickPick(options, { title: en ? 'Codex Chime · Snooze' : 'Codex Chime · 临时静音' });
     return picked?.minutes;
+}
+
+async function inspectAudio(settings) {
+    const localFiles = new Set();
+    for (const group of [settings, ...settings.projects]) {
+        for (const { sound } of Object.values(group.events)) {
+            if (!builtins.includes(sound)) localFiles.add(sound);
+        }
+    }
+    const missing = [...localFiles].filter(file => !fs.existsSync(file)).length;
+    const result = { powershell: fs.existsSync(powershell), voice: false, missing };
+    if (!result.powershell) return result;
+    try {
+        const probe = 'Add-Type -AssemblyName System.Speech\n' +
+            '$synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()\n' +
+            '$synth.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { $_.VoiceInfo.Culture.Name }\n' +
+            '$synth.Dispose()';
+        const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', probe],
+            { windowsHide: true, timeout: 5000 });
+        result.voice = stdout.toLowerCase().split(/\s+/).some(name => name.startsWith(settings.language + '-'));
+    } catch { /* Keep other checks available if speech is not installed. */ }
+    return result;
 }
 
 async function preview(context, kind, project) {
@@ -46,6 +86,8 @@ function activate(context) {
     let settings;
     let connection = integration.inspect(home, context.extensionPath);
     let trust = {};
+    let diagnostics;
+    const tr = (zh, en) => settings?.language === 'en' ? en : zh;
     let activeTab = connection.issue ? 'check' : 'sounds';
     let scope = '';
     let busy = false;
@@ -64,14 +106,16 @@ function activate(context) {
         const muted = settings.muteUntil > Date.now();
         const icon = !settings.enabled || muted ? 'bell-slash' : connection.issue ? 'warning' : 'bell';
         status.text = '$(' + icon + ') Chime';
-        const label = !settings.enabled ? '已关闭' : muted ? '静音中' : connection.issue || '已开启';
-        status.tooltip = 'Codex Chime · ' + label + '\n点击调整声音和提醒';
+        const label = !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
+            : connection.issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
+        status.tooltip = 'Codex Chime · ' + label + tr('\n点击调整声音和提醒', '\nOpen sounds and notifications');
         status.show();
         if (!panel) return;
         if (!settings.projects.some(project => project.path === scope)) scope = '';
         panel.webview.postMessage({
-            type: 'state', settings, connection, scope, trust, busy, tab: activeTab,
-            entries: history(directory)
+            type: 'state', settings, scope, trust, busy, tab: activeTab,
+            connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
+            diagnostics, entries: activeTab === 'history' ? history(directory) : []
         });
     }
 
@@ -84,9 +128,10 @@ function activate(context) {
         const codex = vscode.extensions.getExtension('openai.chatgpt');
         const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
         const executable = codex && path.join(codex.extensionPath, 'bin', 'windows-' + arch, 'codex.exe');
-        const checked = await checkHooks(executable, home, connection.script);
+        const [checked, audio] = await Promise.all([checkHooks(executable, home, connection.script), inspectAudio(settings)]);
         if (id !== request) return;
         trust = checked;
+        diagnostics = audio;
         busy = false;
         refresh();
     }
@@ -102,13 +147,13 @@ function activate(context) {
         const selected = scope;
         if (field === 'sound' && value === 'custom') {
             const paths = await vscode.window.showOpenDialog({
-                title: '选择 3 秒内的 16 位 PCM 音效',
-                filters: { 'WAV 音频': ['wav'] }, canSelectMany: false
+                title: tr('选择 3 秒内的 16 位 PCM 音效', 'Choose a 16-bit PCM sound, up to 3 seconds'),
+                filters: { WAV: ['wav'] }, canSelectMany: false
             });
             if (!paths) return refresh();
             value = paths[0].fsPath;
             checkWave(value);
-        } else if (field === 'sound' && !['complete', 'approval'].includes(value)) return;
+        } else if (field === 'sound' && !builtins.includes(value)) return;
         else if (field === 'volume' && (!Number.isInteger(value) || value < 0 || value > 100)) return;
         else if (field === 'enabled' && typeof value !== 'boolean') return;
         if (!['volume', 'enabled', 'sound'].includes(field)) return;
@@ -120,8 +165,8 @@ function activate(context) {
 
     async function addProject() {
         const selection = await vscode.window.showOpenDialog({
-            title: '选择单独设置提示音的项目', canSelectFolders: true,
-            canSelectFiles: false, canSelectMany: false, openLabel: '选择此项目'
+            title: tr('选择单独设置提示音的项目', 'Choose a project for separate sounds'), canSelectFolders: true,
+            canSelectFiles: false, canSelectMany: false, openLabel: tr('选择此项目', 'Select project')
         });
         if (!selection) return refresh();
         const folder = selection[0].fsPath;
@@ -134,14 +179,46 @@ function activate(context) {
     }
 
     async function connect(remove) {
-        const action = remove ? '撤销接入' : '一键接入';
-        const description = remove ? '仅撤销本扩展添加的通知项，保留声音设置和历史。'
-            : '将备份 config.toml 并添加缺少的完成、审批和提问通知。新增 Hook 需要你在 Codex 中信任。';
+        const action = remove ? tr('撤销接入', 'Disconnect') : tr('接入或更新', 'Connect or update');
+        const description = remove ? tr('仅撤销本扩展添加的通知项，保留声音设置和历史。','Remove hooks added by Chime and keep preferences and history.')
+            : tr('安装或更新本地运行文件。改动 config.toml 前会备份原文件，新增 Hook 需要你在 Codex 中信任。',
+                'Install or update the player. Chime backs up config.toml before editing it. Review new hooks in Codex.');
         const choice = await vscode.window.showInformationMessage(description, { modal: true }, action);
         if (choice !== action) return;
         if (remove) integration.uninstall(home);
         else integration.install(home, context.extensionPath);
         await diagnose();
+    }
+
+    function scoped(data, selected) {
+        return selected ? data.projects.find(item => item.path === selected) : data;
+    }
+
+    async function transferSounds(exporting) {
+        const selected = scope;
+        const filters = { 'Codex Chime': ['json'] };
+        if (exporting) {
+            const output = await vscode.window.showSaveDialog({
+                title: tr('导出当前音效包（包含自定义音频）', 'Export theme including custom audio'),
+                defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-sounds.json')), filters
+            });
+            if (!output) return;
+            const contents = packSounds(scoped(settings, selected).events);
+            await vscode.workspace.fs.writeFile(output, Buffer.from(contents));
+        } else {
+            const files = await vscode.window.showOpenDialog({ filters, canSelectMany: false });
+            if (!files) return;
+            const confirm = tr('应用音效包', 'Apply theme');
+            const answer = await vscode.window.showInformationMessage(
+                tr('替换当前范围的音效、音量和事件开关？', 'Replace sounds, volumes and event switches for this scope?'),
+                { modal: true }, confirm);
+            if (answer !== confirm) return;
+            const events = unpackSounds(files[0].fsPath, directory);
+            await edit(next => {
+                const target = scoped(next, selected);
+                if (target) target.events = events;
+            });
+        }
     }
 
     async function handle(message) {
@@ -151,7 +228,7 @@ function activate(context) {
             case 'ready':
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'tab':
-                if (['sounds', 'history', 'check'].includes(message.tab)) activeTab = message.tab;
+                if (['sounds', 'rules', 'history', 'check'].includes(message.tab)) activeTab = message.tab;
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'scope':
                 if (message.value === 'add') return addProject();
@@ -160,15 +237,44 @@ function activate(context) {
             case 'reset': {
                 const selected = scope;
                 if (!selected) return;
+                const action = tr('恢复继承', 'Reset project');
                 const confirm = await vscode.window.showWarningMessage(
-                    '移除 ' + path.basename(selected) + ' 的独立设置并恢复继承？', { modal: true }, '恢复继承');
-                if (confirm === '恢复继承') await edit(next => {
+                    path.basename(selected) + tr(' 将恢复继承上级设置，是否继续？', ' will inherit settings again. Continue?'), { modal: true }, action);
+                if (confirm === action) await edit(next => {
                     next.projects = next.projects.filter(p => p.path !== selected);
                 });
                 return;
             }
             case 'enabled':
                 return edit(next => { next.enabled = !!message.value; });
+            case 'policy':
+                if (!validPolicy(message.field, message.value)) return refresh();
+                await edit(next => { next[message.field] = message.value; });
+                if (message.field === 'language' && activeTab === 'check') await diagnose();
+                return;
+            case 'theme': {
+                if (!Object.hasOwn(themes, message.value)) return;
+                const selected = scope;
+                const [single, pair] = themes[message.value];
+                return edit(next => {
+                    const target = scoped(next, selected);
+                    if (!target) return;
+                    target.events.complete.sound = single;
+                    target.events.approval.sound = pair;
+                    target.events.question.sound = pair;
+                });
+            }
+            case 'export': return transferSounds(true);
+            case 'import': return transferSounds(false);
+            case 'clear': {
+                const action = tr('清空记录', 'Clear history');
+                if (await vscode.window.showWarningMessage(tr('清空本机的提醒记录？', 'Clear local notification history?'),
+                    { modal: true }, action) === action) {
+                    fs.rmSync(path.join(directory, 'history.jsonl'), { force: true });
+                    refresh();
+                }
+                return;
+            }
             case 'mute':
                 if (![0, 15, 30, 60].includes(message.minutes)) return;
                 return edit(next => {
@@ -191,7 +297,7 @@ function activate(context) {
     function safeHandle(message) {
         return handle(message).catch(error => {
             const reason = error instanceof SyntaxError ? '请检查 Codex Chime 的设置文件。' : error.message;
-            vscode.window.showErrorMessage('Codex Chime · ' + reason);
+            vscode.window.showErrorMessage('Codex Chime · ' + translatedIssue(reason, settings?.language));
             refresh();
         });
     }
@@ -226,10 +332,11 @@ function activate(context) {
     context.subscriptions.push(
         status,
         vscode.commands.registerCommand('codexChime.open', () => open()),
+        vscode.commands.registerCommand('codexChime.rules', () => open('rules')),
         vscode.commands.registerCommand('codexChime.history', () => open('history')),
         vscode.commands.registerCommand('codexChime.check', () => open('check')),
         vscode.commands.registerCommand('codexChime.mute', async () => {
-            const minutes = await pickMute();
+            const minutes = await pickMute(settings?.language === 'en');
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });
         }),
         { dispose() {

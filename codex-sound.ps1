@@ -8,9 +8,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
+. (Join-Path $PSScriptRoot 'chime-events.ps1')
+. (Join-Path $PSScriptRoot 'chime-windows.ps1')
 
 function Test-CodexMainTurn {
-    param($Payload, [ref]$Reason)
+    param($Payload, [ref]$Reason, [ref]$SessionPath)
 
     if ($Reason) { $Reason.Value = 'unknown' }
     try {
@@ -18,13 +20,11 @@ function Test-CodexMainTurn {
         if ($Payload.type -ne 'agent-turn-complete') { return $false }
         $threadId = ([guid]$Payload.'thread-id').ToString()
 
-        # Read only the session header. A missing header must not generate a chime.
-        $sessions = Join-Path $codexDirectory 'sessions'
-        $rollout = Get-ChildItem -LiteralPath $sessions -Filter "rollout-*-$threadId.jsonl" -File -Recurse |
-            Select-Object -First 1
+        $rollout = Get-ChimeSessionPath $threadId
         if (-not $rollout) { return $false }
+        if ($SessionPath) { $SessionPath.Value = $rollout }
 
-        $header = Get-Content -LiteralPath $rollout.FullName -TotalCount 1 -Encoding UTF8 | ConvertFrom-Json
+        $header = Get-Content -LiteralPath $rollout -TotalCount 1 -Encoding UTF8 | ConvertFrom-Json
         $meta = $header.payload
         if ($header.type -ne 'session_meta' -or $meta.id -ne $threadId) { return $false }
         if ($meta.parent_thread_id -or $meta.source.subagent -or $meta.thread_source -eq 'subagent' -or
@@ -72,7 +72,12 @@ function Add-ChimeEntry {
         $lines = @()
         if ([IO.File]::Exists($path)) {
             $lines = [IO.File]::ReadAllLines($path)
-            if ($Unique -and $lines -contains $Line) { return $false }
+            if ($Unique) {
+                $key = $Line.Split('|')[0]
+                foreach ($existing in $lines) {
+                    if ($existing.Split('|')[0] -ceq $key) { return $false }
+                }
+            }
         }
         $lines = @($lines | Select-Object -Last 99) + $Line
         $temp = Join-Path $chimeDirectory ([IO.Path]::GetRandomFileName())
@@ -98,13 +103,7 @@ function Register-ChimeTurn {
 
     if (-not $Notification.'turn-id') { return $true }
     $key = $Notification.'thread-id' + '/' + $Notification.'turn-id'
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
-        return Add-ChimeEntry 'recent-turns.txt' ([Convert]::ToBase64String($digest)) -Unique
-    } finally {
-        $sha.Dispose()
-    }
+    return Add-ChimeEntry 'recent-turns.txt' (Get-ChimeDigest $key) -Unique
 }
 
 function Play-ChimeSound {
@@ -112,6 +111,8 @@ function Play-ChimeSound {
 
     if ($Sound -in @('complete', 'approval')) {
         $Sound = Join-Path $PSScriptRoot "codex-sound-$Sound.wav"
+    } elseif ($Sound -in @('wood', 'wood-pair', 'glass', 'glass-pair')) {
+        $Sound = Join-Path $PSScriptRoot "sounds\$Sound.wav"
     } elseif ($Sound -notmatch '^[A-Za-z]:[\\/].+\.wav$') {
         throw 'Select a local WAV file.'
     }
@@ -168,29 +169,50 @@ function Play-ChimeSound {
 function Invoke-ChimeEvent {
     param($Notification, [string]$Kind, [string]$Directory)
 
-    if ($Kind -eq 'complete' -and -not $Preview) {
-        $skipReason = 'unknown'
-        if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason))) { return $skipReason }
-        if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
-    }
     $settingsPath = Join-Path $chimeDirectory 'settings.json'
     $settings = $null
     if (Test-Path -LiteralPath $settingsPath) {
         $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
     }
     $rule = Get-ChimeRule $settings $Kind $Directory
+    $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
+        if ($Kind -eq 'complete') {
+            $skipReason = 'unknown'
+            $path = $null
+            if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
+            $turn = $Notification.'turn-id'
+            $state = Get-ChimeTurnState $path $turn
+            if ($state.questions.Count -or (-not $state.asked -and
+                (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }
+            if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
+            if ($settings.minSeconds -gt 0 -and $null -ne $state.duration -and
+                $state.duration -ge 0 -and $state.duration -lt 1000 * $settings.minSeconds) { return 'short' }
+        } else {
+            if ($repeat) {
+                $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $Notification.at
+                if ($settings.repeatSeconds -notin @(30, 60, 120, 300) -or
+                    $elapsed -lt 1000 * $settings.repeatSeconds -or $elapsed -gt 360000 -or
+                    -not (Test-ChimePending $Notification $Kind)) { return }
+            }
+            if (-not (Register-ChimePrompt $Notification $Kind $repeat)) { return 'duplicate' }
+        }
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
+        if ($settings.focusQuiet -and (Test-ChimeFocused -Directory $Directory)) { return 'focus' }
     }
 
     $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
-    if ($volume -le 0) { return 'silent' }
     $sound = $rule.sound
     if (-not $sound) {
         $sound = if ($Kind -eq 'complete') { 'complete' } else { 'approval' }
     }
-    Play-ChimeSound $sound $volume
+    if ($volume -gt 0) { Play-ChimeSound $sound $volume }
+    if (-not $Preview) {
+        Start-ChimeNotification -Kind $Kind -Directory $Directory -Settings $settings -Volume $volume -Repeat $repeat -Notification $Notification
+    }
+    if ($volume -le 0) { return 'silent' }
+    if ($repeat) { return 'repeat' }
     return 'played'
 }
 
@@ -198,6 +220,7 @@ switch ($Signal) {
     'TurnComplete'      { $kind = 'complete' }
     'PermissionRequest' { $kind = 'approval' }
     'Question'          { $kind = 'question' }
+    'Repeat'            { $kind = 'repeat' }
     default             { return }
 }
 
@@ -215,6 +238,10 @@ if (-not $Preview) {
     if ($kind -eq 'approval' -and $notification.hook_event_name -eq 'PreToolUse') {
         $kind = 'question'
     }
+    if ($kind -eq 'repeat') {
+        $kind = $notification.kind
+        if ($kind -notin @('approval', 'question')) { return }
+    }
     $Project = [string]$notification.cwd
 }
 $Project = $Project.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
@@ -225,7 +252,7 @@ try {
     if ($Preview) { throw }
     $reason = 'error'
 }
-if (-not $Preview) {
+if (-not $Preview -and $reason) {
     try {
         $entry = [ordered]@{
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

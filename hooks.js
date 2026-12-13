@@ -47,7 +47,7 @@ function checkHooks(executable, home, script) {
             finish(result);
         });
         send('initialize', {
-            clientInfo: { name: 'codex_chime', version: '0.2.0' },
+            clientInfo: { name: 'codex_chime', version: require('./package.json').version },
             capabilities: { experimentalApi: true }
         }, 1);
     });

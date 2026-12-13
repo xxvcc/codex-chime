@@ -1,5 +1,13 @@
 **
 !package.json
+!package.nls*.json
+!LICENSE
+!PRIVACY.md
+!README.en.md
+!sounds/*.wav
+!chime-windows.ps1
+!chime-events.ps1
+!soundpack.js
 !README.md
 !codex-sound.ps1
 !codex-sound-approval.wav

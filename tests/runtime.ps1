@@ -1,0 +1,113 @@
+$ErrorActionPreference = 'Stop'
+$scriptPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'codex-sound.ps1'
+$oldRoot = $env:CODEX_HOME
+$sandbox = Join-Path ([IO.Path]::GetTempPath()) ('chime-test-' + [guid]::NewGuid())
+$env:CODEX_HOME = $sandbox
+$encoding = [Text.UTF8Encoding]::new($false)
+$session = [guid]::NewGuid().ToString()
+$turn = 'turn-1'
+$history = Join-Path $sandbox 'codex-chime\history.jsonl'
+$sessionPath = Join-Path $sandbox "sessions\rollout-test-$session.jsonl"
+$settingsPath = Join-Path $sandbox 'codex-chime\settings.json'
+$settingsData = @{ enabled = $false; minSeconds = 3; repeatSeconds = 0 }
+$complete = @{ type = 'agent-turn-complete'; 'thread-id' = $session; 'turn-id' = $turn }
+$prompt = @{ session_id = $session; turn_id = $turn; tool_use_id = 'test-call'; tool_name = 'request_user_input_async'; hook_event_name = 'PreToolUse' }
+
+function Write-Record([string]$Group, $Data) {
+    $line = ConvertTo-Json -InputObject @{type=$Group;payload=$Data} -Depth 8 -Compress
+    [IO.File]::AppendAllText($sessionPath, $line + [Environment]::NewLine, $encoding)
+}
+
+function Assert-Event([string]$Name, $Payload, [string]$Expected) {
+    & $scriptPath -Signal $Name -EventJson (ConvertTo-Json $Payload -Compress)
+    $last = Get-Content -LiteralPath $history -Tail 1 -Encoding UTF8 | ConvertFrom-Json
+    if ($last.reason -ne $Expected) { throw "Expected $Expected, got $($last.reason) ($Name)" }
+}
+function Send-Answer([int]$Index) {
+    $id = ConvertTo-Json -InputObject @('request_user_input_async', 'test-call', $Index) -Compress
+    $answer = ConvertTo-Json -InputObject @(@{questionItemId=$id}) -Compress
+    $message = "<send_user_message_question_reply>$answer</send_user_message_question_reply>"
+    Write-Record 'response_item' @{type='message';role='user';content=@(@{text=$message})}
+}
+
+try {
+    [void][IO.Directory]::CreateDirectory((Split-Path $sessionPath -Parent))
+    [void][IO.Directory]::CreateDirectory((Split-Path $history -Parent))
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settingsData), $encoding)
+    . $scriptPath -Signal 'CheckOnly'
+    Write-Record 'session_meta' @{id=$session;source='vscode';thread_source='user'}
+    Write-Record 'event_msg' @{type='task_started';turn_id=$turn}
+    Assert-Event 'PermissionRequest' $prompt 'disabled'
+    Assert-Event 'PermissionRequest' $prompt 'duplicate'
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call';arguments='{"questions":[{},{}]}'}
+    Write-Record 'response_item' @{type='function_call_output';call_id='test-call';output='{"accepted":true}'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id=$turn;duration_ms=5100}
+    if (-not (Test-ChimePending $prompt 'question')) { throw 'Expected a pending question' }
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Send-Answer 0
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Send-Answer 1
+    if (Test-ChimePending $prompt 'question') { throw 'Already answered' }
+    Assert-Event 'TurnComplete' $complete 'disabled'
+    Assert-Event 'TurnComplete' $complete 'duplicate'
+    $complete.'turn-id' = 'turn-2'
+    Write-Record 'event_msg' @{type='task_started';turn_id='turn-2'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='turn-2';duration_ms=500}
+    Assert-Event 'TurnComplete' $complete 'short'
+    $complete.'turn-id' = 'turn-3'
+    Write-Record 'event_msg' @{type='task_started';turn_id='turn-3'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input';call_id='sync'}
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Write-Record 'response_item' @{type='function_call_output';call_id='sync';output='{"skipped":true}'}
+    Assert-Event 'TurnComplete' $complete 'disabled'
+    $approval = @{ session_id = $session; turn_id = 'turn-3'; tool_use_id = 'approval'; hook_event_name = 'PermissionRequest' }
+    Write-Record 'response_item' @{type='function_call';name='exec_command';call_id='approval'}
+    Assert-Event 'PermissionRequest' $approval 'disabled'
+    Assert-Event 'PermissionRequest' $approval 'duplicate'
+    if (-not (Test-ChimePending $approval 'approval')) { throw 'Pending approval missed' }
+    Write-Record 'response_item' @{type='function_call_output';call_id='approval';output='ok'}
+    if (Test-ChimePending $approval 'approval') { throw 'Approval already resolved' }
+
+    # A delayed reminder must re-check the relevant call, and may only fire once.
+    $settingsData.repeatSeconds = 30
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settingsData), $encoding)
+    $prompt.turn_id = 'turn-4'
+    Write-Record 'event_msg' @{type='task_started';turn_id='turn-4'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call'}
+    Assert-Event 'PermissionRequest' $prompt 'disabled'
+    $prompt.kind = 'question'
+    $prompt.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 32000
+    $prompt.chimeId = Get-ChimeDigest $prompt.tool_use_id
+    Assert-Event 'Repeat' $prompt 'disabled'
+    Assert-Event 'Repeat' $prompt 'duplicate'
+    Write-Record 'event_msg' @{type='task_started';turn_id='turn-5'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call'}
+    if (Test-ChimePending $prompt 'question') { throw 'New turns should isolate call ids' }
+    $before = (Get-Item -LiteralPath $history).Length
+    & $scriptPath -Signal Repeat -EventJson (ConvertTo-Json $prompt -Compress)
+    if ((Get-Item -LiteralPath $history).Length -ne $before) { throw 'Stale reminder was dispatched' }
+    $prompt.turn_id = 'turn-5'
+    if (-not (Test-ChimePending $prompt 'question')) { throw 'Missing current question' }
+    Write-Record 'event_msg' @{type='user_message';message='Continue'}
+    if (Test-ChimePending $prompt 'question') { throw 'New messages resume the turn' }
+
+    # Late asynchronous hooks must not affect other sessions or leak message data.
+    $sibling = [guid]::NewGuid().ToString()
+    $sessionPath = Join-Path $sandbox "sessions\rollout-test-$sibling.jsonl"
+    Write-Record 'session_meta' @{id=$sibling;source='vscode';thread_source='user'}
+    Write-Record 'event_msg' @{type='task_started';turn_id='turn-5'}
+    $complete.'thread-id' = $sibling
+    $complete.'turn-id' = 'turn-5'
+    Assert-Event 'TurnComplete' $complete 'disabled'
+    foreach ($file in Get-ChildItem -LiteralPath (Split-Path $history -Parent) -File) {
+        if ([IO.File]::ReadAllText($file.FullName) -match "test-call|$session|$sibling|Continue") { throw 'Unexpected log data' }
+    }
+    Write-Output 'Codex Chime runtime tests passed'
+} finally {
+    $env:CODEX_HOME = $oldRoot
+    if ((Split-Path $sandbox -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        (Split-Path $sandbox -Leaf) -match '^chime-test-[0-9a-f-]{36}$') {
+        Remove-Item -LiteralPath $sandbox -Recurse -Force
+    }
+}

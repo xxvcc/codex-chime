@@ -3,6 +3,16 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
+const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
+const builtins = Object.values(themes).flat();
+const defaults = { language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0 };
+
+function validPolicy(name, value) {
+    if (name === 'language') return ['zh', 'en'].includes(value);
+    if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
+    if (name === 'repeatSeconds') return [0, 30, 60, 120, 300].includes(value);
+    return ['desktop', 'voice', 'focusQuiet'].includes(name) && typeof value === 'boolean';
+}
 
 function normalizeEvents(events) {
     const result = {};
@@ -12,7 +22,7 @@ function normalizeEvents(events) {
         result[name] = {
             enabled: item?.enabled !== false,
             volume: Number.isInteger(item?.volume) ? Math.min(100, Math.max(0, item.volume)) : 100,
-            sound: ['complete', 'approval'].includes(sound) || isLocalWave(sound)
+            sound: builtins.includes(sound) || isLocalWave(sound)
                 ? sound : (name === 'complete' ? 'complete' : 'approval')
         };
     }
@@ -29,11 +39,16 @@ function readSettings(directory) {
     if (fs.existsSync(file)) {
         source = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     }
+    const policies = { ...defaults };
+    for (const key of Object.keys(defaults)) {
+        if (validPolicy(key, source[key])) policies[key] = source[key];
+    }
     const projects = (source.projects || []).map(project => ({
         path: project.path,
         events: normalizeEvents(project.events)
     }));
     return {
+        ...policies,
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
         events: normalizeEvents(source.events),
@@ -87,11 +102,17 @@ function history(directory) {
 }
 
 function checkWave(file) {
+    if (!isLocalWave(file) || fs.statSync(file).size > 4 * 1024 * 1024) throw new Error('请选择本机 WAV 文件，最大 4 MB。');
+    const audio = fs.readFileSync(file);
+    validateWave(audio);
+    return audio;
+}
+
+function validateWave(wav) {
     const invalid = new Error('请选择 3 秒以内、16 位 PCM 编码、单声道或双声道的 WAV 文件（最大 4 MB）。');
-    if (!isLocalWave(file) || fs.statSync(file).size > 4 * 1024 * 1024) throw invalid;
-    const wav = fs.readFileSync(file);
-    if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') throw invalid;
+    if (wav.length > 4194304 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') throw invalid;
     let bytesPerSecond = 0;
+    let frameSize = 0;
     for (let start = 12; start + 8 <= wav.length;) {
         const tag = wav.toString('ascii', start, start + 4);
         const length = wav.readUInt32LE(start + 4);
@@ -101,12 +122,16 @@ function checkWave(file) {
             if (length < 16 || wav.readUInt16LE(data) !== 1 || wav.readUInt16LE(data + 14) !== 16) throw invalid;
             const channels = wav.readUInt16LE(data + 2);
             if (![1, 2].includes(channels)) throw invalid;
-            bytesPerSecond = channels * 2 * wav.readUInt32LE(data + 4);
+            frameSize = channels * 2;
+            bytesPerSecond = frameSize * wav.readUInt32LE(data + 4);
         }
-        if (tag === 'data' && length > 0 && length <= bytesPerSecond * 3) return;
+        if (tag === 'data') {
+            if (length > 0 && length <= bytesPerSecond * 3 && length % frameSize === 0) return;
+            throw invalid;
+        }
         start = data + length + length % 2;
     }
     throw invalid;
 }
 
-module.exports = { readSettings, updateSettings, history, checkWave, signals };
+module.exports = { readSettings, updateSettings, history, checkWave, validateWave, signals, themes, builtins, validPolicy };

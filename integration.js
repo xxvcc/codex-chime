@@ -7,7 +7,11 @@ const { isDeepStrictEqual } = require('node:util');
 const { parse } = require('smol-toml');
 
 const player = 'codex-sound.ps1';
-const assets = [player, 'codex-sound-complete.wav', 'codex-sound-approval.wav'];
+const assets = [
+    player, 'codex-sound-complete.wav', 'codex-sound-approval.wav',
+    'chime-windows.ps1', 'chime-events.ps1',
+    'sounds/wood.wav', 'sounds/wood-pair.wav', 'sounds/glass.wav', 'sounds/glass-pair.wav'
+];
 const questions = '^request_user_input(_async)?$';
 const marker = '# Codex Chime managed: ';
 const powerShell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -84,13 +88,13 @@ function state(home, extensionPath) {
     const actual = forwardedTo || script;
     const available = !!entry && fs.existsSync(actual)
         && assets.slice(1).every(name => fs.existsSync(path.join(path.dirname(actual), name)));
-    const needsUpdate = !!(script === runtime && extensionPath && available
-        && assets.some(name => digest(path.join(path.dirname(runtime), name)) !== digest(path.join(extensionPath, name))));
+    const needsUpdate = !!(script === runtime && entry && extensionPath
+        && (!available || assets.some(name => digest(path.join(path.dirname(runtime), name)) !== digest(path.join(extensionPath, name)))));
     let issue = '';
     if (conflict) issue = '已有其他 notify 命令，请先手动确认如何合并。';
     else if (script === legacy && !available) issue = '原有提示音脚本或音频缺失，请检查原接入路径。';
-    else if (!available || !complete || !approval || !question) issue = '接入尚未完成，可通过一键接入补齐。';
     else if (needsUpdate) issue = '运行文件有更新，请重新接入。';
+    else if (!available || !complete || !approval || !question) issue = '接入尚未完成，可通过一键接入补齐。';
     const status = {
         complete, approval, question, managed, issue, needsUpdate,
         script: available ? script : null,
@@ -148,7 +152,17 @@ function replaceNotify(text, previous, next, newline) {
                 return prefix + before.slice(0, -tag.length) + tail.replace(/^[ \t]*\r?\n/, '');
             }
             const lead = removing ? before.slice(0, -tag.length) : before + tag;
-            return prefix + lead + match[0].slice(0, -1) + JSON.stringify(next) + tail;
+            let array = JSON.stringify(next);
+            const literal = body.slice(start + match[0].length - 1, end);
+            // Round-trip the original helper command, including its exact spacing and quoting.
+            if (!removing && previous.length === 2 && next.length === 4 && !/,\s*\]$/.test(literal)) {
+                array = literal.slice(0, -1) + ', ' + JSON.stringify(next.slice(2)).slice(1);
+            }
+            if (removing && next.length === 2) {
+                const suffix = ', ' + JSON.stringify(previous.slice(2)).slice(1);
+                if (literal.endsWith(suffix)) array = literal.slice(0, -suffix.length) + ']';
+            }
+            return prefix + lead + match[0].slice(0, -1) + array + tail;
         }
     }
     throw new Error('notify 已变动，无法安全合并，请手动检查。');
@@ -197,6 +211,7 @@ function stageRuntime(runtime, extensionPath) {
     // Write the receipt last. An interrupted upgrade may safely resume with a mix of old and new files.
     updates.push({ to: receipt });
     for (const { from, to } of updates) {
+        fs.mkdirSync(path.dirname(to), { recursive: true });
         const temp = to + '.' + randomUUID() + '.tmp';
         try {
             if (from) fs.copyFileSync(from, temp, fs.constants.COPYFILE_EXCL);
