@@ -128,9 +128,7 @@ function Save-ChimeReceipt {
         $file = Join-Path $folder "$([guid]$Job.id).json"
         $temp = $file + '.tmp'
         [IO.File]::WriteAllText($temp, (ConvertTo-Json $Channels -Compress))
-        if ([IO.File]::Exists($file)) {
-            [IO.File]::Replace($temp, $file, [System.Management.Automation.Language.NullString]::Value)
-        } else { [IO.File]::Move($temp, $file) }
+        Publish-ChimeFile $temp $file
     } catch { }
 }
 

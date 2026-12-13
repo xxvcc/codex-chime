@@ -46,8 +46,25 @@ function elect(directory, acquired) {
     };
 }
 
-function dispatch({ directory, powershell, extensionPath }, event) {
+function digest(key) {
+    return createHash('sha256').update(key).digest('base64');
+}
+
+// Avoid launching PowerShell for the common notify + log pair. The player's
+// named mutex still arbitrates races after this inexpensive lookup.
+function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
+    const turn = digest(threadId + '/' + turnId);
+    const file = kind === 'complete' ? 'recent-turns.txt' : 'recent-prompts.txt';
+    const key = kind === 'complete' ? turn : turn + '/question/' + digest(callId);
+    try {
+        const recent = fs.readFileSync(path.join(directory, file), 'utf8');
+        return recent.split(/\r?\n/).some(line => line.split('|', 1)[0] === key);
+    } catch { return false; }
+}
+
+async function dispatch({ directory, powershell, extensionPath }, event) {
     const { kind, threadId, turnId, callId, cwd } = event;
+    if (alreadyHandled(directory, event)) return;
     const route = routeFor(registrations(directory), threadId, cwd, '');
     const payload = kind === 'complete' ? {
         type: 'agent-turn-complete', 'thread-id': threadId, 'turn-id': turnId, cwd, route,
@@ -105,7 +122,9 @@ function logService(options) {
                 const delay = connection()[event.kind] ? 1300 : 0;
                 const timer = setTimeout(() => {
                     timers.delete(timer);
-                    dispatch(options, event).catch(() => update('error'));
+                    dispatch(options, event).catch(() => {
+                        if (current === monitor) update('error');
+                    });
                 }, delay);
                 timers.add(timer);
             }

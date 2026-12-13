@@ -146,7 +146,7 @@ function history(directory, references) {
                     const ref = reference(directory, id);
                     if (ref) references?.set(id, ref);
                     item.canOpen = !!ref?.route?.windowId && !!ref.route.session;
-                    item.pending = !!ref?.waiting && Date.now() - at < 86400000 &&
+                    item.pending = !!ref?.waiting && item.reason !== 'resolved' && Date.now() - at < 86400000 &&
                         !fs.existsSync(path.join(directory, 'receipts', id + '.done'));
                     item.unread = !!ref && !fs.existsSync(path.join(directory, 'receipts', id + '.read'));
                 }

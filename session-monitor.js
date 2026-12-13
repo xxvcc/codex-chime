@@ -45,7 +45,7 @@ function applyRecord(state, record, modified) {
     const item = record?.payload;
     if (!item || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
     const type = record.type === 'turn_context' ? record.type : item.type;
-    const turnId = item.turn_id;
+    const turnId = typeof item.turn_id === 'string' ? item.turn_id : undefined;
     const timestamp = Date.parse(record.timestamp) || (item.started_at * 1000) || modified;
     const questions = state.questions;
     if (type === 'task_started' || type === 'turn_context') {
@@ -88,7 +88,7 @@ function applyRecord(state, record, modified) {
             break;
         case 'custom_tool_call':
         case 'function_call': {
-            if (!id || !state.turnId || typeof item.name !== 'string' ||
+            if (typeof id !== 'string' || !id || !state.turnId || typeof item.name !== 'string' ||
                 !/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
             if (questions.has(id) || timestamp < Date.now() - day) return;
             const items = parse(item.arguments)?.questions;
@@ -250,7 +250,8 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
                     const offset = await snapshotStart(handle, header.offset, size);
                     state.offset = offset;
                     state.skip = offset !== header.offset;
-                    state.cwd = header.record.payload.cwd || '';
+                    const cwd = header.record.payload.cwd;
+                    state.cwd = typeof cwd === 'string' ? cwd : '';
                     state.questions = new Map();
                 }
             }

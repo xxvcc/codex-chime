@@ -93,11 +93,7 @@ function Add-ChimeEntry {
         $temp = Join-Path $chimeDirectory ([IO.Path]::GetRandomFileName())
         try {
             [IO.File]::WriteAllLines($temp, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-            if ([IO.File]::Exists($path)) {
-                [IO.File]::Replace($temp, $path, [System.Management.Automation.Language.NullString]::Value)
-            } else {
-                [IO.File]::Move($temp, $path)
-            }
+            Publish-ChimeFile $temp $path
         } finally {
             if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
         }

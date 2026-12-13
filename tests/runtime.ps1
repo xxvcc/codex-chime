@@ -222,6 +222,14 @@ try {
     $env:CODEX_HOME = $oldRoot
     if ((Split-Path $sandbox -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
         (Split-Path $sandbox -Leaf) -match '^chime-test-[0-9a-f-]{36}$') {
-        Remove-Item -LiteralPath $sandbox -Recurse -Force
+        for ($attempt = 0; $attempt -lt 5; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $sandbox -Recurse -Force
+                break
+            } catch [IO.IOException] {
+                if ($attempt -eq 4) { throw }
+                Start-Sleep -Milliseconds 80
+            }
+        }
     }
 }

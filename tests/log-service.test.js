@@ -64,6 +64,7 @@ test('the bundled Windows player handles logs without hooks and arbitrates concu
     await Promise.all([dispatch(options, question), dispatch(options, question)]);
     assert.deepEqual(history(directory).map(x => [x.project, x.event, x.trigger, x.reason]),
         [['工作区', 'question', 'log', 'silent']]);
+    await dispatch({ ...options, powershell: 'must-not-run.exe' }, question);
     append('response_item', { type: 'function_call_output', call_id: 'q1', output: '{"accepted":true}' });
     append('event_msg', { type: 'task_complete', turn_id: turnId });
     const complete = { kind: 'complete', threadId, turnId, cwd };
@@ -73,5 +74,6 @@ test('the bundled Windows player handles logs without hooks and arbitrates concu
     await Promise.all([dispatch(options, complete), dispatch(options, complete)]);
     assert.equal(history(directory).length, 3);
     assert.equal(history(directory)[0].reason, 'silent');
+    await dispatch({ ...options, powershell: 'must-not-run.exe' }, complete);
     assert.equal(fs.existsSync(path.join(home, 'config.toml')), false);
 });

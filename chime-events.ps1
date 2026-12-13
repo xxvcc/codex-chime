@@ -1,5 +1,23 @@
 . (Join-Path $PSScriptRoot 'chime-routing.ps1')
 
+function Publish-ChimeFile([string]$Temporary, [string]$Destination) {
+    # A reader may briefly prevent Windows from replacing the existing file.
+    # Retry only the atomic publish, keeping the original mutex and payload.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            if ([IO.File]::Exists($Destination)) {
+                [IO.File]::Replace($Temporary, $Destination, [System.Management.Automation.Language.NullString]::Value)
+            } else {
+                [IO.File]::Move($Temporary, $Destination)
+            }
+            return
+        } catch [IO.IOException] {
+            if ($attempt -ge 5 -or -not [IO.File]::Exists($Temporary)) { throw }
+            Start-Sleep -Milliseconds (15 * ($attempt + 1))
+        }
+    }
+}
+
 function Get-ChimeDigest {
     param([string]$Key)
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -76,7 +94,7 @@ function Get-ChimeTurnRecords {
         $starts = 0
         for ($index = $lines.Count - 1; $index -ge 0; $index--) {
             $line = $lines[$index]
-            if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_failed|turn_failed|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
+            if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_cancelled|turn_cancelled|task_failed|turn_failed|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
             if ($Matches[1] -eq 'message' -and $line -notmatch '"role"\s*:\s*"user"') { continue }
             if ($line.Length -gt 2MB) { continue }
             if ($line -match '"type"\s*:\s*"(custom_tool_call_output|function_call_output)"' -and
@@ -159,7 +177,7 @@ function Get-ChimeTurnState {
                 if ($item.error -or $item.status -in @('failed','cancelled','interrupted')) { $state.aborted = $true }
                 if ($null -ne $item.duration_ms) { $state.duration = $item.duration_ms }
             }
-            { $_ -in @('turn_aborted','task_aborted','task_failed','turn_failed') } {
+            { $_ -in @('turn_aborted','task_aborted','task_cancelled','turn_cancelled','task_failed','turn_failed') } {
                 if ($current -eq $Turn) {
                     $state.done = $true
                     $state.aborted = $true
