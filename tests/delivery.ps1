@@ -274,6 +274,28 @@ try {
     $request.payload.type = 'function_call_output'
     [IO.File]::AppendAllText($source, (ConvertTo-Json $request -Compress) + [Environment]::NewLine)
     if ((Get-ChimeDeliveryBlock $queued @{}) -ne 'resolved') { throw 'Answered question was repeated' }
+
+    foreach ($operation in 'clear','rotate') {
+        Clear-ChimeHistory
+        $reserved = @{id=[guid]::NewGuid().ToString()}
+        Save-ChimeReceipt $reserved @{}
+        $worker = ConvertFrom-Json (ConvertTo-Json $reserved)
+        $file = Join-Path $chimeDirectory "receipts\$($worker.id)"
+        Save-ChimeReceipt $worker @{sound='ok'}
+        if ((Read-ChimeJson "receipts\$($worker.id).json").sound -ne 'ok') { throw 'Lost early receipt' }
+        [IO.File]::WriteAllText("$file.ref", '{"waiting":true,"kind":"approval"}')
+        $entry = @{id=$worker.id;event='approval';at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+        $history = Join-Path $chimeDirectory 'history.jsonl'
+        $lines = @((ConvertTo-Json $entry -Compress))
+        if ($operation -eq 'rotate') { $lines += @('{}') * 99 }
+        [IO.File]::WriteAllLines($history, [string[]]$lines)
+        if ($operation -eq 'clear') { Clear-ChimeHistory }
+        else { [void](Add-ChimeEntry 'history.jsonl' '{}') }
+        Save-ChimeReceipt $worker @{sound='ok';desktop='ok'}
+        if ([IO.File]::Exists("$file.json") -or -not [IO.File]::Exists("$file.pending")) {
+            throw "Late receipt resurrected after $operation or pending approval disappeared"
+        }
+    }
     Write-Output 'Codex Chime delivery checks passed'
 } finally {
     $env:CODEX_HOME = $previousHome

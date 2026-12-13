@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { shareTasks, snapshot } = require('../live');
-const { history, pendingEntries } = require('../settings');
+const { history, pendingEntries, readSettings, updateSettings } = require('../settings');
 const { execFileSync } = require('node:child_process');
 
 function fixture(t) {
@@ -17,6 +17,45 @@ function fixture(t) {
     const settings = { language: 'zh', projects: [{ path: 'F:\\Example', displayName: '演示项目' }] };
     return { directory, task, live, settings };
 }
+
+test('malformed projects stay on disk while valid project rules and edits remain available', async t => {
+    const { directory, live, settings } = fixture(t);
+    const file = path.join(directory, 'settings.json');
+    const invalid = [null, { path: 42, preserved: 'original' }, {}, { path: ' ' }, { path: 'relative' }];
+    const projects = [invalid[0], settings.projects[0], ...invalid.slice(1)];
+    fs.writeFileSync(file, JSON.stringify({ projects }));
+    const current = readSettings(directory);
+    assert.equal(current.invalidProjectCount, invalid.length);
+    assert.equal(current.projects.length, 1);
+    assert.doesNotMatch(JSON.stringify(current), /preserved/);
+    assert.equal(snapshot(directory, live, current, [], new Map()).tasks[0].project, '演示项目');
+    const saved = await updateSettings(directory, next => {
+        next.projects[0].displayName = 'edited';
+        next.language = 'en';
+    });
+    assert.deepEqual(saved, readSettings(directory));
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(Object.hasOwn(stored, 'invalidProjectCount'), false);
+    assert.equal(stored.projects[1].displayName, 'edited');
+    assert.deepEqual(stored.projects.filter((_, i) => i !== 1), invalid);
+    await updateSettings(directory, next => { next.projects = []; });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).projects, invalid);
+    assert.equal(readSettings(directory).language, 'en');
+});
+
+test('a malformed project list survives unrelated edits and a later project addition', async t => {
+    const { directory, settings } = fixture(t);
+    const file = path.join(directory, 'settings.json');
+    const malformed = { unknown: { field: 'keep' } };
+    fs.writeFileSync(file, JSON.stringify({ projects: malformed }));
+    const saved = await updateSettings(directory, next => { next.voice = true; });
+    assert.equal(saved.invalidProjectCount, 1);
+    assert.deepEqual(saved.projects, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).projects, malformed);
+    await updateSettings(directory, next => { next.projects.push(settings.projects[0]); });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).projects, [malformed, settings.projects[0]]);
+    assert.equal(readSettings(directory).projects.length, 1);
+});
 
 test('clearing or rotating history retains active approvals until resolution or expiry', {
     skip: process.platform !== 'win32'

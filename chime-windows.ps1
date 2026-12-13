@@ -114,14 +114,32 @@ public sealed class ChimeWindows {
 function Save-ChimeReceipt {
     param($Job, $Channels)
     if (-not $Job.id) { return }
+    # The first save reserves this ID. The worker inherits it via the serialized job.
+    $reserve = $Job.receiptId -ne $Job.id
+    if ($reserve) {
+        if ($Job -is [System.Collections.IDictionary]) { $Job.receiptId = $Job.id }
+        else { $Job | Add-Member -NotePropertyName receiptId -NotePropertyValue $Job.id -Force }
+    }
+    $mutex = [Threading.Mutex]::new($false, 'Local\CodexChimeHistory')
+    $locked = $false
     try {
+        try { $locked = $mutex.WaitOne(1000) }
+        catch [Threading.AbandonedMutexException] { $locked = $true }
+        if (-not $locked) { return }
         $folder = Join-Path $chimeDirectory 'receipts'
-        [void][IO.Directory]::CreateDirectory($folder)
         $file = Join-Path $folder "$([guid]$Job.id).json"
+        # Clear and rotation remove the reservation under this same mutex.
+        if (-not $reserve -and -not [IO.File]::Exists($file)) { return }
+        [void][IO.Directory]::CreateDirectory($folder)
         $temp = $file + '.tmp'
-        [IO.File]::WriteAllText($temp, (ConvertTo-Json $Channels -Compress))
-        Publish-ChimeFile $temp $file
-    } catch { }
+        try {
+            [IO.File]::WriteAllText($temp, (ConvertTo-Json $Channels -Compress))
+            Publish-ChimeFile $temp $file
+        } finally { [IO.File]::Delete($temp) }
+    } catch { } finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
 }
 
 function Get-ChimeTitles($Language) {
@@ -634,6 +652,8 @@ function Start-ChimeNotification {
     $start.Arguments = '-NoProfile -NonInteractive -STA -File "' + $PSCommandPath + '" -ChimeDispatch'
     $start.UseShellExecute = $true
     $start.WindowStyle = 'Hidden'
+    # Reserve the receipt before dispatch, even when the worker beats the history append.
+    Save-ChimeReceipt $job @{}
     # Shell execution leaves the Codex hook's stdio pipes with the parent.
     $originalDispatch = $env:CODEX_CHIME_DISPATCH
     $env:CODEX_CHIME_DISPATCH = ConvertTo-Json $job -Depth 3 -Compress

@@ -80,6 +80,7 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
         version: typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : 'unknown',
         connection: {
             monitor: ['starting', 'listening', 'off', 'error', 'format', 'waiting', 'unverified'].includes(monitor?.status) ? monitor.status : 'unknown',
+            formatFiles: count(monitor?.formatFiles),
             complete: connection.complete === true,
             approval: connection.approval === true,
             question: connection.question === true,
@@ -114,7 +115,8 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
             mergeComplete: settings.mergeComplete === true,
             followDnd: settings.followDnd === true,
             muted: Number.isFinite(settings.muteUntil) && settings.muteUntil > Date.now(),
-            projects: size(settings.projects)
+            projects: size(settings.projects),
+            invalidProjects: count(settings.invalidProjectCount)
         },
         workspace: { roots: size(workspace.roots), focused: workspace.focused === true }
     };

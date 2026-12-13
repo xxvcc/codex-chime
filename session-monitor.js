@@ -395,7 +395,8 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
             const previous = latest.get(state.threadId);
             if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
         }
-        const tasks = [...latest.values()].filter(state => state.updatedAt >= cutoff)
+        const tasks = [...latest.values()].filter(state => state.updatedAt >= cutoff ||
+            (state.status === 'running' && state.lastActivity >= cutoff))
             .map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
         const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);

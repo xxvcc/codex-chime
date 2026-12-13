@@ -339,6 +339,24 @@ test('starts before the sessions directory exists and recovers on rescan', async
     assert.equal(s.tasks()[0].status, 'running');
 });
 
+test('a day-long task with fresh output remains visible while an old completion expires', async t => {
+    const s = setup(t);
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    const started = line('event_msg', { type: 'task_started', turn_id: 'day-long' }, old);
+    const output = line('event_msg', { type: 'agent_message' });
+    const ended = randomUUID();
+    fs.writeFileSync(s.file, meta(s.thread) + started + output);
+    fs.writeFileSync(s.fileFor(ended), meta(ended) + started +
+        line('event_msg', { type: 'task_complete', turn_id: 'day-long' }, old) + output);
+    await s.restart();
+    assert.deepEqual(s.tasks().map(task => task.threadId), [s.thread]);
+    assert.equal(s.tasks()[0].running, true);
+    assert.equal(s.tasks()[0].startedAt, Date.parse(old));
+    assert.deepEqual(s.events, []);
+    await s.append(done('day-long'));
+    assert.deepEqual(s.events.map(event => event.kind), ['complete']);
+});
+
 test('finds the active turn beyond an oversized result and expires old task snapshots', async t => {
     const s = setup(t);
     const old = randomUUID();

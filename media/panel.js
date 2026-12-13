@@ -68,6 +68,8 @@ const text = {
     monitorUnverified: ['等待识别事件', 'Waiting for events'],
     monitorFormat: ['日志格式可能有变化', 'Check log format'],
     monitorFiles: ['日志文件', 'Log files'],
+    formatFiles: ['部分日志暂未识别', 'Unrecognized log files'],
+    invalidProjects: ['已跳过路径无效的项目，请检查 settings.json', 'Skipped projects with invalid paths. Check settings.json'],
     monitorRead: ['最近读取', 'Last read'],
     monitorParsed: ['最近识别', 'Last parsed'],
     replay: ['模拟事件回放', 'Simulate an event'],
@@ -921,7 +923,7 @@ function renderHistory() {
     if (!log.childElementCount) log.textContent = t('empty');
 }
 
-function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor }) {
+function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor, settings }) {
     const monitorStatus = byId('monitorStatus');
     const status = monitor?.status || 'starting';
     monitorStatus.textContent = t(monitorLabels[status]);
@@ -930,6 +932,7 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
     const details = [];
     if (status === 'error') details.push(t('monitorHelp'));
     if (Number.isInteger(monitor?.files)) details.push(t('monitorFiles') + ' ' + monitor.files);
+    if (monitor?.formatFiles) details.push(t('formatFiles') + ' ' + monitor.formatFiles);
     for (const [field, name] of [['lastRead', 'monitorRead'], ['lastParsed', 'monitorParsed'], ['lastEvent', 'monitorLast']]) {
         if (monitor?.[field]) details.push(t(name) + ' ' + clock(monitor[field]));
     }
@@ -956,7 +959,8 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
         appendRow(results, [t(kind), hook, t(status)], ok ? 'ok' : connection.optional ? '' : 'warning');
     }
     const needsTrust = !busy && ['approval', 'question'].some(k => connection[k] && trust[k] !== 'trusted');
-    byId('notice').textContent = [connection.issue, connection.optional && t('approvalHint'),
+    byId('notice').textContent = [settings?.invalidProjectCount && t('invalidProjects') + ' (' + settings.invalidProjectCount + ')',
+        connection.issue, connection.optional && t('approvalHint'),
         needsTrust && t('trustHint')].filter(Boolean).join('\n');
     byId('install').hidden = !connection.issue && !connection.optional;
     byId('install').textContent = t(connection.needsUpdate ? 'update' : approvalOnly ? 'installApproval' : 'install');

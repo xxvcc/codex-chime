@@ -17,6 +17,7 @@ const assets = [
 ];
 const questions = '^request_user_input(_async)?$';
 const marker = '# Codex Chime managed: ';
+const separator = '# Codex Chime added a final newline';
 const powerShell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const hookNames = { approval: 'PermissionRequest', question: 'PreToolUse' };
 
@@ -161,12 +162,22 @@ function replaceNotify(text, previous, next, newline) {
             let array = JSON.stringify(next);
             const literal = body.slice(start + match[0].length - 1, end);
             // Round-trip the original helper command, including its exact spacing and quoting.
-            if (!removing && previous.length === 2 && next.length === 4 && !/,\s*\]$/.test(literal)) {
-                array = literal.slice(0, -1) + ', ' + JSON.stringify(next.slice(2)).slice(1);
+            if (!removing && previous.length === 2 && next.length === 4) {
+                const prefix = literal.slice(0, -1);
+                const args = JSON.stringify(next.slice(2)).slice(1);
+                // A trailing comma may be followed by comments or whitespace. Let TOML decide.
+                try {
+                    parse('notify = ' + prefix + ', ' + args);
+                    array = prefix + ', ' + args;
+                } catch {
+                    array = prefix + newline + '  ' + args;
+                }
             }
             if (removing && next.length === 2) {
-                const suffix = ', ' + JSON.stringify(previous.slice(2)).slice(1);
-                if (literal.endsWith(suffix)) array = literal.slice(0, -suffix.length) + ']';
+                const args = JSON.stringify(previous.slice(2)).slice(1);
+                for (const suffix of [', ' + args, newline + '  ' + args]) {
+                    if (literal.endsWith(suffix)) array = literal.slice(0, -suffix.length) + ']';
+                }
             }
             return prefix + lead + match[0].slice(0, -1) + array + tail;
         }
@@ -246,7 +257,7 @@ function install(home, extensionPath = __dirname, { approvalOnly = false } = {})
     for (const [name, key] of Object.entries(hookNames)) {
         if (status[name] || (approvalOnly && name !== 'approval')) continue;
         const block = hookBlock(name, script, newline);
-        if (text && !text.endsWith('\n')) text += newline;
+        if (text && !text.endsWith('\n')) text += newline + separator + newline;
         text += block;
         config.hooks ??= Object.create(null);
         config.hooks[key] ??= [];
@@ -263,6 +274,7 @@ function uninstall(home) {
     if (!status.managed) return status;
     const newline = original.text.includes('\r\n') ? '\r\n' : '\n';
     let text = original.text;
+    let originalEnd;
     const changed = new Error('已接入的配置后来有改动，请先核对，已保留现有内容。');
     if (text.includes(marker + 'complete' + newline)) {
         if (!isDeepStrictEqual(targets(config.notify).callback, command(script, 'TurnComplete'))) throw changed;
@@ -277,11 +289,18 @@ function uninstall(home) {
         const entries = config.hooks[key];
         const index = entries.findIndex(value => isDeepStrictEqual(value, parseConfig(block).hooks[key][0]));
         if (index < 0) throw changed;
-        text = text.replace(block, '');
+        const divider = newline + separator + newline;
+        if (text.includes(divider + block)) {
+            originalEnd = text.indexOf(divider + block);
+            text = text.replace(divider + block, newline);
+        } else {
+            text = text.replace(block, '');
+        }
         entries.splice(index, 1);
         if (!entries.length) delete config.hooks[key];
         if (!Object.keys(config.hooks).length && !Object.hasOwn(parseConfig(text), 'hooks')) delete config.hooks;
     }
+    if (originalEnd !== undefined && text.length === originalEnd + newline.length) text = text.slice(0, originalEnd);
     if (text !== original.text) saveConfig(original, text, config);
     return inspect(home);
 }

@@ -45,6 +45,22 @@ test('optional hook removal retains existing empty TOML tables with their origin
     }
 });
 
+test('integration round trips comments, trailing commas and the original final newline', t => {
+    for (const original of [
+        'notify = [\n "codex-computer-use.exe", # keep\n "turn-ended",\n] # end\n',
+        'notify = [\r\n "codex-computer-use.exe",\r\n "turn-ended", # note\r\n]\r\n',
+        'notify = ["codex-computer-use.exe", "turn-ended"]',
+        'approval_policy = "on-request"'
+    ]) {
+        const home = temp(t);
+        const file = path.join(home, 'config.toml');
+        fs.writeFileSync(file, original);
+        assert.equal(install(home).complete, true);
+        assert.equal(uninstall(home).optional, true);
+        assert.equal(fs.readFileSync(file, 'utf8'), original);
+    }
+});
+
 test('respect an unrelated notifier', t => {
     const home = temp(t);
     const original = 'notify = ["custom.exe"]\n';

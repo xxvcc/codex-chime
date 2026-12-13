@@ -91,7 +91,16 @@ function isLocalWave(file) {
     return typeof file === 'string' && /^[a-z]:\\/i.test(file) && /\.wav$/i.test(file);
 }
 
+function validProject(project) {
+    const folder = project?.path;
+    return typeof folder === 'string' && path.win32.isAbsolute(folder) && !/[\x00-\x1f]/.test(folder);
+}
+
 function readSettings(directory) {
+    return loadSettings(directory).settings;
+}
+
+function loadSettings(directory) {
     const file = path.join(directory, 'settings.json');
     let source = {};
     const existing = fs.existsSync(file);
@@ -103,22 +112,38 @@ function readSettings(directory) {
         if (validPolicy(key, source[key])) policies[key] = source[key];
     }
     if (policies.settleSeconds) policies.batchSeconds = 0;
-    const projects = (source.projects || []).map(project => ({
+    const original = source.projects === undefined ? [] : source.projects;
+    const entries = Array.isArray(original) ? original : [];
+    const projects = entries.filter(validProject).map(project => ({
         path: project.path,
         displayName: cleanName(project.displayName),
-        color: /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
+        color: typeof project.color === 'string' && /^#[0-9a-f]{6}$/i.test(project.color) ? project.color : '',
         spokenName: cleanName(project.spokenName),
         muteUntil: Number.isSafeInteger(project.muteUntil) ? project.muteUntil : 0,
         ...soundProfile(project, source)
     }));
-    return {
+    const settings = {
         ...policies,
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
         ...soundProfile(source, existing ? source : null),
         sessions: sessionPreferences(source.sessions),
+        invalidProjectCount: Array.isArray(original) ? original.length - projects.length : 1,
         projects
     };
+    return { settings, original };
+}
+
+// Keep unrecognized entries on disk, outside the editable settings sent to the webview.
+function mergeProjects(original, projects) {
+    if (!Array.isArray(original)) return projects.length ? [original, ...projects] : original;
+    const merged = [];
+    let index = 0;
+    for (const entry of original) {
+        if (!validProject(entry)) merged.push(entry);
+        else if (index < projects.length) merged.push(projects[index++]);
+    }
+    return merged.concat(projects.slice(index));
 }
 
 function cleanName(value) {
@@ -144,9 +169,11 @@ async function updateSettings(directory, edit) {
         }
     }
     try {
-        const next = readSettings(directory);
+        const { settings: next, original } = loadSettings(directory);
         edit(next);
-        fs.writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { flag: 'wx' });
+        const { invalidProjectCount, ...stored } = next;
+        if (invalidProjectCount) stored.projects = mergeProjects(original, next.projects);
+        fs.writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { flag: 'wx' });
         fs.renameSync(temporary, destination);
         return next;
     } finally {
