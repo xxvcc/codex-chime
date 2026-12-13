@@ -76,8 +76,20 @@ try {
     Assert-Event 'PermissionRequest' $approval 'disabled'
     Assert-Event 'PermissionRequest' $approval 'duplicate'
     if (-not (Test-ChimePending $approval 'approval')) { throw 'Pending approval missed' }
+    $unnumbered = @{ session_id=$session; turn_id='turn-3'; kind='approval'; tool_name='exec_command' }
+    $stored = @{ session_id=$session; turn_id='turn-3'; kind='approval'; toolNameHash=(Get-ChimeDigest 'exec_command') }
+    if (-not (Test-ChimePending $unnumbered 'approval') -or -not (Test-ChimePending $stored 'approval')) {
+        throw 'A unique pending approval should match by tool name or its saved digest'
+    }
     Write-Record 'response_item' @{type='function_call_output';call_id='approval';output='ok'}
     if (Test-ChimePending $approval 'approval') { throw 'Approval already resolved' }
+    Write-Record 'response_item' @{type='function_call';name='other_tool';call_id='other'}
+    if ((Test-ChimePending $unnumbered 'approval') -or -not (Test-ChimeResolved $stored)) {
+        throw 'Unrelated open tool revived an approval'
+    }
+    Write-Record 'response_item' @{type='function_call_output';call_id='other';output='ok'}
+    Write-Record 'response_item' @{type='function_call';name='exec_command';call_id='another-command'}
+    if (Test-ChimePending $unnumbered 'approval') { throw 'Ambiguous approval repeated' }
 
     # A delayed reminder must re-check the relevant call, and may only fire once.
     $settingsData.repeatSeconds = 30

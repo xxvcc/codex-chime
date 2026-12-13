@@ -288,6 +288,44 @@ test('reports an empty directory separately from recognized activity', async t =
     assert.equal(health.at(-1).files, 1);
 });
 
+test('incomplete and malformed logs leave healthy conversations available', async t => {
+    const health = [];
+    const s = setup(t, { onHealth: value => health.push(value) });
+    const incomplete = randomUUID();
+    fs.writeFileSync(s.fileFor(incomplete), meta(incomplete) + line('event_msg', { type: 'token_count' }));
+    fs.writeFileSync(s.fileFor(randomUUID()), 'invalid\n');
+    await s.restart();
+    assert.equal(health.at(-1).status, 'format');
+    await s.append(meta(s.thread) + start('active'));
+    assert.equal(health.at(-1).status, 'listening');
+    assert.equal(health.at(-1).formatFiles, 2);
+    assert.equal(s.tasks()[0].running, true);
+    await s.append(done('active'));
+    assert.equal(s.events[0].kind, 'complete');
+});
+
+test('copies of a rollout cannot replace the current project with an older active turn', async t => {
+    const s = setup(t);
+    const copy = path.join(s.directory, 'rollout-duplicate-' + s.thread + '.jsonl');
+    const previous = new Date(Date.now() - 10000).toISOString();
+    const old = meta(s.thread, { cwd: 'D:\\Old' }) +
+        line('event_msg', { type: 'task_started', turn_id: 'old' }, previous);
+    const current = meta(s.thread, { cwd: 'D:\\New' }) + start('new') + done('new');
+    for (const [first, second] of [[s.file, copy], [copy, s.file]]) {
+        fs.writeFileSync(first, old);
+        fs.writeFileSync(second, current);
+        await s.restart();
+        const rows = () => s.tasks().map(task => [task.turnId, task.status, task.cwd]);
+        assert.deepEqual(rows(), [['new', 'completed', 'D:\\New']]);
+        fs.appendFileSync(first, line('event_msg', { type: 'user_message', message: 'delayed' }));
+        await s.refresh();
+        assert.deepEqual(rows(), [['new', 'completed', 'D:\\New']]);
+        fs.unlinkSync(first);
+        await s.refresh();
+        assert.deepEqual(rows(), [['new', 'completed', 'D:\\New']]);
+    }
+});
+
 test('starts before the sessions directory exists and recovers on rescan', async t => {
     const s = setup(t);
     fs.rmSync(s.sessionsDir, { recursive: true });

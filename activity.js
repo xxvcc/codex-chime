@@ -16,6 +16,14 @@ function completionGroups() {
         }
         const ongoing = new Map(tasks.filter(task => !task.restored && (task.running || task.questionIds?.length))
             .map(task => [task.threadId, task.turnId]));
+        // A later start in this scan must not block an earlier group. Starts
+        // with an event are tracked chronologically by active below.
+        const unobserved = new Map(ongoing);
+        for (const event of events) {
+            if (event.kind === 'started' && event.turnId === ongoing.get(event.threadId)) {
+                unobserved.delete(event.threadId);
+            }
+        }
         const results = [];
         for (const event of events) {
             const { threadId, turnId, kind } = event;
@@ -34,7 +42,7 @@ function completionGroups() {
                         else if (kind === 'cancelled') counts.cancelled++;
                         else counts.failed++;
                         if (!active.size) {
-                            if (!ongoing.size) summary = counts;
+                            if (!unobserved.size) summary = counts;
                             counts = undefined;
                         }
                     }

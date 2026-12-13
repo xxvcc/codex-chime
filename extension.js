@@ -376,14 +376,14 @@ function activate(context) {
                 return edit(next => { next.enabled = !!message.value; });
             case 'project':
                 if (!scope || scope !== message.scope || !['displayName', 'spokenName', 'color'].includes(message.field)
-                    || typeof message.value !== 'string') return refresh();
+                    || typeof message.value !== 'string') return rejectEdit(message);
                 if (message.field === 'color' && message.value && !/^#[0-9a-f]{6}$/i.test(message.value)) return refresh();
                 return edit(next => {
                     const project = next.projects.find(item => item.path === message.scope);
                     if (project) project[message.field] = message.value.trim().slice(0, 40);
                 });
             case 'policy':
-                if (!validPolicy(message.field, message.value)) return refresh();
+                if (!validPolicy(message.field, message.value)) return rejectEdit(message);
                 await edit(next => {
                     if (message.field === 'repeatSeconds' && message.value && !next.repeatSeconds) {
                         next.events.timeout.enabled = true;
@@ -512,11 +512,18 @@ function activate(context) {
         }
     }
 
+    function rejectEdit({ type, field, value, scope }) {
+        if (type === 'policy' || type === 'project') {
+            panel?.webview.postMessage({ type: 'saveFailed', field, value, scope });
+        }
+        refresh();
+    }
+
     function safeHandle(message) {
         return handle(message).catch(error => {
             const reason = error instanceof SyntaxError ? '请检查 Codex Chime 的设置文件。' : error.message;
             vscode.window.showErrorMessage('Codex Chime · ' + translatedIssue(reason, settings?.language));
-            refresh();
+            rejectEdit(message);
         });
     }
 

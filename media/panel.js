@@ -308,6 +308,7 @@ const text = {
     speechRunning: ['正在播放测试语音…', 'Playing the test voice…'],
     testBusy: ['上一项测试进行中，稍后再试。', 'A test is already running. Try again shortly.'],
     saveTimeout: ['未能确认设置已保存，请重试。', 'Could not confirm the save. Please try again.'],
+    saveFailed: ['未能保存设置，请检查后重试。', 'Could not save the settings. Check the values and try again.'],
     activated: ['已返回项目窗口。', 'The project window is in front.'],
     dismissed: ['卡片已关闭。再次测试时可点击卡片检查窗口跳转。', 'Card dismissed. Click the card during a test to check window switching.'],
     noTarget: ['已显示卡片，但无法定位或切换到唯一的项目窗口。', 'Card shown. A unique project window could not be activated.'],
@@ -773,9 +774,12 @@ function renderLive(holdOrder = false) {
         list.replaceChildren(empty);
         return;
     }
-    // A new grouped row must not appear under a different project's heading.
+    // Keep existing tasks in place while hovered. New tasks still join their own group.
     const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
-    const freeze = holdOrder && list.matches(':hover') && !list.querySelector('.empty');
+    if (holdOrder && list.matches(':hover')) {
+        const order = new Map([...existing.keys()].map((id, index) => [id, index]));
+        tasks.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
+    }
     const groups = new Map();
     for (const task of tasks) {
         const key = grouped ? task.projectKey || task.project : '';
@@ -785,9 +789,7 @@ function renderLive(holdOrder = false) {
     let index = 0;
     function place(id, node) {
         existing.delete(id);
-        if (freeze) {
-            if (!node.isConnected && !grouped) list.append(node);
-        } else if (list.children[index] !== node) {
+        if (list.children[index] !== node) {
             list.insertBefore(node, list.children[index] || null);
         }
         index++;
@@ -984,6 +986,20 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor 
 }
 
 window.addEventListener('message', ({ data }) => {
+    if (data.type === 'saveFailed') {
+        if (!pendingEdits.has(data.field) || pendingEdits.get(data.field) !== data.value) return;
+        if (data.scope !== undefined && data.scope !== projectPath) return;
+        pendingEdits.delete(data.field);
+        if (pendingTest) {
+            pendingTest = undefined;
+            for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
+        } else {
+            testOutput = data.scope ? 'projectResult' : 'voiceResult';
+        }
+        testStatus = 'saveFailed';
+        byId(testOutput).textContent = t(testStatus);
+        return;
+    }
     if (data.type === 'replayResult') {
         byId('replay').disabled = false;
         byId('scenario').disabled = false;
@@ -1048,7 +1064,7 @@ window.addEventListener('message', ({ data }) => {
         liveTasks = data.tasks || [];
         liveMonitor = data.monitor;
         byId('liveCounts').textContent = summary;
-        byId('nextTask').disabled = !liveTasks.some(task => requests(task));
+        byId('nextTask').disabled = !liveTasks.some(task => !task.hidden && requests(task));
         renderLive(true);
         entries = data.entries || [];
         const revision = language + JSON.stringify(entries);
@@ -1111,7 +1127,10 @@ for (const field of [...switches, ...Object.keys(timings), 'language', 'minSecon
             value = Math.min(Number(control.max), Math.max(Number(control.min), Math.round(Number(value))));
             control.value = value;
         }
-        if (templates.includes(field)) value = value.trim();
+        if (templates.includes(field)) {
+            value = value.replace(/[\x00-\x1f]+/g, ' ').trim();
+            control.value = value;
+        }
         if (field.startsWith('voice') && field !== 'voice') pendingEdits.set(field, value);
         send('policy', { field, value });
     };

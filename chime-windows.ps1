@@ -400,15 +400,17 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
         if (Test-ChimeFocusQuiet $settings $notice.route $notice.kind) { return 'focus' }
     }
     # A queued notification can lose permission to use a channel, never gain it.
-    if ($Job.ring -and ($mode -eq 'meeting' -or $rule.volume -le 0)) {
+    if ($Job.ring -and -not $Channels.sound -and ($mode -eq 'meeting' -or $rule.volume -le 0)) {
         $Job.ring = $false
         $Channels.sound = 'off'
     }
-    if ($Job.voice -and ($mode -ne 'normal' -or -not $rule.voice -or $settings.voiceVolume -eq 0)) {
+    if ($Job.voice -and ($mode -ne 'normal' -or -not $rule.voice -or $rule.voiceVolume -le 0)) {
         $Job.voice = $false
         $Channels.voice = 'off'
     }
-    if ($Job.flash -and ($mode -eq 'meeting' -or -not $settings.flash)) {
+    if ($Job.ring) { $Job.volume = [Math]::Min([int]$Job.volume, [int]$rule.volume) }
+    if ($Job.voice) { $Job.voiceVolume = [Math]::Min([int]$Job.voiceVolume, [int]$rule.voiceVolume) }
+    if ($Job.flash -and -not $Channels.flash -and ($mode -eq 'meeting' -or -not $settings.flash)) {
         $Job.flash = $false
         $Channels.flash = 'off'
     }
@@ -493,22 +495,34 @@ function Invoke-ChimeWorker {
             if ($Job.flash) { $Job.flash = $false; $channels.flash = 'off' }
         }
     }
-    $sessionTitle = ''
-    if ($Job.speakTitle -and $notice.route.session) {
-        try { $sessionTitle = Get-ChimeSessionTitle $notice.route.session } catch { }
-    }
     if ($Job.flash) { $channels.flash = Invoke-ChimeFlash $notice.route }
     if ($Job.ring) {
         try {
             Play-ChimeSound $Job.clip $Job.volume
             $channels.sound = 'ok'
         } catch { $channels.sound = 'error' }
+        # PlaySync can hold this worker for several seconds. Recheck the remaining
+        # channels without changing the result of an already delivered sound or flash.
+        if ($Job.voice -or $Job.desktop) {
+            try { $blocked = Get-ChimeDeliveryBlock $Job $channels }
+            catch { $blocked = 'error' }
+            if ($blocked) {
+                $channels.voice = $channels.desktop = 'off'
+                Exit-ChimePlayback $ticket
+                Save-ChimeReceipt $Job $channels
+                return
+            }
+        }
     }
     if ($Job.voice -and (Test-ChimePresentation)) {
         $Job.voice = $false
         $channels.voice = 'off'
     }
     if ($Job.voice) {
+        $sessionTitle = ''
+        if ($Job.speakTitle -and $notice.route.session) {
+            try { $sessionTitle = Get-ChimeSessionTitle $notice.route.session } catch { }
+        }
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
         if ($Job.spoken) { $spokenName = $Job.spoken }
         if ($sessionTitle) { $spokenName += ' · ' + $sessionTitle }

@@ -58,8 +58,8 @@ function Wait-ChimeAway($Job) {
         if ($settings.awaySeconds -ne $Job.awaySeconds -or (Test-ChimeDelayMuted $settings $Job)) { return 'quiet' }
         if ([IO.File]::Exists((Join-Path $chimeDirectory "receipts\$($Job.id).done"))) { return 'resolved' }
         Refresh-ChimeRouteFocus $route
-        if ($route.focused -and (-not $route.activeSession -or $route.activeSession -eq $route.session)) {
-            # The editor can momentarily lose its identity during a tab change.
+        if (Test-ChimeViewing $route) {
+            # Returning during the configured grace period cancels a transient tab switch.
             $away = $null
         } else {
             if (-not $away) { $away = [Diagnostics.Stopwatch]::StartNew() }

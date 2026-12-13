@@ -56,6 +56,30 @@ test('a pending conversation can resume in a new turn and other live tasks block
     assert.equal(last.at(-1).kind, 'complete');
 });
 
+test('the next independent start cannot suppress a summary in the same scan', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map(start);
+    const events = [a, b, end(a), end(b), c];
+    // Each gap may or may not coincide with a watcher flush.
+    for (let boundaries = 0; boundaries < 16; boundaries++) {
+        const group = completionGroups();
+        const running = new Map();
+        const emitted = [];
+        let batch = [];
+        for (const [index, event] of events.entries()) {
+            if (event.terminal) running.delete(event.threadId);
+            else running.set(event.threadId, event);
+            batch.push(event);
+            if (index === events.length - 1 || (boundaries & (1 << index))) {
+                emitted.push(...group.observe(batch, [...running.values()], true));
+                batch = [];
+            }
+        }
+        assert.deepEqual(emitted.map(e => e.kind), ['started', 'started', 'complete', 'allDone', 'started']);
+        assert.equal(group.finishes.at(-1).counts.completed, 2);
+        assert.equal(group.observe([end(c)], [], true)[0].kind, 'complete');
+    }
+});
+
 test('one stall alert per idle period, excluding restored sessions and pending prompts', () => {
     const seen = new Map();
     const task = { ...start('a'), lastActivity: 100 };

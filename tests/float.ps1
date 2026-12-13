@@ -125,6 +125,12 @@ try {
     if ($rows.Children.Count -ne 2) { throw 'Waiting filter failed' }
     Click-ChimeMenuItem $viewMenu.Items[1]
     if ($rows.Children.Count -ne 4 -or $rows.Children[0].Text -notlike 'Chime*') { throw 'Project grouping failed' }
+    $tasks[0].project = $tasks[1].project
+    $tasks[0].projectKey = 'one'
+    $tasks[1].projectKey = 'two'
+    Update-ChimeRows $snapshot
+    if ($rows.Children.Count -ne 4 -or $rows.Children[0].Text -ne 'Chime · 1' -or
+        $rows.Children[2].Text -ne 'Chime · 1') { throw 'Same-name projects merged' }
     Click-ChimeMenuItem $viewMenu.Items[6].Items[2]
     Click-ChimeMenuItem $viewMenu.Items[5]
     $leaveTime = [DateTime]::UtcNow.AddSeconds(-6)

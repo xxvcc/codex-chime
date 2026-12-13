@@ -280,7 +280,7 @@ function uninstall(home) {
         text = text.replace(block, '');
         entries.splice(index, 1);
         if (!entries.length) delete config.hooks[key];
-        if (!Object.keys(config.hooks).length && !/^\[hooks\]/m.test(text)) delete config.hooks;
+        if (!Object.keys(config.hooks).length && !Object.hasOwn(parseConfig(text), 'hooks')) delete config.hooks;
     }
     if (text !== original.text) saveConfig(original, text, config);
     return inspect(home);

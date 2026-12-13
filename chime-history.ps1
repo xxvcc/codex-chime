@@ -16,6 +16,7 @@ function Remove-ChimeHistoryItem($Item) {
             $pending = @{
                 at = $Item.at; kind = $Item.event; waiting = $true
                 session_id = $notice.session_id; turn_id = $notice.turn_id; tool_use_id = $notice.tool_use_id
+                toolNameHash = $notice.toolNameHash
                 route = @{session = $notice.route.session; project = $notice.route.project}
             }
             $temp = "$file.pending.tmp"

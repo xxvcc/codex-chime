@@ -310,6 +310,9 @@ if (-not $Preview -and $reason) {
                 session_id = $notification.session_id
                 turn_id = if ($notification.'turn-id') { $notification.'turn-id' } else { $notification.turn_id }
                 tool_use_id = $notification.tool_use_id
+                toolNameHash = if ($kind -eq 'approval' -and -not $notification.tool_use_id -and $notification.tool_name) {
+                    Get-ChimeDigest $notification.tool_name
+                }
             }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))
         }

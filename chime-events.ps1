@@ -143,11 +143,12 @@ function Resolve-ChimeQuestions {
 }
 
 function Get-ChimeTurnState {
-    param([string]$Path, [string]$Turn, [string]$ApprovalId)
+    param([string]$Path, [string]$Turn, [string]$ApprovalId, [string]$ApprovalNameHash)
     $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; stale = $false; done = $false; asked = $false; resolved = $false }
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $tools = @{}
+    $matchingCalls = @{}
     $current = $Turn
     $hasUserInput = $false
     foreach ($record in (Get-ChimeTurnRecords $Path $Turn)) {
@@ -192,7 +193,11 @@ function Get-ChimeTurnState {
             { $_ -in @('function_call','custom_tool_call') } {
                 if (-not $id) { continue }
                 if ($item.name -notmatch '(^|[._])request_user_input(_async)?$') {
-                    if ($current -eq $Turn) { $tools[$id] = $item.name }
+                    if ($current -ne $Turn) { continue }
+                    $tools[$id] = $item.name
+                    if ($ApprovalNameHash -and (Get-ChimeDigest $item.name) -ceq $ApprovalNameHash) {
+                        $matchingCalls[$id] = $true
+                    }
                     continue
                 }
                 if ($current -eq $Turn) { $state.asked = $true }
@@ -241,18 +246,31 @@ function Get-ChimeTurnState {
             if ($state.questions[$key].turn -ne $Turn) { $state.questions.Remove($key) }
         }
     }
+    # Some hooks omit the call ID. A second call to the same tool, even after
+    # the first finished, makes a name-only match ambiguous for a reminder.
+    if (-not $ApprovalId -and $matchingCalls.Count -eq 1) {
+        $ApprovalId = @($matchingCalls.Keys)[0]
+        $state.resolved = -not $tools.ContainsKey($ApprovalId)
+    }
     $state.approval = $state.started -and -not $state.stale -and -not $state.done -and
-        (($ApprovalId -and $tools.ContainsKey($ApprovalId)) -or (-not $ApprovalId -and $tools.Count -eq 1))
+        $ApprovalId -and $tools.ContainsKey($ApprovalId)
     return $state
+}
+
+function Get-ChimeNoticeState($Notice) {
+    $path = Get-ChimeSessionPath $Notice.session_id
+    $nameHash = $Notice.toolNameHash
+    if (-not $Notice.tool_use_id -and $Notice.tool_name) {
+        $nameHash = Get-ChimeDigest $Notice.tool_name
+    }
+    return Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id $nameHash
 }
 
 function Test-ChimeResolved {
     param($Notice)
     if (-not $Notice.session_id -or -not $Notice.turn_id) { return $false }
     try {
-        $path = Get-ChimeSessionPath $Notice.session_id
-        if (-not $path) { return $false }
-        $state = Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id
+        $state = Get-ChimeNoticeState $Notice
         if (-not $state.started) { return [bool]$state.stale }
         if ($Notice.kind -eq 'approval') { return $state.done -or $state.stale -or $state.resolved }
         if (-not $state.asked) { return $state.done }
@@ -263,8 +281,7 @@ function Test-ChimeResolved {
 
 function Test-ChimePending {
     param($Notification, [string]$Kind)
-    $path = Get-ChimeSessionPath $Notification.session_id
-    $state = Get-ChimeTurnState $path $Notification.turn_id $Notification.tool_use_id
+    $state = Get-ChimeNoticeState $Notification
     if ($Kind -eq 'approval') { return $state.approval }
     if ($Notification.tool_use_id) { return $state.questions.ContainsKey($Notification.tool_use_id) }
     return $state.questions.Count -gt 0

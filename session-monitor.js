@@ -186,6 +186,21 @@ function taskFrom(state) {
     };
 }
 
+// Copies of a rollout can coexist during rotation. A late write to the
+// previous turn must not take the project back from the newer one.
+function newerTask(candidate, current) {
+    if (candidate.turnId !== current.turnId) {
+        const start = candidate.startedAt ?? candidate.updatedAt;
+        const previousStart = current.startedAt ?? current.updatedAt;
+        if (start !== previousStart) return start > previousStart;
+    }
+    if (candidate.terminal !== current.terminal) return !!candidate.terminal;
+    if (candidate.updatedAt !== current.updatedAt) return candidate.updatedAt > current.updatedAt;
+    if (candidate.lastActivity !== current.lastActivity) return candidate.lastActivity > current.lastActivity;
+    if (candidate.mtime !== current.mtime) return candidate.mtime > current.mtime;
+    return candidate.file > current.file;
+}
+
 async function read(handle, position, length) {
     const buffer = Buffer.allocUnsafe(length);
     const { bytesRead } = await handle.read(buffer, 0, length, position);
@@ -374,7 +389,13 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
 
     function publish() {
         const cutoff = Date.now() - day;
-        const tasks = [...cursors.values()].filter(state => state.turnId && state.status && state.updatedAt >= cutoff)
+        const latest = new Map();
+        for (const state of cursors.values()) {
+            if (!state.turnId || !state.status) continue;
+            const previous = latest.get(state.threadId);
+            if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
+        }
+        const tasks = [...latest.values()].filter(state => state.updatedAt >= cutoff)
             .map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
         const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);
@@ -442,10 +463,10 @@ function createMonitor({ sessionsDir, resume, onEvent = () => {}, onEvents, onCh
             }
         }
         const recent = [...cursors.values()];
+        const formatFiles = recent.filter(state => state.malformed || (state.main && state.parsed && !state.status)).length;
         const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
-            recent.some(state => state.malformed || (state.main && state.parsed && !state.status)) ? 'format' :
-            recent.some(state => state.main && state.status) ? 'listening' : 'unverified';
-        const health = { status, lastRead, lastParsed, files: recent.length };
+            recent.some(state => state.main && state.status) ? 'listening' : formatFiles ? 'format' : 'unverified';
+        const health = { status, lastRead, lastParsed, files: recent.length, formatFiles };
         const fingerprint = JSON.stringify(health);
         if (!disposed && previousHealth !== fingerprint) {
             previousHealth = fingerprint;

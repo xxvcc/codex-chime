@@ -34,6 +34,17 @@ test('install, repair and remove only owned entries', t => {
     assert.equal(fs.readFileSync(config, 'utf8'), original + '# new comment\r\n');
 });
 
+test('optional hook removal retains existing empty TOML tables with their original spelling', t => {
+    for (const header of ['[hooks]', '  [hooks] # keep', '["hooks"]', '\ufeff[hooks]']) {
+        const home = temp(t);
+        const file = path.join(home, 'config.toml');
+        fs.writeFileSync(file, header + '\r\n');
+        assert.equal(install(home, undefined, { approvalOnly: true }).approval, true);
+        assert.equal(uninstall(home).optional, true);
+        assert.equal(fs.readFileSync(file, 'utf8'), header + '\r\n');
+    }
+});
+
 test('respect an unrelated notifier', t => {
     const home = temp(t);
     const original = 'notify = ["custom.exe"]\n';

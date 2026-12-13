@@ -66,6 +66,57 @@ try {
     [IO.File]::WriteAllText($done, '')
     if ((Wait-ChimeAway $job) -ne 'resolved') { throw 'Resolved prompt cannot trigger after leaving' }
 
+    & {
+        # Switching from a conversation to a code file clears the active session.
+        $away = @{
+            id = [guid]::NewGuid().ToString()
+            notice = @{ kind='question'; route=@{session=$session;focused=$true;activeSession=''} }
+            awaySeconds = 0.001
+        }
+        [IO.File]::WriteAllText($settingsPath, '{"awaySeconds":0.001}')
+        $probe = @{polls=0}
+        function Test-ChimePending { return $true }
+        function Start-Sleep {
+            if (++$probe.polls -gt 3) { throw 'Leaving for a code file never started the countdown' }
+            Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds 10
+        }
+        if ((Wait-ChimeAway $away) -or -not $probe.polls) { throw 'Expected reminder after leaving' }
+    }
+
+    & {
+        $policy = @{enabled=$true;voiceVolume=7;events=@{complete=@{volume=5;voice=$true;desktop=$true}}}
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy -Depth 4))
+        $probe = @{volume=0;voice=0;cards=0;disable=$false}
+        function Enter-ChimePlayback { return @{status='ready';count=1} }
+        function Play-ChimeSound($Clip, $Volume) {
+            $probe.volume = $Volume
+            if ($probe.disable) { [IO.File]::WriteAllText($settingsPath, '{"enabled":false}') }
+        }
+        function Start-ChimeSpeech($Language, $Text, $Volume) {
+            $probe.voice = $Volume
+            return @{prompt=@{IsCompleted=$true};synth=[IO.MemoryStream]::new()}
+        }
+        function Show-ChimeCard { $probe.cards++; $channels.desktop = 'ok' }
+        $queued = @{
+            id = [guid]::NewGuid().ToString()
+            notice = @{kind='complete';chimeProject=$sandbox}
+            ring = $true; voice = $true; desktop = $true; volume = 100; voiceVolume = 100
+        }
+        Invoke-ChimeWorker $queued
+        if ($probe.volume -ne 5 -or $probe.voice -ne 7 -or $probe.cards -ne 1) { throw 'Queued volumes not lowered' }
+        $queued.volume = 2
+        $queued.voiceVolume = 3
+        $queued.id = [guid]::NewGuid().ToString()
+        $probe.disable = $true
+        $probe.voice = 0
+        Invoke-ChimeWorker $queued
+        $receipt = Read-ChimeJson "receipts\$($queued.id).json"
+        if ($probe.volume -ne 2 -or $queued.voiceVolume -ne 3 -or $probe.voice -or $probe.cards -ne 1 -or
+            $receipt.sound -ne 'ok' -or $receipt.voice -ne 'off' -or $receipt.desktop -ne 'off') {
+            throw 'The master switch failed to stop remaining output or changed the sound receipt'
+        }
+    }
+    [IO.File]::WriteAllText($settingsPath, '{"awaySeconds":15}')
     $live = @{
         owner = $PID
         monitor = @{ status = 'listening' }

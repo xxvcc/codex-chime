@@ -411,13 +411,13 @@ function Update-ChimeRows($Snapshot) {
     if ($options.grouped) {
         $groups = [ordered]@{}
         foreach ($task in $ordered) {
-            $project = [string]$task.project
+            $project = if ($task.projectKey) { [string]$task.projectKey } else { [string]$task.project }
             if (-not $groups.Contains($project)) { $groups[$project] = [Collections.Generic.List[object]]::new() }
             $groups[$project].Add($task)
         }
         foreach ($group in $groups.GetEnumerator()) {
             $caption = [Windows.Controls.TextBlock]::new()
-            $caption.Text = "$($group.Key) · $($group.Value.Count)"
+            $caption.Text = "$($group.Value[0].project) · $($group.Value.Count)"
             $caption.TextTrimming = 'CharacterEllipsis'
             $caption.Foreground = '#85C9FF'
             $caption.Margin = '8,7,7,2'
