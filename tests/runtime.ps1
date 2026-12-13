@@ -177,20 +177,24 @@ try {
     $settingsData.voice = $true
     $settingsData.events = @{ approval = @{ sound = (Join-Path $sandbox 'missing.wav') } }
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settingsData -Depth 6), $encoding)
-    $script:delivered = $false
-    function Start-ChimeNotification {
-        param($Kind, $Directory, $Settings, $Volume, $Repeat, $Notification)
-        $script:delivered = $Kind -eq 'approval' -and $Settings.desktop -and $Settings.voice -and
-            $Settings.repeatSeconds -eq 30 -and $Volume -eq 100 -and -not $Repeat
-    }
-    $approval.tool_use_id = 'missing-wav'
-    $result = Invoke-ChimeEvent ([pscustomobject]$approval) 'approval' $sandbox
-    if (-not $script:delivered -or $result -ne 'audioError') { throw 'Broken WAV suppressed other alerts' }
-    function Play-ChimeSound { }
-    function Start-ChimeNotification { throw 'Test failure starting optional channels' }
+    function Start-ChimeNotification { throw 'Test failure starting delivery worker' }
     $approval.tool_use_id = 'worker-error'
     $result = Invoke-ChimeEvent ([pscustomobject]$approval) 'approval' $sandbox
-    if ($result -ne 'partial') { throw 'Missing partial delivery status' }
+    if ($result -ne 'error') { throw 'Missing failed delivery status' }
+    . (Join-Path (Split-Path $scriptPath -Parent) 'chime-queue.ps1')
+    function Show-ChimeCard { $channels.desktop = 'ok' }
+    function Start-ChimeSpeech { throw 'Test voice unavailable' }
+    $job = @{
+        id = [guid]::NewGuid().ToString()
+        notice = @{ kind = 'approval'; chimeProject = $sandbox }
+        voice = $true; desktop = $true; ring = $true; volume = 75
+        clip = $settingsData.events.approval.sound
+    }
+    Invoke-ChimeWorker $job
+    $report = Get-Content -Raw -LiteralPath (Join-Path $chimeDirectory "receipts\$($job.id).json") | ConvertFrom-Json
+    if ($report.sound -ne 'error' -or $report.voice -ne 'error' -or $report.desktop -ne 'ok') {
+        throw 'Missing independent channel status after failed audio playback'
+    }
     Write-Output 'Codex Chime runtime tests passed'
 } finally {
     $env:CODEX_HOME = $oldRoot

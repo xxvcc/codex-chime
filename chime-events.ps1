@@ -115,7 +115,7 @@ function Resolve-ChimeQuestions {
 
 function Get-ChimeTurnState {
     param([string]$Path, [string]$Turn, [string]$ApprovalId)
-    $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; done = $false; asked = $false }
+    $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; done = $false; asked = $false; resolved = $false }
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $tools = @{}
@@ -159,6 +159,7 @@ function Get-ChimeTurnState {
             { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end') } {
                 if (-not $id) { continue }
                 $tools.Remove($id)
+                if ($ApprovalId -and $id -eq $ApprovalId) { $state.resolved = $true }
                 if ($state.questions[$id]) {
                     # An async acknowledgement only confirms delivery of the question.
                     if ($state.questions[$id].async -and [string]$item.output -match '"accepted"\s*:\s*true|"status"\s*:\s*"pending"') { continue }
@@ -181,6 +182,21 @@ function Get-ChimeTurnState {
     $state.approval = $state.started -and -not $state.done -and
         (($ApprovalId -and $tools.ContainsKey($ApprovalId)) -or (-not $ApprovalId -and $tools.Count -eq 1))
     return $state
+}
+
+function Test-ChimeResolved {
+    param($Notice)
+    if (-not $Notice.session_id -or -not $Notice.turn_id) { return $false }
+    try {
+        $path = Get-ChimeSessionPath $Notice.session_id
+        if (-not $path) { return $false }
+        $state = Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id
+        if (-not $state.started) { return $false }
+        if ($Notice.kind -eq 'approval') { return $state.done -or $state.resolved }
+        if (-not $state.asked) { return $state.done }
+        if ($Notice.tool_use_id -and $state.questions.ContainsKey($Notice.tool_use_id)) { return $false }
+        return $state.questions.Count -eq 0 -or $state.resolved
+    } catch { return $false }
 }
 
 function Test-ChimePending {

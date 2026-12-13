@@ -8,6 +8,10 @@
 !chime-windows.ps1
 !chime-events.ps1
 !chime-routing.ps1
+!chime-audio.ps1
+!chime-queue.ps1
+!chime-modes.ps1
+!chime-pending.ps1
 !workspace.js
 !soundpack.js
 !README.md

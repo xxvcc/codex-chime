@@ -201,6 +201,11 @@ function Show-ChimeCard {
     $timer = [Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [TimeSpan]::FromSeconds(7)
     $timer.Add_Tick({ $window.Close() })
+    $poll = [Windows.Threading.DispatcherTimer]::new()
+    $poll.Interval = [TimeSpan]::FromMilliseconds(100)
+    $poll.Add_Tick({
+        if (Complete-ChimeSpeech $speech $channels $Job $ticket) { $poll.Stop() }
+    })
     try {
         $window.Show()
         if ($Job.id) {
@@ -208,9 +213,11 @@ function Show-ChimeCard {
             Save-ChimeReceipt $Job $channels
         }
         $timer.Start()
+        if ($speech) { $poll.Start() }
         [Windows.Threading.Dispatcher]::PushFrame($frame)
     } finally {
         $timer.Stop()
+        $poll.Stop()
     }
     return $window.Tag
 }
@@ -238,6 +245,19 @@ function Start-ChimeSpeech {
     }
 }
 
+function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
+    if (-not $Speech -or $Speech.finished) { return $true }
+    try {
+        if (-not $Speech.prompt.IsCompleted -and $Speech.clock.Elapsed.TotalSeconds -lt 25) { return $false }
+        $Channels.voice = if ($Speech.prompt.IsCompleted) { 'ok' } else { 'error' }
+    } catch { $Channels.voice = 'error' }
+    $Speech.finished = $true
+    $Speech.synth.Dispose()
+    Exit-ChimePlayback $Ticket
+    Save-ChimeReceipt $Job $Channels
+    return $true
+}
+
 function Invoke-ChimeWorker {
     param($Job)
     $channels = @{}
@@ -251,30 +271,51 @@ function Invoke-ChimeWorker {
     }
     $title = $titles[$notice.kind]
     $speech = $null
+    $ticket = $null
+    if ($Job.ring -or $Job.voice) {
+        $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge)
+        if ($ticket.status -eq 'merged') {
+            Save-ChimeReceipt $Job @{ outcome = 'merged'; sound = 'off'; voice = 'off'; desktop = 'off' }
+            return
+        }
+        if ($ticket.status -eq 'expired') {
+            $channels.outcome = 'expired'
+            $channels.voice = 'off'
+            $channels.sound = 'off'
+            $Job.voice = $false
+            $Job.ring = $false
+        }
+        if ($ticket.count -gt 1) {
+            $title = if ($Job.language -eq 'en') { "$($ticket.count) tasks complete" } else { "$($ticket.count) 个任务已完成" }
+        }
+    }
+    if ($notice.kind -ne 'complete' -and (Test-ChimeResolved $notice)) {
+        Exit-ChimePlayback $ticket
+        Save-ChimeReceipt $Job @{ outcome = 'resolved'; sound = 'off'; voice = 'off'; desktop = 'off' }
+        return
+    }
+    if ($Job.ring) {
+        try {
+            Play-ChimeSound $Job.clip $Job.volume
+            $channels.sound = 'ok'
+        } catch { $channels.sound = 'error' }
+    }
     if ($Job.voice) {
         $spokenName = $projectName.Substring(0, [Math]::Min(40, $projectName.Length))
         if ($Job.spoken) { $spokenName = $Job.spoken }
-        try { $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async }
+        try {
+            $speech = Start-ChimeSpeech $Job.language "$spokenName, $title" $Job.volume -Async
+            $speech.clock = [Diagnostics.Stopwatch]::StartNew()
+        }
         catch { $channels.voice = 'error' }
     }
+    if (-not $speech) { Exit-ChimePlayback $ticket }
+    Save-ChimeReceipt $Job $channels
     if ($Job.desktop) {
         try { [void](Show-ChimeCard $directory $title $projectName) }
         catch { $channels.desktop = 'error' }
     }
-    if ($speech) {
-        # Keep the voice alive if a user dismisses the card during playback.
-        try {
-            $wait = [Diagnostics.Stopwatch]::StartNew()
-            while (-not $speech.prompt.IsCompleted -and $wait.Elapsed.TotalSeconds -lt 15) {
-                Start-Sleep -Milliseconds 80
-            }
-            $channels.voice = if ($speech.prompt.IsCompleted) { 'ok' } else { 'error' }
-        } catch {
-            $channels.voice = 'error'
-        } finally {
-            $speech.synth.Dispose()
-        }
-    }
+    while (-not (Complete-ChimeSpeech $speech $channels $Job $ticket)) { Start-Sleep -Milliseconds 80 }
     Save-ChimeReceipt $Job $channels
     if ($Job.delay -gt 0) {
         $remaining = $notice.at + 1000 * $Job.delay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -291,14 +332,18 @@ function Start-ChimeNotification {
     if (-not $Repeat -and $Kind -in @('question', 'approval') -and $Settings.repeatSeconds -in @(30, 60, 120, 300)) {
         $delay = [int]$Settings.repeatSeconds
     }
-    $voice = $Settings.voice -eq $true -and $Volume -gt 0
-    if (-not ($Settings.desktop -or $voice -or $delay)) { return }
+    $voice = $delivery.voice -eq 'pending'
+    $ring = $delivery.sound -eq 'pending'
+    if (-not ($Settings.desktop -or $voice -or $ring -or $delay)) { return }
 
     # Only identifiers needed for the pending check are forwarded. The command line is fixed.
     $job = @{
         id = $delivery.id
         label = $delivery.label
         spoken = $delivery.spoken
+        ring = $ring
+        clip = $delivery.clip
+        merge = $Settings.mergeComplete -eq $true
         voice = $voice
         language = if ($Settings.language -eq 'en') { 'en' } else { 'zh' }
         volume = $Volume
@@ -338,7 +383,9 @@ if ($TestChannel -or $ChimeDispatch) {
     $ErrorActionPreference = 'Stop'
     $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
-    . (Join-Path $PSScriptRoot 'chime-routing.ps1')
+    . (Join-Path $PSScriptRoot 'chime-events.ps1')
+    . (Join-Path $PSScriptRoot 'chime-queue.ps1')
+    . (Join-Path $PSScriptRoot 'chime-audio.ps1')
 }
 if ($TestChannel) {
     if ($TestChannel -eq 'voice') {

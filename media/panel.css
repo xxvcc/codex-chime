@@ -59,6 +59,8 @@ nav [aria-pressed=true], nav button:hover { color: var(--accent); border-color: 
 .card { border: 1px solid var(--line); border-radius: 13px; overflow: hidden; background: var(--surface); }
 .card + .card { margin-top: 14px; }
 .project { padding: 16px 22px; }
+.projectMute { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; border-top: 1px solid var(--line); padding-top: 14px; }
+.projectMute span { font-size: 13px; color: var(--muted); }
 .names { display: grid; grid-template-columns: 1fr 1fr auto; gap: 16px; align-items: end; }
 .names label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
 input[type=text] { width: 100%; cursor: text; font-weight: 400; }
@@ -110,13 +112,28 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 .rule label { font-weight: 600; }
 .rule p { margin-top: 3px; }
 .rule > :last-child { flex-shrink: 0; }
+.dependent { background: var(--well); padding-block: 12px; font-size: 13px; }
+.dependent label { font-weight: 400; }
+.times { display: flex; align-items: center; gap: 6px; }
+input[type=time] { min-width: 0; color: inherit; font: inherit; border-radius: 7px; padding: 6px; border: 1px solid var(--line); background: var(--well); }
 .duration { gap: 6px; color: var(--muted); }
 .duration input { width: 78px; cursor: text; }
 .line { display: grid; grid-template-columns: 1fr 1.4fr 1fr; padding: 18px 22px; gap: 14px; align-items: center; }
 #environment .line { grid-template-columns: 1fr auto; }
 .line span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #log, #results span:nth-child(2) { color: var(--muted); }
-#log:not(:has(.entry)) { padding: 48px 12px; text-align: center; }
+#tasks:not(:has(.entry)), #log:not(:has(.entry)) { padding: 48px 12px; text-align: center; color: var(--muted); }
+#tasks .entry { color: var(--muted); }
+#tasks .unread { background: color-mix(in srgb, var(--accent) 4%, var(--surface)); }
+.unread .entryInfo strong::before { display: inline-block; content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 7px; }
+.entryInfo .pending { color: var(--orange); order: -1; }
+.entry .actions { flex-wrap: wrap; gap: 7px; }
+.openEntry { color: var(--accent); }
+#openResult { margin: 10px 0; color: var(--orange); }
+details { margin-top: 20px; }
+summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 12px; width: fit-content; }
+summary:hover { color: var(--accent); }
+#clear { margin-top: 12px; }
 .entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; padding: 16px 22px; font-size: 13px; }
 .entry + .entry { border-top: 1px solid var(--line); }
 .entry .glyph { align-self: start; }
@@ -130,11 +147,12 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 .line span:last-child { text-align: right; }
 .ok span:last-child { color: var(--accent); }
 .warning span:last-child, #error { color: var(--orange); }
-#stats { display: flex; }
-#stats button { flex: 1; border-radius: 0; padding: 12px; display: flex; align-items: center; justify-content: center; gap: 14px; border: 0; border-bottom: 2px solid transparent; }
-#stats strong { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
-#stats button:hover, #stats [aria-pressed=true] { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); color: var(--accent); border-color: var(--accent); }
-#stats button:focus-visible { outline-offset: -4px; }
+.stats { display: flex; }
+.stats button { flex: 1; border-radius: 0; padding: 12px; display: flex; align-items: center; justify-content: center; gap: 14px; border: 0; border-bottom: 2px solid transparent; }
+.stats strong { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stats button:hover, .stats [aria-pressed=true] { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); color: var(--accent); border-color: var(--accent); }
+.stats button:focus-visible { outline-offset: -4px; }
+#tasks { margin-top: 14px; }
 @media(max-width: 760px) {
     .event { grid-template-columns: 1fr auto auto; gap: 16px; padding: 18px; }
     .strip, .rule { padding: 14px 18px; }
@@ -164,6 +182,9 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
     .names { grid-template-columns: 1fr; }
     .entry { grid-template-columns: auto minmax(0, 1fr); padding: 14px; gap: 6px 10px; }
     .entry > span { grid-column: 2/-1; text-align: left; justify-self: start; max-width: none; }
+    .entry .actions { grid-column: 2; margin-top: 3px; }
+    .schedule { flex-wrap: wrap; }
+    .schedule .times { max-width: 100%; }
     .channels { gap: 3px 12px; }
     .strip { flex-wrap: wrap; }
     .level { min-width: 98px; max-width: 120px; }
@@ -173,7 +194,7 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
     .line { grid-template-columns: 1fr auto; gap: 4px; padding: 14px; }
     #results span:nth-child(2) { grid-row: 2; font-size: 12px; }
     button, select { padding: 7px 8px; }
-    #stats button { flex-direction: column-reverse; gap: 1px; padding: 8px; }
+    .stats button { flex-direction: column-reverse; gap: 1px; padding: 8px; }
 }
 @media(max-width: 420px) {
     .strip .actions { margin: 0; flex: 1 0 100%; }
@@ -185,7 +206,7 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 @media(max-width: 355px) {
     .glyph { display: none; }
     .entry { grid-template-columns: minmax(0, 1fr); }
-    .entry > span, .channels { grid-column: 1; }
+    .entry > span, .channels, .entry .actions { grid-column: 1; }
     .sound, .level { grid-column: 1/-1; }
     .level { grid-row: 3; max-width: 100%; }
     nav button { font-size: 12px; }

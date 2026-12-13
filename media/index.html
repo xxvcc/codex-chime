@@ -45,6 +45,10 @@
       </div>
       <p class="note" id="namePreview"></p>
       <p class="note" id="projectResult" role="status"></p>
+      <div class="projectMute">
+        <span id="projectMuteStatus"></span>
+        <button id="projectMute"></button>
+      </div>
     </div>
     <div class="card">
       <div class="strip">
@@ -64,8 +68,34 @@
     <div class="toolbar"><h2 data-text="allProjects"></h2></div>
     <div class="card">
       <div class="rule">
+        <div><label for="mode" data-text="mode"></label><p id="modeHint"></p></div>
+        <select id="mode"></select>
+      </div>
+      <div class="rule">
         <div><label for="focusQuiet" data-text="focusQuiet"></label><p data-text="focusHint"></p></div>
         <label class="toggle"><input id="focusQuiet" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule dependent" id="focusWaitRule">
+        <label for="focusWait" data-text="focusWait"></label>
+        <label class="toggle"><input id="focusWait" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule">
+        <div><label for="followDnd" data-text="followDnd"></label><p data-text="followDndHint"></p></div>
+        <label class="toggle"><input id="followDnd" type="checkbox"><span></span></label>
+      </div>
+      <div class="rule schedule">
+        <div><label for="quietStart" data-text="quietHours"></label><p id="scheduleHint"></p></div>
+        <div class="times">
+          <input id="quietStart" type="time" data-label="quietStart">
+          <span aria-hidden="true">–</span>
+          <input id="quietEnd" type="time" data-label="quietEnd">
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="rule">
+        <div><label for="mergeComplete" data-text="mergeComplete"></label><p data-text="mergeHint"></p></div>
+        <label class="toggle"><input id="mergeComplete" type="checkbox"><span></span></label>
       </div>
       <div class="rule">
         <div><label for="minSeconds" data-text="minSeconds"></label><p data-text="shortHint"></p></div>
@@ -93,14 +123,25 @@
   <section id="history" hidden>
     <div class="toolbar">
       <h2 data-text="recent"></h2>
+      <button id="readAll" data-text="readAll"></button>
+    </div>
+    <div class="card stats" id="taskStats" role="group" data-label="tasksFilter">
+      <button data-task="all"><span data-text="allTasks"></span><strong></strong></button>
+      <button data-task="unread"><span data-text="unread"></span><strong></strong></button>
+      <button data-task="pending"><span data-text="waiting"></span><strong></strong></button>
+    </div>
+    <p class="note" id="openResult" role="status"></p>
+    <div class="card" id="tasks"></div>
+    <details id="logDetails">
+      <summary data-text="logTitle"></summary>
+      <div class="card stats" id="stats" role="group" data-label="filter">
+        <button data-filter="all"><span data-text="all"></span><strong></strong></button>
+        <button data-filter="played"><span data-text="played"></span><strong></strong></button>
+        <button data-filter="skipped"><span data-text="skipped"></span><strong></strong></button>
+      </div>
+      <div class="card" id="log"></div>
       <button id="clear" data-text="clear"></button>
-    </div>
-    <div id="stats" class="card" role="group" data-label="filter">
-      <button data-filter="all"><span data-text="all"></span><strong></strong></button>
-      <button data-filter="played"><span data-text="played"></span><strong></strong></button>
-      <button data-filter="skipped"><span data-text="skipped"></span><strong></strong></button>
-    </div>
-    <div class="card" id="log"></div>
+    </details>
     <p class="note" data-text="privacy"></p>
   </section>
   <section id="check" hidden>

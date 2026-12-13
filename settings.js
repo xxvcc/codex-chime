@@ -5,13 +5,20 @@ const { randomUUID } = require('node:crypto');
 const signals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = Object.values(themes).flat();
-const defaults = { language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0 };
+const defaults = {
+    language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
+    mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: ''
+};
 
 function validPolicy(name, value) {
     if (name === 'language') return ['zh', 'en'].includes(value);
     if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
     if (name === 'repeatSeconds') return [0, 30, 60, 120, 300].includes(value);
-    return ['desktop', 'voice', 'focusQuiet'].includes(name) && typeof value === 'boolean';
+    if (name === 'mode') return ['normal', 'office', 'meeting', 'focus', 'silent'].includes(value);
+    if (name === 'quietStart' || name === 'quietEnd') {
+        return typeof value === 'string' && (value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value));
+    }
+    return Object.hasOwn(defaults, name) && typeof defaults[name] === 'boolean' && typeof value === 'boolean';
 }
 
 function normalizeEvents(events) {
@@ -39,7 +46,7 @@ function readSettings(directory) {
     if (fs.existsSync(file)) {
         source = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     }
-    const policies = { ...defaults };
+    const policies = { ...defaults, focusWait: source.focusQuiet === true };
     for (const key of Object.keys(defaults)) {
         if (validPolicy(key, source[key])) policies[key] = source[key];
     }
@@ -47,6 +54,7 @@ function readSettings(directory) {
         path: project.path,
         displayName: cleanName(project.displayName),
         spokenName: cleanName(project.spokenName),
+        muteUntil: Number.isSafeInteger(project.muteUntil) ? project.muteUntil : 0,
         events: normalizeEvents(project.events)
     }));
     return {
@@ -109,7 +117,11 @@ function history(directory) {
                         try { Object.assign(item.channels, JSON.parse(fs.readFileSync(file, 'utf8'))); }
                         catch { /* A worker may still be reporting delivery. */ }
                     }
-                    for (const channel of ['voice', 'desktop']) {
+                    if (item.channels.outcome) {
+                        item.reason = item.channels.outcome;
+                        delete item.channels.outcome;
+                    }
+                    for (const channel of ['sound', 'voice', 'desktop']) {
                         if (item.channels[channel] === 'pending' && Date.now() - at > 90000) {
                             item.channels[channel] = 'unknown';
                         }
@@ -118,6 +130,11 @@ function history(directory) {
                     if (states.includes('error') || states.includes('unknown')) {
                         item.reason = states.includes('ok') ? 'partial' : 'error';
                     }
+                    const ref = reference(directory, id);
+                    item.canOpen = !!ref?.route?.windowId && !!ref.route.session;
+                    item.pending = !!ref?.waiting && Date.now() - at < 86400000 &&
+                        !fs.existsSync(path.join(directory, 'receipts', id + '.done'));
+                    item.unread = !!ref && !fs.existsSync(path.join(directory, 'receipts', id + '.read'));
                 }
                 entries.push(item);
             }
@@ -159,4 +176,16 @@ function validateWave(wav) {
     throw invalid;
 }
 
-module.exports = { readSettings, updateSettings, history, checkWave, validateWave, signals, themes, builtins, validPolicy };
+function reference(directory, id) {
+    if (typeof id !== 'string' || !/^[\da-f-]{36}$/i.test(id)) return;
+    const file = path.join(directory, 'receipts', id + '.ref');
+    if (fs.existsSync(file)) {
+        try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Entry expired. */ }
+    }
+}
+
+function markRead(directory, id) {
+    if (reference(directory, id)) fs.writeFileSync(path.join(directory, 'receipts', id + '.read'), '');
+}
+
+module.exports = { readSettings, updateSettings, history, reference, markRead, checkWave, validateWave, signals, themes, builtins, validPolicy };

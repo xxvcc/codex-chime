@@ -1,0 +1,38 @@
+function Test-ChimeSystemQuiet {
+    # Windows 11 exposes toast restrictions on builds supporting NotificationMode.
+    # Older Windows builds and hosts without WinRT fall back to Chime's local rules.
+    try {
+        $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]::GetDefault()
+        return [string]$manager.NotificationMode -in @('PriorityOnly', 'AlarmsOnly')
+    } catch {
+        return $false
+    }
+}
+
+function Test-ChimeQuietHours {
+    param([string]$Start, [string]$End, [string]$Time)
+    $format = '\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z'
+    if ($Start -eq $End -or $Start -notmatch $format -or $End -notmatch $format) { return $false }
+    # The end minute is the first audible minute, also for intervals crossing midnight.
+    if ($Start -gt $End) { return $Time -ge $Start -or $Time -lt $End }
+    return $Time -ge $Start -and $Time -lt $End
+}
+
+function Get-ChimeMode {
+    param($Settings, $Profile, [string]$Kind)
+
+    if ($Settings.mode -eq 'silent') { return 'silent' }
+    $now = [DateTimeOffset]::Now
+    $until = 0L
+    if ($Kind -eq 'complete' -and [long]::TryParse([string]$Profile.muteUntil, [ref]$until) -and
+        $until -gt $now.ToUnixTimeMilliseconds()) { return 'quiet' }
+    $time = $now.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    if (Test-ChimeQuietHours $Settings.quietStart $Settings.quietEnd $time) { return 'quiet' }
+    if ($Settings.followDnd -is [bool] -and $Settings.followDnd -and (Test-ChimeSystemQuiet)) { return 'quiet' }
+    switch ($Settings.mode) {
+        'office' { return 'office' }
+        'meeting' { return 'meeting' }
+        'focus' { if ($Kind -eq 'complete') { return 'meeting' } }
+    }
+    return 'normal'
+}

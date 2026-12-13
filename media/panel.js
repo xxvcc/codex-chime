@@ -15,7 +15,7 @@ const text = {
     nav: ['功能', 'Sections'],
     sounds: ['声音设置', 'Sounds'],
     rules: ['智能提醒', 'Rules'],
-    history: ['提醒记录', 'History'],
+    history: ['任务中心', 'Tasks'],
     check: ['接入检查', 'Setup'],
     master: ['启用全部提醒', 'Enable alerts'],
     mute: ['临时静音', 'Snooze'],
@@ -32,6 +32,9 @@ const text = {
     displayName: ['项目显示名', 'Project display name'],
     spokenName: ['语音朗读名', 'Spoken name'],
     testName: ['试听项目名', 'Test name'],
+    projectMute: ['暂停 30 分钟', 'Pause for 30 min'],
+    projectMuteHint: ['仅暂停此项目的完成音', 'Pause this project’s completion sound'],
+    projectMuted: ['此项目的完成音已暂停至', 'Completion sound paused until'],
     cardLabel: ['卡片', 'Card'],
     voiceLabel: ['语音', 'Voice'],
     soundLabel: ['铃声', 'Sound'],
@@ -69,8 +72,29 @@ const text = {
     projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。', 'These settings apply to this folder and its subfolders. Nested projects use their own settings.'],
     wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
     allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
+    mode: ['提醒模式', 'Alert mode'],
+    normalMode: ['标准', 'Normal'],
+    officeMode: ['办公', 'Office'],
+    meetingMode: ['会议', 'Meeting'],
+    focusMode: ['专注', 'Focus'],
+    silentMode: ['静音', 'Silent'],
+    normalHint: ['使用下方启用的提醒方式。', 'Use all enabled channels.'],
+    officeHint: ['关闭语音播报，保留铃声和卡片。', 'Mute speech and keep enabled sounds and cards.'],
+    meetingHint: ['仅显示已启用的桌面卡片。', 'Show desktop cards only, if enabled.'],
+    focusModeHint: ['关闭完成铃声和语音，保留审批和回复提醒。', 'Mute completion audio and keep approval and question alerts.'],
+    silentHint: ['暂停全部提醒。', 'Pause all alerts.'],
+    followDnd: ['跟随 Windows 免打扰', 'Follow Windows Do Not Disturb'],
+    followDndHint: ['按系统免打扰状态暂停提醒。', 'Pause alerts when Windows Do Not Disturb is active.'],
+    quietHours: ['定时免打扰', 'Quiet hours'],
+    quietStart: ['免打扰开始时间', 'Start of quiet hours'],
+    quietEnd: ['免打扰结束时间', 'End of quiet hours'],
+    quietHint: ['设置起止时间可暂停全部提醒。清空任一时间或设为相同时间即可关闭。', 'Pause all alerts during this period. Clear either time or set both to the same time to disable.'],
+    overnight: ['次日结束', 'Ends the next day'],
+    mergeComplete: ['合并完成提醒', 'Group completion alerts'],
+    mergeHint: ['短时间内完成多项任务时合并提醒。', 'Group alerts when several tasks finish close together.'],
     focusQuiet: ['前台免打扰', 'Quiet while focused'],
-    focusHint: ['项目对应的 VS Code 窗口在前台时静音。', 'Silence alerts when the project’s VS Code window is in front.'],
+    focusHint: ['项目窗口在前台时暂停完成提醒。', 'Skip completion alerts when the project window is in front.'],
+    focusWait: ['同时暂停审批和回复提醒', 'Also silence approvals and questions'],
     minSeconds: ['短任务静音', 'Skip short turns'],
     shortHint: ['耗时少于设定秒数时跳过完成提醒。设为 0 可关闭，最长 300 秒。', 'Skip completion alerts for turns shorter than this. Set to 0 to disable, up to 300 seconds.'],
     seconds: ['秒', 'sec'],
@@ -79,7 +103,22 @@ const text = {
     noRepeat: ['关闭', 'Off'],
     desktop: ['桌面通知', 'Desktop alerts'],
     desktopHint: ['点击 Windows 通知，返回对应的项目窗口。', 'Click a Windows notification to return to the project window.'],
-    recent: ['最近的提醒', 'Recent alerts'],
+    recent: ['最近任务', 'Recent tasks'],
+    tasksFilter: ['按任务状态筛选', 'Filter by task status'],
+    allTasks: ['全部任务', 'All tasks'],
+    waiting: ['待处理', 'Pending'],
+    unread: ['未读', 'Unread'],
+    read: ['标为已读', 'Mark read'],
+    readAll: ['全部已读', 'Mark all read'],
+    openEntry: ['前往项目', 'Go to project'],
+    openFailed: ['未找到可切换的项目窗口。', 'Could not switch to the project window.'],
+    logTitle: ['诊断记录', 'Diagnostic log'],
+    merged: ['已合并', 'Grouped'],
+    expired: ['已过期', 'Expired'],
+    resolved: ['已处理', 'Resolved'],
+    invalid: ['事件无效', 'Invalid event'],
+    quiet: ['免打扰', 'Quiet mode'],
+    noTasks: ['暂无符合条件的任务', 'No matching tasks'],
     clear: ['清空记录', 'Clear history'],
     all: ['全部事件', 'Total'],
     played: ['已播放', 'Played'],
@@ -129,7 +168,6 @@ const text = {
     cardFailure: ['桌面通知测试失败，请检查 PowerShell 和运行文件。', 'Desktop test failed. Check PowerShell and the installed player.'],
     needsRuntime: ['请先接入 Codex 或更新运行文件。', 'Connect Codex or update the player first.'],
     partial: ['部分渠道失败', 'Partial delivery'],
-    invalid: ['事件数据无效', 'Invalid event'],
     audioError: ['铃声播放失败', 'Sound failed'],
     soundsCheck: ['音效文件', 'Sound files'],
     broken: ['缺少文件', 'Missing files'],
@@ -144,8 +182,12 @@ const pendingEdits = new Map();
 let pendingTest;
 let entries = [];
 let filter = 'all';
+let taskFilter = 'all';
 let activePreview;
 const t = key => text[key][language === 'en' ? 1 : 0];
+const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
+const clock = at => new Date(at).toLocaleTimeString(document.documentElement.lang,
+    { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 function setOptions(select, options, selected) {
     // Keep native dropdowns open across history updates.
@@ -159,6 +201,7 @@ function localize(locale) {
     if (locale === language) return;
     language = locale;
     document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
+    setOptions(byId('mode'), modes.map(mode => [mode, t(mode + 'Mode')]), 'normal');
     byId('language').value = language;
     for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
     for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
@@ -244,6 +287,10 @@ function updateSounds(settings, scope) {
     if (project) {
         byId('displayName').placeholder = scope.split(/[\\/]/).filter(Boolean).pop() || scope;
         previewNames();
+        const muted = project.muteUntil > Date.now();
+        byId('projectMuteStatus').textContent = muted ? t('projectMuted') + ' ' + clock(project.muteUntil) : t('projectMuteHint');
+        byId('projectMute').textContent = t(muted ? 'resume' : 'projectMute');
+        byId('projectMute').onclick = () => send('projectMute', { scope, minutes: muted ? 0 : 30 });
     }
     const rules = project?.events || settings.events;
     const activeTheme = Object.keys(themes).find(key => {
@@ -276,7 +323,18 @@ function updateSounds(settings, scope) {
 }
 
 function updateRules(settings) {
-    for (const key of ['desktop', 'focusQuiet', 'voice']) byId(key).checked = settings[key] || false;
+    for (const key of ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete']) {
+        byId(key).checked = settings[key] || false;
+    }
+    byId('focusWaitRule').hidden = !settings.focusQuiet;
+    const mode = settings.mode || 'normal';
+    byId('mode').value = mode;
+    byId('modeHint').textContent = t(mode === 'focus' ? 'focusModeHint' : mode + 'Hint');
+    for (const field of ['quietStart', 'quietEnd']) {
+        if (byId(field) !== document.activeElement) byId(field).value = settings[field] || '';
+    }
+    const overnight = settings.quietStart && settings.quietEnd && settings.quietStart > settings.quietEnd;
+    byId('scheduleHint').textContent = t('quietHint') + (overnight ? ' · ' + t('overnight') : '');
     if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
     byId('repeatSeconds').value = settings.repeatSeconds || 0;
 }
@@ -300,7 +358,7 @@ function element(tag, className, value) {
     return node;
 }
 
-function historyRow(entry, time, played) {
+function historyRow(entry, time, played, task = false) {
     const row = document.createElement('article');
     row.className = 'entry ' + entry.event;
     const info = document.createElement('div');
@@ -314,8 +372,26 @@ function historyRow(entry, time, played) {
     info.append(element('small', '', details.filter(Boolean).join(' · ')));
     const reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
     const failed = ['partial', 'error', 'audioError'].includes(entry.reason);
-    row.append(element('div', 'glyph', events[entry.event].symbol), info,
-        element('span', failed ? 'failed' : played ? 'success' : '', reason));
+    row.append(element('div', 'glyph', events[entry.event].symbol), info);
+    if (task) {
+        row.classList.toggle('unread', !!entry.unread);
+        if (entry.pending) info.append(element('span', 'pending', t('waiting')));
+        if (failed) info.append(element('span', 'failed', reason));
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        for (const action of ['read', 'openEntry']) {
+            if (!entry.id || !(action === 'read' ? entry.unread : entry.canOpen)) continue;
+            const button = element('button', action, t(action));
+            button.onclick = () => {
+                byId('openResult').textContent = '';
+                send(action, { id: entry.id });
+            };
+            actions.append(button);
+        }
+        if (actions.childElementCount) row.append(actions);
+        return row;
+    }
+    row.append(element('span', failed ? 'failed' : played ? 'success' : '', reason));
     if (entry.channels) {
         const channels = document.createElement('div');
         channels.className = 'channels';
@@ -333,6 +409,9 @@ function historyRow(entry, time, played) {
 function renderHistory() {
     const log = byId('log');
     log.replaceChildren();
+    const tasks = byId('tasks');
+    tasks.replaceChildren();
+    const taskCounts = { all: 0, unread: 0, pending: 0 };
     const counts = { all: entries.length, played: 0, skipped: 0 };
     const timeFormat = new Intl.DateTimeFormat(document.documentElement.lang, {
         month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
@@ -341,9 +420,23 @@ function renderHistory() {
         const played = ['played', 'repeat', 'partial'].includes(entry.reason);
         const result = played ? 'played' : 'skipped';
         counts[result]++;
+        if (entry.pending || entry.unread || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
+            taskCounts.all++;
+            if (entry.unread) taskCounts.unread++;
+            if (entry.pending) taskCounts.pending++;
+            if (taskFilter === 'all' || entry[taskFilter]) {
+                tasks.append(historyRow(entry, timeFormat.format(entry.at), played, true));
+            }
+        }
         if (filter !== 'all' && filter !== result) continue;
         log.append(historyRow(entry, timeFormat.format(entry.at), played));
     }
+    for (const item of byId('taskStats').querySelectorAll('button')) {
+        item.setAttribute('aria-pressed', item.dataset.task === taskFilter);
+        item.querySelector('strong').textContent = taskCounts[item.dataset.task];
+    }
+    byId('readAll').disabled = !taskCounts.unread;
+    if (!tasks.childElementCount) tasks.textContent = t('noTasks');
     for (const item of byId('stats').querySelectorAll('button')) {
         item.setAttribute('aria-pressed', item.dataset.filter === filter);
         item.querySelector('strong').textContent = counts[item.dataset.filter];
@@ -394,6 +487,10 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
 }
 
 window.addEventListener('message', ({ data }) => {
+    if (data.type === 'testResult' && data.result === 'openFailed') {
+        byId('openResult').textContent = t('openFailed');
+        return;
+    }
     if (data.type === 'testResult') {
         testStatus = data.result;
         byId(testOutput).textContent = t(testStatus);
@@ -420,11 +517,12 @@ window.addEventListener('message', ({ data }) => {
         byId(button.dataset.tab).hidden = !active;
     }
     const muted = settings.muteUntil > Date.now();
-    const until = new Date(settings.muteUntil).toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const mode = settings.mode || 'normal';
     byId('enabled').checked = settings.enabled;
     byId('state').textContent = !settings.enabled ? t('off') :
-        muted ? t('until') + ' ' + until : data.connection.issue ? t('setup') : t('on');
-    byId('state').classList.toggle('on', settings.enabled && !muted && !data.connection.issue);
+        muted ? t('until') + ' ' + clock(settings.muteUntil) : data.connection.issue ? t('setup') :
+        mode === 'normal' ? t('on') : t(mode + 'Mode');
+    byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !data.connection.issue);
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
     updateSounds(settings, scope);
@@ -461,7 +559,14 @@ for (const button of document.querySelectorAll('[data-filter]')) {
         renderHistory();
     };
 }
-for (const field of ['language', 'voice', 'desktop', 'focusQuiet', 'minSeconds', 'repeatSeconds']) {
+for (const button of document.querySelectorAll('[data-task]')) {
+    button.onclick = () => {
+        taskFilter = button.dataset.task;
+        renderHistory();
+    };
+}
+for (const field of ['language', 'voice', 'desktop', 'focusQuiet', 'minSeconds', 'repeatSeconds',
+    'mode', 'focusWait', 'followDnd', 'mergeComplete', 'quietStart', 'quietEnd']) {
     const control = byId(field);
     control.onchange = () => {
         let value = control.value;
@@ -479,5 +584,5 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 byId('theme').onchange = event => send('theme', { value: event.target.value });
 byId('refresh').onclick = () => send('check');
-for (const id of ['reset', 'install', 'uninstall', 'clear', 'import', 'export']) byId(id).onclick = () => send(id);
+for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export']) byId(id).onclick = () => send(id);
 send('ready');

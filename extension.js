@@ -6,7 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const integration = require('./integration');
 const { checkHooks } = require('./hooks');
-const { readSettings, updateSettings, history, checkWave, signals, validPolicy, themes, builtins } = require('./settings');
+const { readSettings, updateSettings, history, reference, markRead, checkWave, signals, validPolicy, themes, builtins } = require('./settings');
 const { packSounds, unpackSounds } = require('./soundpack');
 
 const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -105,7 +105,10 @@ async function testChannel(context, channel, language, selected, kind) {
 
 function activate(context) {
     if (process.platform !== 'win32') return;
-    const workspace = trackWorkspace(context, vscode, directory, () => {});
+    const workspace = trackWorkspace(context, vscode, directory, id => {
+        markRead(directory, id);
+        refresh();
+    });
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
     status.name = 'Codex Chime';
     status.command = 'codexChime.open';
@@ -119,6 +122,8 @@ function activate(context) {
     let scope = '';
     let busy = false;
     let testing = false;
+    let checking = false;
+    let pending = 0;
     let request = 0;
 
     function refresh() {
@@ -131,19 +136,24 @@ function activate(context) {
             panel?.webview.postMessage({ type: 'fault', message: status.tooltip });
             return;
         }
-        const muted = settings.muteUntil > Date.now();
+        const muted = settings.muteUntil > Date.now() || settings.mode === 'silent';
+        const entries = history(directory);
+        pending = entries.filter(item => item.pending).length;
+        status.command = pending ? 'codexChime.history' : 'codexChime.open';
         const icon = !settings.enabled || muted ? 'bell-slash' : connection.issue ? 'warning' : 'bell';
         status.text = '$(' + icon + ') Chime';
+        if (pending) status.text += ' · ' + pending + tr(' 条待处理', ' pending');
         const label = !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
             : connection.issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
         status.tooltip = 'Codex Chime · ' + label + tr('\n点击调整声音和提醒', '\nOpen sounds and notifications');
         status.show();
         if (!panel) return;
         if (!settings.projects.some(project => project.path === scope)) scope = '';
+        const { name, roots, focused } = workspace.current();
         panel.webview.postMessage({
-            type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: workspace.current(),
+            type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
-            diagnostics, entries: activeTab === 'history' ? history(directory) : []
+            diagnostics, entries: activeTab === 'history' ? entries : []
         });
     }
 
@@ -301,11 +311,37 @@ function activate(context) {
             }
             case 'export': return transferSounds(true);
             case 'import': return transferSounds(false);
+            case 'projectMute':
+                if (!scope || scope !== message.scope || ![0, 30].includes(message.minutes)) return refresh();
+                return edit(next => {
+                    const project = next.projects.find(item => item.path === message.scope);
+                    if (project) project.muteUntil = message.minutes ? Date.now() + 1800000 : 0;
+                });
+            case 'read':
+                markRead(directory, message.id);
+                return refresh();
+            case 'readAll':
+                for (const item of history(directory)) if (item.unread) markRead(directory, item.id);
+                return refresh();
+            case 'openEntry': {
+                const ref = reference(directory, message.id);
+                if (!ref?.route || !await workspace.open(ref.route)) {
+                    vscode.window.showWarningMessage(tr('原窗口已关闭或无法定位。', 'The originating window is unavailable.'));
+                }
+                return;
+            }
             case 'clear': {
                 const action = tr('清空记录', 'Clear history');
                 if (await vscode.window.showWarningMessage(tr('清空本机的提醒记录？', 'Clear local notification history?'),
                     { modal: true }, action) === action) {
+                    const entries = history(directory);
                     fs.rmSync(path.join(directory, 'history.jsonl'), { force: true });
+                    for (const item of entries) {
+                        if (!item.id) continue;
+                        for (const suffix of ['json','ref','done','read']) {
+                            fs.rmSync(path.join(directory, 'receipts', item.id + '.' + suffix), { force: true });
+                        }
+                    }
                     refresh();
                 }
                 return;
@@ -372,6 +408,15 @@ function activate(context) {
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);
     const timer = setInterval(() => {
+        if (pending && !checking) {
+            checking = true;
+            const script = path.join(context.extensionPath, 'chime-pending.ps1');
+            execFile(powershell, ['-NoProfile', '-NonInteractive', '-File', script],
+                { windowsHide: true, timeout: 9000 }, () => {
+                    checking = false;
+                    refresh();
+                });
+        }
         if (settings?.muteUntil && settings.muteUntil <= Date.now()) {
             edit(next => {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
