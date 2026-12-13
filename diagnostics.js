@@ -51,8 +51,9 @@ async function inspectAudio(settings, directory, powershell) {
         const failure = entries.find(item => failures.includes(item.reason));
         if (failure) result.lastError = { at: failure.at, reason: failure.reason };
         if (entries.length) {
-            const { at, event, project } = entries[0];
+            const { at, event, project, trigger } = entries[0];
             result.lastEvent = { at, event, project: typeof project === 'string' ? project : '' };
+            if (trigger) result.lastEvent.trigger = trigger;
         }
     } catch { /* History may have been cleared by another window. */ }
     if (!result.powershell) return result;
@@ -70,7 +71,7 @@ async function inspectAudio(settings, directory, powershell) {
 
 // Build a new object from known status codes and counts. Paths, IDs, voice names,
 // project labels, timestamps and free-form error messages stay in the local panel.
-function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, settings = {}, workspace = {} }) {
+function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, settings = {}, workspace = {}, monitor }) {
     const event = diagnostics?.lastEvent?.event;
     const failure = diagnostics?.lastError?.reason;
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -78,6 +79,7 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
     return {
         version: typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : 'unknown',
         connection: {
+            monitor: ['starting', 'listening', 'off', 'error'].includes(monitor?.status) ? monitor.status : 'unknown',
             complete: connection.complete === true,
             approval: connection.approval === true,
             question: connection.question === true,

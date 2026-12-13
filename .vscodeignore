@@ -15,6 +15,7 @@
 !workspace.js
 !session-monitor.js
 !log-service.js
+!live.js
 !diagnostics.js
 !soundpack.js
 !README.md

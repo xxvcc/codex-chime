@@ -62,6 +62,7 @@
       <div id="rows"></div>
     </div>
     <p id="scopeHint" class="note"></p>
+    <button class="link" id="setupApproval" data-text="setupApproval" hidden></button>
     <p class="note" data-text="wav"></p>
   </section>
   <section id="rules" hidden>
@@ -139,6 +140,10 @@
           <label class="toggle"><input id="showSummary" type="checkbox"><span></span></label>
         </div>
       </details>
+      <div class="rule" hidden>
+        <div><label for="flash" data-text="flash"></label><p data-text="flashHint"></p></div>
+        <label class="toggle"><input id="flash" type="checkbox"><span></span></label>
+      </div>
     </div>
     <div class="card">
       <div class="rule">
@@ -183,6 +188,13 @@
   </section>
   <section id="history" hidden>
     <div class="toolbar">
+      <h2 data-text="live"></h2>
+      <label hidden for="floating" data-text="floating"></label>
+      <label hidden class="toggle"><input id="floating" type="checkbox"><span></span></label>
+    </div>
+    <div class="card" id="liveTasks"></div>
+    <p class="openResult" id="openLiveResult" role="status"></p>
+    <div class="toolbar">
       <h2 data-text="recent"></h2>
       <button id="readAll" data-text="readAll"></button>
     </div>
@@ -191,7 +203,7 @@
       <button data-task="unread"><span data-text="unread"></span><strong></strong></button>
       <button data-task="pending"><span data-text="waiting"></span><strong></strong></button>
     </div>
-    <p class="note" id="openResult" role="status"></p>
+    <p class="openResult" id="openResult" role="status"></p>
     <div class="card" id="tasks"></div>
     <details id="logDetails">
       <summary data-text="logTitle"></summary>
@@ -210,6 +222,18 @@
       <h2 data-text="connection"></h2>
       <button id="refresh" data-text="refresh"></button>
     </div>
+    <div class="card">
+      <div class="rule">
+        <div>
+          <label for="monitor" data-text="monitor"></label>
+          <span id="monitorStatus" class="indicator" role="status"></span>
+          <p data-text="monitorHint"></p>
+          <p id="monitorDetails"></p>
+        </div>
+        <label class="toggle"><input id="monitor" type="checkbox"><span></span></label>
+      </div>
+    </div>
+    <div class="toolbar"><h2 data-text="enhancements"></h2></div>
     <div class="card" id="results"></div>
     <p id="notice" aria-live="polite"></p>
     <div class="actions"><button class="primary" id="install"></button><button id="uninstall" data-text="uninstall"></button></div>

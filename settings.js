@@ -112,7 +112,7 @@ async function updateSettings(directory, edit) {
     }
 }
 
-function history(directory) {
+function history(directory, references) {
     const file = path.join(directory, 'history.jsonl');
     if (!fs.existsSync(file)) return [];
     const entries = [];
@@ -144,6 +144,7 @@ function history(directory) {
                         item.reason = states.includes('ok') ? 'partial' : 'error';
                     }
                     const ref = reference(directory, id);
+                    if (ref) references?.set(id, ref);
                     item.canOpen = !!ref?.route?.windowId && !!ref.route.session;
                     item.pending = !!ref?.waiting && Date.now() - at < 86400000 &&
                         !fs.existsSync(path.join(directory, 'receipts', id + '.done'));

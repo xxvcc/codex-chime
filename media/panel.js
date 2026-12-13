@@ -45,10 +45,12 @@ const text = {
     sourceWorkspace: ['窗口工作区', 'Workspace'],
     sourceMulti: ['多根工作区', 'Multi-root workspace'],
     sourceSession: ['会话目录', 'Session folder'],
+    logSource: ['会话日志', 'Session log'],
     channelOk: ['成功', 'OK'],
     channelError: ['失败', 'Failed'],
     channelOff: ['关闭', 'Off'],
     channelPending: ['处理中', 'In progress'],
+    channelSkipped: ['已跳过', 'Skipped'],
     channelUnknown: ['未确认', 'Unconfirmed'],
     theme: ['声音主题', 'Sound theme'],
     original: ['经典清铃', 'Classic'],
@@ -59,6 +61,7 @@ const text = {
     export: ['导出', 'Export'],
     complete: ['主任务完成', 'Turn complete'],
     approval: ['等待审批', 'Approval'],
+    setupApproval: ['接入审批提醒 →', 'Set up approval alerts →'],
     question: ['等待回复', 'Question'],
     voice: ['语音播报', 'Voice alerts'],
     voiceHint: ['用 Windows 本机语音朗读项目提醒。', 'Read alerts aloud with an installed Windows voice.'],
@@ -117,9 +120,19 @@ const text = {
     noRepeat: ['关闭', 'Off'],
     desktop: ['桌面通知', 'Desktop alerts'],
     desktopHint: ['点击 Windows 通知，返回对应的项目窗口。', 'Click a Windows notification to return to the project window.'],
-    recent: ['最近任务', 'Recent tasks'],
+    flash: ['任务栏闪烁', 'Flash the taskbar'],
+    flashHint: ['收到提醒时，闪烁对应项目窗口的任务栏图标。', 'Flash the matching project window on the Windows taskbar when an alert arrives.'],
+    flashLabel: ['任务栏', 'Taskbar'],
+    live: ['实时任务', 'Live tasks'],
+    floating: ['桌面悬浮窗', 'Floating panel'],
+    noLive: ['暂无实时任务', 'No live tasks yet'],
+    running: ['运行中', 'Running'],
+    completed: ['已完成', 'Completed'],
+    failed: ['失败', 'Failed'],
+    cancelled: ['已取消', 'Cancelled'],
+    recent: ['提醒记录', 'Alerts'],
     tasksFilter: ['按任务状态筛选', 'Filter by task status'],
-    allTasks: ['全部任务', 'All tasks'],
+    allTasks: ['全部提醒', 'All alerts'],
     waiting: ['待处理', 'Pending'],
     unread: ['未读', 'Unread'],
     read: ['标为已读', 'Mark read'],
@@ -132,7 +145,7 @@ const text = {
     resolved: ['已处理', 'Resolved'],
     invalid: ['事件无效', 'Invalid event'],
     quiet: ['免打扰', 'Quiet mode'],
-    noTasks: ['暂无符合条件的任务', 'No matching tasks'],
+    noTasks: ['暂无符合条件的提醒', 'No matching alerts'],
     clear: ['清空记录', 'Clear history'],
     all: ['全部事件', 'Total'],
     played: ['已播放', 'Played'],
@@ -152,6 +165,18 @@ const text = {
     empty: ['暂无符合条件的提醒记录', 'No matching alerts yet'],
     privacy: ['最近 100 条记录保存在本机。', 'The last 100 entries stay on this device.'],
     connection: ['Codex 接入', 'Codex integration'],
+    monitor: ['自动监听会话日志', 'Monitor session logs'],
+    monitorHint: ['在本机识别任务完成和等待回复，安装后即可使用。', 'Detect completed turns and questions locally. Works out of the box.'],
+    starting: ['启动中', 'Starting'],
+    listening: ['监听中', 'Listening'],
+    monitorOff: ['监听已关闭', 'Monitor off'],
+    monitorError: ['监听异常', 'Monitor error'],
+    monitorHelp: ['请检查会话日志读取权限，并在下方测试提醒。', 'Check read access to the session logs and test alerts below.'],
+    monitorLast: ['最近的日志事件', 'Last log event'],
+    enhancements: ['可选接入', 'Optional integration'],
+    approvalHint: ['审批提醒需要接入并信任 PermissionRequest。', 'Approval alerts require a trusted PermissionRequest hook.'],
+    installApproval: ['接入审批提醒', 'Add approval alerts'],
+    removeApproval: ['撤销审批提醒接入', 'Remove approval hook'],
     refresh: ['重新检测', 'Check again'],
     checking: ['检测中…', 'Checking…'],
     available: ['可用', 'Available'],
@@ -166,7 +191,7 @@ const text = {
     hookOff: ['已停用', 'Disabled'],
     trustHint: ['请在 Codex 的「设置 → Hooks」中核对并信任本扩展的命令。', 'Review and trust the Chime commands in Codex under Settings → Hooks.'],
     update: ['更新运行文件', 'Update runtime'],
-    install: ['一键接入', 'Connect Codex'],
+    install: ['补齐接入', 'Repair integration'],
     uninstall: ['撤销接入', 'Disconnect'],
     environment: ['运行环境', 'Runtime'],
     testDesktop: ['测试桌面通知', 'Test desktop alert'],
@@ -191,12 +216,12 @@ const text = {
     speechDone: ['测试语音播放结束。', 'Voice test finished.'],
     speechFailure: ['语音测试失败，请检查当前语言的 Windows 语音包。', 'Check the installed Windows voice for this language.'],
     cardFailure: ['桌面通知测试失败，请检查 PowerShell 和运行文件。', 'Desktop test failed. Check PowerShell and the installed player.'],
-    needsRuntime: ['请先接入 Codex 或更新运行文件。', 'Connect Codex or update the player first.'],
+    needsRuntime: ['无法启动内置播放器，请重试。', 'Could not start the built-in player. Try again.'],
     partial: ['部分渠道失败', 'Partial delivery'],
     audioError: ['铃声播放失败', 'Sound failed'],
     soundsCheck: ['音效文件', 'Sound files'],
     broken: ['缺少文件', 'Missing files'],
-    runtime: ['运行脚本', 'Runtime script']
+    runtime: ['可选接入脚本', 'Integration script']
 };
 
 let language;
@@ -209,9 +234,14 @@ let entries = [];
 let filter = 'all';
 let taskFilter = 'all';
 let activePreview;
+let taskTimer;
+let lastHistory;
+let openResult = 'openResult';
 const t = key => text[key][language === 'en' ? 1 : 0];
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
 const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
+const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
+    'monitor', 'flash', 'floating'];
 const clock = at => new Date(at).toLocaleTimeString(document.documentElement.lang,
     { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -359,9 +389,7 @@ function updateSounds(settings, scope) {
 }
 
 function updateRules(settings, diagnostics) {
-    for (const key of ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting']) {
-        byId(key).checked = settings[key] || false;
-    }
+    for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor');
     byId('focusWaitRule').hidden = !settings.focusQuiet;
     const mode = settings.mode || 'normal';
     byId('mode').value = mode;
@@ -422,6 +450,86 @@ function element(tag, className, value) {
     return node;
 }
 
+function elapsed(start, end) {
+    if (!start || !end) return '–';
+    const seconds = Math.max(0, Math.floor((end - start) / 1000));
+    const hours = Math.floor(seconds / 3600);
+    const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
+    if (hours) parts.unshift(hours);
+    return parts.map(part => String(part).padStart(2, '0')).join(':');
+}
+
+function updateTimers() {
+    const now = Date.now();
+    for (const timer of byId('history').querySelectorAll('[data-start]')) {
+        const value = elapsed(Number(timer.dataset.start), now);
+        if (timer.textContent !== value) timer.textContent = value;
+    }
+}
+
+function scheduleTimers() {
+    clearInterval(taskTimer);
+    if (document.hidden || byId('history').hidden || !byId('history').querySelector('[data-start]')) return;
+    updateTimers();
+    taskTimer = setInterval(updateTimers, 1000);
+}
+document.addEventListener('visibilitychange', scheduleTimers);
+
+const monitorLabels = { starting: 'starting', off: 'monitorOff', listening: 'listening', error: 'monitorError' };
+
+function taskAction(action, id) {
+    byId(openResult).textContent = '';
+    openResult = action === 'openTask' ? 'openLiveResult' : 'openResult';
+    send(action, { id });
+}
+
+function renderLive(tasks = [], monitor) {
+    const list = byId('liveTasks');
+    if (!tasks.length) {
+        const status = monitor?.status;
+        const idle = !status || status === 'listening';
+        const empty = element(idle ? 'p' : 'button', 'empty', idle ? t('noLive') : t(monitorLabels[status]));
+        if (!idle) empty.onclick = () => send('tab', { tab: 'check' });
+        list.replaceChildren(empty);
+        return;
+    }
+    // Preserve focus and scroll position as other sessions change.
+    const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
+    for (const [index, task] of tasks.entries()) {
+        let row = existing.get(task.id);
+        if (!row) {
+            row = document.createElement('button');
+            row.dataset.id = task.id;
+            row.append(element('strong', 'projectName', ''), element('span', 'taskStatus', ''),
+                element('span', 'elapsed', ''), element('span', 'arrow', '→'));
+            row.lastElementChild.setAttribute('aria-hidden', 'true');
+            row.onclick = () => taskAction('openTask', task.id);
+        }
+        existing.delete(task.id);
+        const [name, status, timer] = row.children;
+        row.className = 'liveTask ' + task.status;
+        row.classList.toggle('unread', !!task.unread);
+        name.textContent = task.project || t('unspecified');
+        row.title = t('openEntry') + ' · ' + name.textContent;
+        status.textContent = t(task.status);
+        if (['running', 'approval', 'question'].includes(task.status)) {
+            timer.dataset.start = task.startedAt;
+        } else {
+            delete timer.dataset.start;
+            timer.textContent = elapsed(task.startedAt, task.updatedAt);
+        }
+        if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    }
+    for (const row of existing.values()) row.remove();
+}
+
+function triggerLabel(entry) {
+    const trigger = entry.trigger || entry.source;
+    if (trigger === 'log') return t('logSource');
+    if (trigger === 'repeat') return t('repeat');
+    if (trigger === 'hook' || trigger === 'notify') return events[entry.event].hook;
+}
+
 function historyRow(entry, time, played, task = false) {
     const row = document.createElement('article');
     row.className = 'entry ' + entry.event;
@@ -429,7 +537,7 @@ function historyRow(entry, time, played, task = false) {
     info.className = 'entryInfo';
     info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', t(entry.event)));
     const source = { workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession' }[entry.source];
-    const details = [time, source && t(source)];
+    const details = [time, triggerLabel(entry), source && t(source)];
     if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
         details.push((entry.durationMs / 1000).toFixed(1) + ' ' + t('seconds'));
     }
@@ -440,10 +548,11 @@ function historyRow(entry, time, played, task = false) {
     if (task) {
         row.classList.toggle('unread', !!entry.unread);
         if (entry.pending) {
-            const minutes = Math.max(0, Math.floor((Date.now() - entry.at) / 60000));
-            const en = document.documentElement.lang === 'en';
-            const elapsed = minutes ? minutes + (en ? ' min' : ' 分钟') : (en ? '<1 min' : '不足 1 分钟');
-            info.append(element('span', 'pending', t('waiting') + ' · ' + elapsed));
+            const label = element('span', 'pending', t('waiting') + ' · ');
+            const timer = element('span', 'elapsed', elapsed(entry.at, Date.now()));
+            timer.dataset.start = entry.at;
+            label.append(timer);
+            info.append(label);
         }
         if (failed) info.append(element('span', 'failed', reason));
         const actions = document.createElement('div');
@@ -451,10 +560,7 @@ function historyRow(entry, time, played, task = false) {
         for (const action of ['read', 'openEntry']) {
             if (!entry.id || !(action === 'read' ? entry.unread : entry.canOpen)) continue;
             const button = element('button', action, t(action));
-            button.onclick = () => {
-                byId('openResult').textContent = '';
-                send(action, { id: entry.id });
-            };
+            button.onclick = () => taskAction(action, entry.id);
             actions.append(button);
         }
         if (actions.childElementCount) row.append(actions);
@@ -464,8 +570,10 @@ function historyRow(entry, time, played, task = false) {
     if (entry.channels) {
         const channels = document.createElement('div');
         channels.className = 'channels';
-        const states = { ok: 'channelOk', off: 'channelOff', error: 'channelError', pending: 'channelPending' };
-        for (const [key, label] of [['sound', 'soundLabel'], ['voice', 'voiceLabel'], ['desktop', 'cardLabel']]) {
+        const states = { ok: 'channelOk', off: 'channelOff', error: 'channelError', pending: 'channelPending', skipped: 'channelSkipped' };
+        const labels = { sound: 'soundLabel', voice: 'voiceLabel', desktop: 'cardLabel' };
+        if (entry.channels.flash) labels.flash = 'flashLabel';
+        for (const [key, label] of Object.entries(labels)) {
             const state = entry.channels[key];
             const result = t(states[state] || 'channelUnknown');
             channels.append(element('span', state === 'error' ? 'failed' : '', t(label) + ' · ' + result));
@@ -514,14 +622,23 @@ function renderHistory() {
     if (!log.childElementCount) log.textContent = t('empty');
 }
 
-function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
+function renderCheck({ connection, busy, trust, diagnostics, workspace, monitor }) {
+    const monitorStatus = byId('monitorStatus');
+    const status = monitor?.status || 'starting';
+    monitorStatus.textContent = t(monitorLabels[status]);
+    monitorStatus.classList.toggle('success', status === 'listening');
+    monitorStatus.classList.toggle('failed', status === 'error');
+    const logTime = monitor?.lastEvent ? t('monitorLast') + ' · ' + clock(monitor.lastEvent) : '';
+    byId('monitorDetails').textContent = status === 'error' ? t('monitorHelp') : logTime;
     const workspaceName = workspace?.name || workspace?.roots?.[0] || t('noFolder');
     byId('workspace').textContent = workspace ? [t('workspace'), workspaceName,
         t(workspace.focused ? 'foreground' : 'background')].join(' · ') : '';
     byId('workspace').title = workspace?.roots?.join('\n') || '';
     const results = byId('results');
     results.replaceChildren();
+    const approvalOnly = connection.optional || connection.approvalOnly;
     for (const [kind, { hook }] of Object.entries(events)) {
+        if (approvalOnly && kind !== 'approval') continue;
         let status = 'disconnected';
         if (connection[kind]) {
             if (!connection.script) status = 'missing';
@@ -532,16 +649,18 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
             else status = 'review';
         }
         const ok = ['installed', 'trusted'].includes(status);
-        appendRow(results, [t(kind), hook, t(status)], ok ? 'ok' : 'warning');
+        appendRow(results, [t(kind), hook, t(status)], ok ? 'ok' : connection.optional ? '' : 'warning');
     }
     const needsTrust = !busy && ['approval', 'question'].some(k => connection[k] && trust[k] !== 'trusted');
-    byId('notice').textContent = [connection.issue, needsTrust && t('trustHint')].filter(Boolean).join('\n');
-    byId('install').hidden = !connection.issue;
-    byId('install').textContent = t(connection.needsUpdate ? 'update' : 'install');
+    byId('notice').textContent = [connection.issue, connection.optional && t('approvalHint'),
+        needsTrust && t('trustHint')].filter(Boolean).join('\n');
+    byId('install').hidden = !connection.issue && !connection.optional;
+    byId('install').textContent = t(connection.needsUpdate ? 'update' : approvalOnly ? 'installApproval' : 'install');
     byId('uninstall').hidden = !connection.managed;
+    byId('uninstall').textContent = t(approvalOnly ? 'removeApproval' : 'uninstall');
     byId('refresh').disabled = busy;
     byId('refresh').textContent = t(busy ? 'checking' : 'refresh');
-    byId('diagnostics').hidden = !diagnostics && !connection.runtimeScript;
+    byId('diagnostics').hidden = false;
     const env = byId('environment');
     env.replaceChildren();
     if (diagnostics) {
@@ -553,7 +672,7 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
         appendRow(env, [t('output'), t(diagnostics.output ? 'available' : 'unavailable')], diagnostics.output ? 'ok' : 'warning');
         appendRow(env, [t('queue'), String(diagnostics.queue ?? 0)], '');
         const { lastEvent, lastError } = diagnostics;
-        const eventLabel = lastEvent && [clock(lastEvent.at), lastEvent.project, t(lastEvent.event)].filter(Boolean).join(' · ');
+        const eventLabel = lastEvent && [clock(lastEvent.at), lastEvent.project, t(lastEvent.event), triggerLabel(lastEvent)].filter(Boolean).join(' · ');
         const errorLabel = lastError && [clock(lastError.at), Object.hasOwn(text, lastError.reason) ? t(lastError.reason) : lastError.reason].join(' · ');
         appendRow(env, [t('lastEvent'), eventLabel || t('none')], 'details');
         appendRow(env, [t('lastError'), errorLabel || t('none')], lastError ? 'details warning' : 'details');
@@ -564,7 +683,7 @@ function renderCheck({ connection, busy, trust, diagnostics, workspace }) {
 
 window.addEventListener('message', ({ data }) => {
     if (data.type === 'testResult' && data.result === 'openFailed') {
-        byId('openResult').textContent = t('openFailed');
+        byId(openResult).textContent = t('openFailed');
         return;
     }
     if (data.type === 'testResult') {
@@ -594,20 +713,27 @@ window.addEventListener('message', ({ data }) => {
     }
     const muted = settings.muteUntil > Date.now();
     const mode = settings.mode || 'normal';
+    const monitorIssue = data.monitor?.status === 'error' || (data.monitor?.status === 'off' && data.connection.optional);
+    const issue = monitorIssue ? monitorLabels[data.monitor.status] : data.connection.issue && 'setup';
     byId('enabled').checked = settings.enabled;
     byId('state').textContent = !settings.enabled ? t('off') :
-        muted ? t('until') + ' ' + clock(settings.muteUntil) : data.connection.issue ? t('setup') :
+        muted ? t('until') + ' ' + clock(settings.muteUntil) : issue ? t(issue) :
         mode === 'normal' ? t('on') : t(mode + 'Mode');
-    byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !data.connection.issue);
+    byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !issue);
+    byId('setupApproval').hidden = !data.connection.optional;
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
     updateSounds(settings, scope);
     updateRules(settings, data.diagnostics);
     if (tab === 'check') renderCheck(data);
     if (tab === 'history') {
+        renderLive(data.tasks, data.monitor);
         entries = data.entries;
-        renderHistory();
+        const revision = language + JSON.stringify(entries);
+        if (revision !== lastHistory) renderHistory();
+        lastHistory = revision;
     }
+    scheduleTimers();
     if (pendingTest && !pendingEdits.size) {
         send('testChannel', pendingTest);
         pendingTest = undefined;
@@ -648,11 +774,11 @@ for (const button of document.querySelectorAll('[data-task]')) {
     button.onclick = () => {
         taskFilter = button.dataset.task;
         renderHistory();
+        scheduleTimers();
     };
 }
-for (const field of ['language', 'voice', 'desktop', 'focusQuiet', 'minSeconds', 'repeatSeconds',
-    'mode', 'focusWait', 'followDnd', 'mergeComplete', 'quietStart', 'quietEnd',
-    'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardWidth', 'cardSeconds', 'keepWaiting', 'showSummary']) {
+for (const field of [...switches, 'language', 'minSeconds', 'repeatSeconds', 'mode', 'quietStart', 'quietEnd',
+    'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardWidth', 'cardSeconds']) {
     const control = byId(field);
     if (control.type === 'range') control.oninput = () => updateVoiceLevel(control);
     control.onchange = () => {
@@ -673,5 +799,6 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 byId('theme').onchange = event => send('theme', { value: event.target.value });
 byId('refresh').onclick = () => send('check');
+byId('setupApproval').onclick = () => send('tab', { tab: 'check' });
 for (const id of ['reset', 'install', 'uninstall', 'clear', 'readAll', 'import', 'export', 'exportDiagnostics']) byId(id).onclick = () => send(id);
 send('ready');

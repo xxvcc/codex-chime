@@ -15,6 +15,7 @@ const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'
 
 const { trackWorkspace } = require('./workspace');
 const { logService } = require('./log-service');
+const { shareTasks } = require('./live');
 const { inspectAudio, diagnosticReport } = require('./diagnostics');
 
 function translatedIssue(message, language) {
@@ -110,6 +111,8 @@ function activate(context) {
         connection: () => connection, changed: refresh, includeSummary: () => settings?.showSummary
     });
     let live;
+    const shared = shareTasks(directory);
+    let snapshot;
 
     function refresh() {
         try {
@@ -123,7 +126,9 @@ function activate(context) {
         }
         live = service.sync(settings.monitor);
         const muted = settings.muteUntil > Date.now() || settings.mode === 'silent';
-        const entries = history(directory);
+        const references = new Map();
+        const entries = history(directory, references);
+        snapshot = shared.sync(live, settings, entries, references);
         pending = entries.filter(item => item.pending).length;
         status.command = pending ? 'codexChime.history' : 'codexChime.open';
         const icon = !settings.enabled || muted ? 'bell-slash' : connection.issue ? 'warning' : 'bell';
@@ -139,7 +144,7 @@ function activate(context) {
         panel.webview.postMessage({
             type: 'state', settings, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
-            monitor: live.monitor, diagnostics, entries: activeTab === 'history' ? entries : []
+            monitor: snapshot.monitor, tasks: snapshot.tasks, diagnostics, entries: activeTab === 'history' ? entries : []
         });
     }
 
@@ -312,9 +317,10 @@ function activate(context) {
             case 'readAll':
                 for (const item of history(directory)) if (item.unread) markRead(directory, item.id);
                 return refresh();
+            case 'openTask':
             case 'openEntry': {
-                const ref = reference(directory, message.id);
-                if (!ref?.route || !await workspace.open(ref.route)) {
+                const route = message.type === 'openTask' ? snapshot.routes[message.id] : reference(directory, message.id)?.route;
+                if (!route || !await workspace.open(route)) {
                     panel?.webview.postMessage({ type: 'testResult', result: 'openFailed' });
                 }
                 return;
@@ -357,7 +363,7 @@ function activate(context) {
                 await diagnose();
                 const report = diagnosticReport({
                     version: context.extension.packageJSON.version, connection, trust,
-                    diagnostics, settings, workspace: workspace.current()
+                    diagnostics, settings, workspace: workspace.current(), monitor: snapshot.monitor
                 });
                 await vscode.workspace.fs.writeFile(file, Buffer.from(JSON.stringify(report, null, 2) + '\n'));
                 return;
@@ -412,7 +418,10 @@ function activate(context) {
             if (!diagnostics) { diagnostics = info; refresh(); }
         }).catch(() => {});
     }
-    const files = ['settings.json', 'history.jsonl', 'receipts'].map(file => path.join(directory, file));
+    const files = ['settings.json', 'history.jsonl', 'receipts', 'workspaces'].map(file => path.join(directory, file));
+    const stateFile = path.join(directory, 'live.json');
+    const readPeer = () => { if (!live?.leader) refresh(); };
+    fs.watchFile(stateFile, { persistent: false, interval: 600 }, readPeer);
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);
     const timer = setInterval(() => {
@@ -433,6 +442,7 @@ function activate(context) {
     }, 5000);
     context.subscriptions.push(
         status,
+        shared,
         service,
         vscode.commands.registerCommand('codexChime.open', () => open()),
         vscode.commands.registerCommand('codexChime.rules', () => open('rules')),
@@ -444,6 +454,7 @@ function activate(context) {
         }),
         { dispose() {
             for (const file of files) fs.unwatchFile(file, reload);
+            fs.unwatchFile(stateFile, readPeer);
             clearInterval(timer);
             panel?.dispose();
         } }
