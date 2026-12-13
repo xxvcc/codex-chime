@@ -5,7 +5,7 @@ const { promisify } = require('node:util');
 const { builtins, history, signals, validPolicy } = require('./settings');
 
 const failures = ['error', 'partial', 'audioError', 'expired'];
-const trustStates = ['trusted', 'untrusted', 'modified', 'disabled'];
+const { trustStates } = require('./hooks');
 
 // Query the default render endpoint without opening it or returning its device ID.
 const audioProbe = `

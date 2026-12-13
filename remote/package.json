@@ -3,7 +3,7 @@
   "displayName": "Codex Chime Remote · 远程采集器",
   "description": "Send scoped Codex events from Linux Remote-SSH workspaces to Codex Chime on Windows.",
   "publisher": "Longlan",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/xxvcc/codex-chime#readme",

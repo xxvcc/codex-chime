@@ -99,11 +99,11 @@ async function replay({ scenario, settings, scope, connection = {}, trust = {}, 
     }
     if (scenario === 'approval') {
         if (settings.approvalDelay) result.push(settings.approvalDelay + tr(' 秒后复核', ' sec before recheck'));
-        if (!connection.approval || trust.approval !== 'trusted') {
+        if (!connection.approval || !['trusted', 'managed'].includes(trust.approval)) {
             result.push(tr('实际接收需确认审批 Hook 已受信任', 'Check approval hook trust for live events'));
         }
     } else if (monitor.status !== 'listening') {
-        const fallback = scenario === 'question' ? trust.question === 'trusted' : scenario !== 'failed' && connection.complete;
+        const fallback = scenario === 'question' ? ['trusted', 'managed'].includes(trust.question) : scenario !== 'failed' && connection.complete;
         if (!fallback) result.push(tr('请核对会话监听状态', 'Check session monitoring for live events'));
     }
     return result.join(' · ');

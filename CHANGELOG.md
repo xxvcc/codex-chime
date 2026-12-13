@@ -1,5 +1,11 @@
 # Codex Chime 更新日志
 
+## 1.2.1 预览版 · 2026-12-13
+
+- 在接入检查中标明 Linux 的等待回复提醒来自会话日志。Windows 开启自动监听后，已有的 `PreToolUse` 作为备用。
+- 修复 SSH 窗口中本机 Hook 信任检测失败的问题。接入检查分别调用 Windows 和 Linux 上 Codex 的 `hooks/list`，远端只回传查询状态。
+- 区分查询失败、待信任和曾收到审批事件。远端信任查询需要两端都升级到 1.2.1，审批 Hook 仍需用户在远端 Codex 中审核并信任。1.2.0 采集器仍可发送完成、提问和失败提醒。
+
 ## 1.2.0 预览版 · 2026-12-13
 
 - Windows 主扩展搭配 Codex Chime Remote 从 Linux Remote-SSH 接收主任务完成、结构化提问和失败提醒。审批按需在远端接入并信任 PermissionRequest。

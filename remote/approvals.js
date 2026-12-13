@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { parse } = require('smol-toml');
 const { digest, uuid, readFile, save } = require('./storage');
+const { queryHooks } = require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
 
 const observer = fs.readFileSync(path.join(__dirname, 'approval.py'), 'utf8');
 const marker = '# Codex Chime Remote · PermissionRequest';
@@ -37,8 +38,8 @@ function hookState(directory, python = pythonPath()) {
         (data.hooks !== undefined && (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)))) {
         throw new Error('Invalid hooks configuration');
     }
-    const owned = group => group.hooks?.some(hook => hook.type === 'command' &&
-        hook.command?.endsWith(' -I ' + quote(script)));
+    const matches = value => value?.endsWith(' -I ' + quote(script));
+    const owned = group => group.hooks?.some(hook => hook.type === 'command' && matches(hook.command));
     const jsonGroup = entries.find(owned);
     const tomlGroup = config.hooks?.PermissionRequest?.find(owned);
     const installed = !!(tomlGroup || jsonGroup);
@@ -103,7 +104,15 @@ function hookState(directory, python = pythonPath()) {
             fs.unlinkSync(lock);
         }
     }
-    return { installed, status, file, change };
+    async function checkTrust(executable, cwd) {
+        if (status !== 'installed') return;
+        const result = await queryHooks(executable, path.dirname(directory), cwd, hook => {
+            if (hook.sourcePath && hook.sourcePath !== file) return;
+            if (hook.eventName === 'permissionRequest' && matches(hook.command)) return 'approval';
+        });
+        return result.approval || result.reason || 'hookNotFound';
+    }
+    return { installed, status, file, change, checkTrust };
 }
 
 function matches(request, tool) {

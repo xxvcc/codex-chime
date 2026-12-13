@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
+const { trustStates } = require('./hooks');
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const rootId = /^[\da-f]{32,64}$/;
@@ -115,6 +116,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
     let revision = 0;
     let retryAt = 0;
     let busy = false;
+    let inspectTrust = false;
 
     function register(active) {
         updateWindow(active ? { sourceId: channel.sourceId, hostLabel: state.host,
@@ -152,7 +154,29 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         state.reason = /^[a-zA-Z]{1,32}$/.test(message.reason || '') ? message.reason : '';
         if (['off', 'installed', 'verified', 'unavailable', 'unknown'].includes(message.approval)) {
             state.approval = message.approval;
+            if (!['installed', 'verified'].includes(state.approval)) state.approvalTrust = undefined;
+            else if (channel && inspectTrust && !state.approvalTrust) void checkTrust();
         }
+    }
+
+    async function checkTrust() {
+        inspectTrust = true;
+        if (!channel?.supportsHookTrust || !['installed', 'verified'].includes(state.approval)) return;
+        const active = channel;
+        const request = ++active.trustRequest;
+        state.approvalTrust = 'checking';
+        changed();
+        let trust = 'hookQueryFailed';
+        try {
+            const reply = await timed(vscode.commands.executeCommand('codexChimeRemote.manage',
+                { token: active.token, action: 'checkTrust' }), 12000);
+            if (reply?.ok && [...trustStates, 'codexMissing', 'hookTimeout', 'hookNotFound'].includes(reply.trust)) {
+                trust = reply.trust;
+            }
+        } catch { /* The remote host may have disconnected during the check. */ }
+        if (channel !== active || active.trustRequest !== request || disposed || !state.approvalTrust) return;
+        state.approvalTrust = trust;
+        changed();
     }
 
     async function connect() {
@@ -160,6 +184,8 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         const started = Date.now();
         busy = true;
         channel = undefined;
+        state.approvalTrust = undefined;
+        state.approval = 'unknown';
         register(false);
         state.status = enabled ? 'starting' : 'off';
         const token = randomUUID();
@@ -182,8 +208,10 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             if (state.status === 'error' && !result.sourceId) return;
             check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
                 result.roots.every(key => rootId.test(key)));
-            channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1 };
+            channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
+                supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
             register(true);
+            if (inspectTrust) void checkTrust();
         } catch {
             if (id === revision && enabled) state.status = state.lastHeartbeat ? 'offline' : 'missing';
         } finally {
@@ -210,6 +238,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
 
     return {
         state,
+        checkTrust,
         sync(value) {
             const active = value && vscode.workspace.isTrusted;
             if (enabled === active) return;

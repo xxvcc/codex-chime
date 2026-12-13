@@ -288,7 +288,9 @@ const text = {
     repairRemoteHook: ['检查并修复远端审批接入', 'Check and repair remote approval hook'],
     removeRemoteHook: ['撤销远端审批接入', 'Remove remote approval hook'],
     hookVerified: ['已收到审批事件', 'Approval event received'],
-    hookInstalled: ['已配置，需确认信任', 'Configured, check trust'],
+    hookInstalled: ['已配置', 'Configured'],
+    remoteOldTrust: ['更新远端采集器至 1.2.1 或更高版本可检测信任状态。', 'Update the remote collector to 1.2.1 or later to check hook trust.'],
+    remoteQueryFailed: ['暂时无法读取远端 Hook 状态，请检查远端 Codex 后重新检测。', 'Check Codex on the remote host and retry the hook check.'],
     remoteTrust: ['在此主机用同一用户打开 Codex 的 /hooks，核对并信任 Chime 的 PermissionRequest。', 'On this host, open /hooks in Codex as the same user to review and trust Chime’s PermissionRequest hook.'],
     hookRequires: ['可选接入，需要远端 Python 3 和可信的 PermissionRequest。', 'Optional. Requires Python 3 and a trusted PermissionRequest hook on the host.'],
     heartbeat: ['最近心跳', 'Last heartbeat'],
@@ -306,7 +308,8 @@ const text = {
     storage: ['远端采集器无法保存状态，请检查目录权限和可用空间。', 'Check the collector’s storage permissions and free space on the host.'],
     python: ['请在远端安装 Python 3 以使用审批提醒。', 'Install Python 3 on the host for approval alerts.'],
     overload: ['事件积压，正在等待重新同步。', 'Waiting for the event backlog to sync.'],
-    remoteLog: ['完成、提问与终止失败', 'Completion, questions and terminal errors'],
+    remoteLog: ['任务完成与终止失败', 'Completion and terminal errors'],
+    sessionLog: ['会话日志', 'Session logs'],
     remoteLogHint: ['检查远端 CODEX_HOME，与运行 Codex 的用户和会话目录保持一致。', 'Check that CODEX_HOME matches the user and sessions directory used by remote Codex.'],
     remoteCodexMissing: ['远端未检测到 Codex 扩展。', 'Codex extension undetected on the remote host.'],
     remoteOffline: ['请重新连接 SSH 后检测。离线任务保留上次状态。', 'Reconnect to SSH and check again. Offline tasks keep their last known state.'],
@@ -319,6 +322,8 @@ const text = {
     monitorHelp: ['请检查会话日志读取权限，并在下方测试提醒。', 'Check read access to the session logs and test alerts below.'],
     monitorLast: ['最近的日志事件', 'Last log event'],
     enhancements: ['可选接入', 'Optional integration'],
+    localEnhancements: ['本机可选接入 · Windows', 'Local integrations · Windows'],
+    questionBackup: ['等待回复（备用）', 'Question (backup)'],
     approvalHint: ['审批提醒需要接入并信任 PermissionRequest。', 'Approval alerts require a trusted PermissionRequest hook.'],
     installApproval: ['接入审批提醒', 'Add approval alerts'],
     removeApproval: ['撤销审批提醒接入', 'Remove approval hook'],
@@ -329,12 +334,17 @@ const text = {
     missing: ['缺少运行文件', 'Missing files'],
     installed: ['已接入', 'Connected'],
     notConnected: ['未接入', 'Not connected'],
-    review: ['需核对信任', 'Review trust'],
+    review: ['状态未知', 'Unknown'],
+    hookNotFound: ['Codex 返回的本机 Hook 列表中未找到对应命令。', 'The matching command was missing from the local Codex hook list.'],
+    codexMissing: ['找不到本机 Codex 程序，请检查 Windows 上的 Codex 扩展。', 'Local Codex executable unavailable. Check the Codex extension on Windows.'],
+    hookTimeout: ['本机 Codex 检测超时，请稍后重试。', 'Local Codex timed out. Try again later.'],
+    hookQueryFailed: ['暂时无法读取本机 Codex 的 Hook 状态，请稍后重试。', 'Could not query the local Codex hook status. Try again later.'],
     untrusted: ['待信任', 'Awaiting trust'],
     modified: ['待重新信任', 'Review changes'],
     trusted: ['已信任', 'Trusted'],
+    managed: ['由管理员管理', 'Managed'],
     hookOff: ['已停用', 'Disabled'],
-    trustHint: ['请在 Codex 的「设置 → Hooks」中核对并信任本扩展的命令。', 'Review and trust the Chime commands in Codex under Settings → Hooks.'],
+    trustHint: ['请在 Windows 本机 Codex 的「设置 → Hooks」中核对并信任本扩展的命令。', 'Review and trust the Chime commands in local Windows Codex under Settings → Hooks.'],
     update: ['更新运行文件', 'Update runtime'],
     install: ['补齐接入', 'Repair integration'],
     uninstall: ['撤销接入', 'Disconnect'],
@@ -1023,9 +1033,15 @@ const remoteApprovals = {
 };
 const remoteButton = action => document.querySelector('[data-remote="' + action + '"]');
 
+function hookLabel(status) {
+    if (status === 'disabled') return 'hookOff';
+    return ['trusted', 'managed', 'untrusted', 'modified', 'checking'].includes(status) ? status : 'review';
+}
+
 function renderRemote(remote) {
     byId('remote').hidden = !remote;
     byId('integrationTitle').textContent = t(remote ? 'localConnection' : 'connection');
+    byId('enhancements').textContent = t(remote ? 'localEnhancements' : 'enhancements');
     if (!remote) return;
     byId('remoteTitle').textContent = remote.host || 'Remote-SSH';
     const { status, reason, approval } = remote;
@@ -1055,13 +1071,21 @@ function renderRemote(remote) {
         if (remote.lastRead) details.push(t('monitorRead') + ' ' + clock(remote.lastRead));
         if (remote.lastParsed) details.push(t('monitorParsed') + ' ' + clock(remote.lastParsed));
         appendRow(events, [t('remoteLog'), details.join(' · ') || t(remoteLabels[status])], '');
+        appendRow(events, [t('question'), t('sessionLog') + ' · ' + t(remoteLabels[status])], '');
     }
     byId('remoteHooks').hidden = !active;
     const hook = byId('remoteHookStatus');
-    hook.textContent = t(remoteApprovals[approval] || 'review');
-    hook.classList.toggle('success', approval === 'verified');
     const installed = approval === 'installed' || approval === 'verified';
-    byId('remoteHookHint').textContent = approval === 'verified' ? '' : t(installed ? 'remoteTrust' : 'hookRequires');
+    const label = remote.approvalTrust ? hookLabel(remote.approvalTrust) : remoteApprovals[approval] || 'review';
+    hook.textContent = t(label);
+    hook.classList.toggle('success', ['trusted', 'managed', 'hookVerified'].includes(label));
+    const hints = [];
+    if (!installed) hints.push(t('hookRequires'));
+    else if (!remote.approvalTrust) hints.push(t('remoteOldTrust'));
+    else if (label === 'review') hints.push(t('remoteQueryFailed'));
+    else if (['untrusted', 'modified'].includes(label)) hints.push(t('remoteTrust'));
+    if (remote.approvalTrust && approval === 'verified') hints.push(t('hookVerified'));
+    byId('remoteHookHint').textContent = hints.join(' ');
     remoteButton('installHook').hidden = approval !== 'off' && approval !== 'unknown';
     remoteButton('installHook').textContent = t(approval === 'unknown' ? 'repairRemoteHook' : 'addRemoteHook');
     remoteButton('removeHook').hidden = !installed && approval !== 'unknown';
@@ -1096,17 +1120,18 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
             if (!connection.script) status = 'missing';
             else if (kind === 'complete') status = 'installed';
             else if (busy) status = 'checking';
-            else if (trust[kind] === 'disabled') status = 'hookOff';
-            else if (['trusted', 'untrusted', 'modified'].includes(trust[kind])) status = trust[kind];
-            else status = 'review';
+            else status = hookLabel(trust[kind]);
         }
-        const ok = ['installed', 'trusted'].includes(status);
-        appendRow(results, [t(kind), hook, t(status)], ok ? 'ok' : connection.optional ? '' : 'warning');
+        const ok = ['installed', 'trusted', 'managed'].includes(status);
+        const label = kind === 'question' && settings.monitor ? 'questionBackup' : kind;
+        appendRow(results, [t(label), hook, t(status)], ok ? 'ok' : connection.optional ? '' : 'warning');
     }
-    const needsTrust = !busy && ['approval', 'question'].some(k => connection[k] && trust[k] !== 'trusted');
+    const labels = !busy && connection.script ? ['approval', 'question']
+        .filter(kind => connection[kind]).map(kind => hookLabel(trust[kind])) : [];
+    const needsTrust = labels.includes('untrusted') || labels.includes('modified');
     byId('notice').textContent = [settings?.invalidProjectCount && t('invalidProjects') + ' (' + settings.invalidProjectCount + ')',
         connection.issue, connection.optional && t('approvalHint'),
-        needsTrust && t('trustHint')].filter(Boolean).join('\n');
+        needsTrust && t('trustHint'), labels.includes('review') && t(trust.reason || 'hookNotFound')].filter(Boolean).join('\n');
     byId('install').hidden = !connection.issue && !connection.optional;
     byId('install').textContent = t(connection.needsUpdate ? 'update' : approvalOnly ? 'installApproval' : 'install');
     byId('uninstall').hidden = !connection.managed;

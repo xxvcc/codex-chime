@@ -4,9 +4,9 @@
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.2.0 preview · Remote-SSH
+## 1.2.1 preview · Remote-SSH
 
-Use the main extension on Windows and add the companion to each Linux host you connect to over Remote-SSH. Both VSIX files are also available in the [GitHub preview](https://github.com/xxvcc/codex-chime/releases/tag/v1.2.0-preview.1).
+Use the main extension on Windows and add the companion to each Linux host you connect to over Remote-SSH. Linux detects questions from session logs. The optional `PreToolUse` hook listed under Windows applies to local tasks. Both VSIX files are also available in the [GitHub preview](https://github.com/xxvcc/codex-chime/releases/tag/v1.2.1-preview.1).
 
 1. On Windows, search for `@id:Longlan.codex-chime` in the Extensions view, select **Switch to Pre-Release Version** or **Install Pre-Release Version**, then reload the window.
 2. Connect to Linux using Remote-SSH, open a trusted project and search for `@id:Longlan.codex-chime-remote`. Install the [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) preview on **SSH: hostname**. For offline setup, use **Install from VSIX** on each side.
@@ -16,6 +16,8 @@ Use the main extension on Windows and add the companion to each Linux host you c
 The collector parses logs on Linux and sends events for projects inside the current window’s workspace roots. Monitoring covers completion, structured questions and terminal failures recorded by Codex. Windows handles chimes, speech and cards. In **Tasks**, filter by host or group by project to distinguish projects with the same name on different hosts. Opening a remote task targets the matching SSH window and requires a compatible Codex editor.
 
 **Optional remote approval alerts** require Python 3 on the host. Choose **Setup → Add remote approval hook** and confirm. The collector backs up any existing configuration before editing it. Open `/hooks` in remote Codex under the same Linux user and Codex home, then review and trust Chime’s `PermissionRequest` hook. Automatic review can also trigger an alert. Before uninstalling the collector, choose **Remove remote approval hook** in that SSH window.
+
+**Hook trust checks** use Codex’s `hooks/list` separately on Windows and Linux. The collector returns only the status for this check. **Awaiting trust** means Codex needs you to review the command. If the check fails, trust is unknown. Verify it in `/hooks` on the corresponding host. **Approval event received** records a past request only. Upgrade both extensions to 1.2.1 to check remote trust. The 1.2.0 collector still sends completion, question and failure alerts.
 
 Keep the SSH window connected for live alerts. During a disconnect, task state can become stale. Recovery uses available logs and a short retry queue. Some approval prompts and errors only exist while Codex is running. See [Privacy](PRIVACY.md) for data handling and cleanup.
 
@@ -107,7 +109,7 @@ The status bar separately counts running conversations and pending requests. One
 
 ![Tasks with sample conversations grouped by project and pending requests in the Chinese interface](docs/tasks.png)
 
-Click a live task name or **Open conversation** to look up its VS Code window again. For local tasks, if Chime cannot identify that window, it opens the conversation in a Codex tab in the current window and keeps the original project name. This requires a compatible Codex editor. The 1.2.0 preview also looks up the conversation again when you click a desktop card.
+Click a live task name or **Open conversation** to look up its VS Code window again. For local tasks, if Chime cannot identify that window, it opens the conversation in a Codex tab in the current window and keeps the original project name. This requires a compatible Codex editor. The preview also looks up the conversation again when you click a desktop card.
 
 **Tasks → Floating panel** and **Rules → Flash the taskbar** are off by default. Drag the title bar to move the panel or collapse it to see counts only. The top menu offers a waiting filter, project groups, opacity, edge snapping, folding after five seconds away and hiding read completions after a minute.
 

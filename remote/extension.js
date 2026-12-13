@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const { createCollector } = require('./collector');
 const { hookState } = require('./approvals');
 const { uuid } = require('./storage');
+const { bundledCodex } = require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
 
 function codexHome() {
     const override = vscode.workspace.getConfiguration('codexChimeRemote').get('codexHome');
@@ -42,7 +43,7 @@ function activate(context) {
                 codex: !!vscode.extensions.getExtension('openai.chatgpt'),
                 send: message => vscode.commands.executeCommand('codexChime.receiveRemote', message)
             });
-            return collector.handshake();
+            return { ...collector.handshake(), supportsHookTrust: true };
         } catch (error) {
             return { protocol: 1, status: 'error', reason: error.code === 'EACCES' ? 'permission' : 'storage' };
         }
@@ -56,6 +57,14 @@ function activate(context) {
         if (request.action === 'test') {
             current.heartbeat();
             return { ok: true };
+        }
+        if (request.action === 'checkTrust') {
+            const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.path;
+            if (!cwd) return { ok: false, reason: 'noWorkspace' };
+            const codex = vscode.extensions.getExtension('openai.chatgpt');
+            const state = hookState(current.directory);
+            const trust = await state.checkTrust(bundledCodex(codex?.extensionPath), cwd);
+            return { ok: current === collector, trust };
         }
         const remove = request.action === 'removeHook';
         if (!remove && request.action !== 'installHook') return { ok: false, reason: 'unsupported' };

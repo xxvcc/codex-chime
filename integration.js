@@ -6,6 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { parse } = require('smol-toml');
 const { extraSignals } = require('./settings');
+const { localCodex, queryHooks } = require('./hooks');
 
 const player = 'codex-sound.ps1';
 const assets = [
@@ -55,6 +56,12 @@ function targets(argv) {
     return { callback: argv };
 }
 
+function matchesCommand(command, name, script) {
+    const file = command.match(/-File\s+"?([^"]+?\.ps1)"?\s+(PermissionRequest|Question)\s*$/i);
+    return !!file && path.resolve(file[1]).toLowerCase() === path.resolve(script).toLowerCase()
+        && (name === 'question' || file[2].toLowerCase() === 'permissionrequest');
+}
+
 function installedHooks(config, name, script) {
     const groups = config.hooks?.[hookNames[name]] ?? [];
     if (!Array.isArray(groups)) throw new Error('请检查 config.toml 的 Hooks 格式。');
@@ -63,10 +70,19 @@ function installedHooks(config, name, script) {
         const matches = name === 'approval' ? ['', '*', '.*'].includes(matcher) : matcher === questions;
         return matches && group.hooks?.some(hook => {
             const command = hook.command_windows || hook.commandWindows || hook.command || '';
-            const file = command.match(/-File\s+"?([^"]+?\.ps1)"?\s+(PermissionRequest|Question)\s*$/i);
-            return hook.type === 'command' && file && path.resolve(file[1]) === script
-                && (name === 'question' || file[2] === 'PermissionRequest');
+            return hook.type === 'command' && matchesCommand(command, name, script);
         });
+    });
+}
+
+async function checkTrust(codex, extensionPath, home, connection) {
+    if (!connection.script || !(connection.approval || connection.question)) return {};
+    const executable = localCodex(codex, extensionPath);
+    const file = path.resolve(home, 'config.toml').toLowerCase();
+    return queryHooks(executable, home, home, hook => {
+        if (hook.sourcePath && path.resolve(hook.sourcePath).toLowerCase() !== file) return;
+        const kind = { preToolUse: 'question', permissionRequest: 'approval' }[hook.eventName];
+        if (kind && connection[kind] && matchesCommand(hook.command, kind, connection.script)) return kind;
     });
 }
 
@@ -305,4 +321,4 @@ function uninstall(home) {
     return inspect(home);
 }
 
-module.exports = { inspect, install, uninstall };
+module.exports = { inspect, install, uninstall, checkTrust };

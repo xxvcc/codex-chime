@@ -16,7 +16,7 @@ function setup(t) {
     const threadId = randomUUID();
     const turnId = randomUUID();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-    async function connect(sourceId, host) {
+    async function connect(sourceId, host, checkTrust) {
         const windowId = randomUUID();
         const noop = { dispose() {} };
         let token;
@@ -32,9 +32,15 @@ function setup(t) {
             commands: {
                 registerCommand(name, handler) { receive = handler; return noop; },
                 async executeCommand(name, request) {
+                    if (name === 'codexChimeRemote.manage') {
+                        assert.equal(request.action, 'checkTrust');
+                        assert.equal(request.token, token);
+                        return { ok: true, trust: await checkTrust() };
+                    }
                     assert.equal(name, 'codexChimeRemote.connect');
                     token = request.token;
-                    return { sourceId, roots: [projectKey], protocol: 1, version: '1.2.0', status: 'waiting' };
+                    return { sourceId, roots: [projectKey], protocol: 1, version: '1.2.0', status: 'waiting',
+                        approval: 'installed', supportsHookTrust: !!checkTrust };
                 }
             }
         };
@@ -49,10 +55,36 @@ function setup(t) {
             startedAt: now - 20000, updatedAt: now, cwd: 'hidden', title: 'hidden' };
         const message = { protocol: 1, seq: 1, token, now, sourceId, status: 'listening',
             events: [{ ...row, kind: 'complete', summary: 'hidden' }], tasks: [row] };
-        return { message, receive, owner, row };
+        return { message, receive, owner, row, client };
     }
     return { dir, connect, threadId };
 }
+
+test('remote trust is independent of received approvals and drops stale and unexpected replies', async t => {
+    const { connect } = setup(t);
+    const legacy = await connect(randomUUID(), 'old');
+    await legacy.client.checkTrust();
+    assert.equal(legacy.client.state.approvalTrust, undefined);
+    let reply = 'trusted';
+    const { client, receive, message } = await connect(randomUUID(), 'new', () => reply);
+    await client.checkTrust();
+    assert.equal(client.state.approvalTrust, 'trusted');
+    receive({ ...message, approval: 'verified' });
+    assert.equal(client.state.approvalTrust, 'trusted');
+    reply = 'unknown-private-content';
+    await client.checkTrust();
+    assert.equal(client.state.approvalTrust, 'hookQueryFailed');
+    let finish;
+    reply = new Promise(resolve => { finish = resolve; });
+    const pending = client.checkTrust();
+    reply = 'modified';
+    await client.checkTrust();
+    finish('trusted');
+    await pending;
+    assert.equal(client.state.approvalTrust, 'modified');
+    receive({ ...message, seq: 2, approval: 'off' });
+    assert.equal(client.state.approvalTrust, undefined);
+});
 
 test('only registered sources and roots reach the inbox and metadata is allowlisted', async t => {
     const { connect, dir } = setup(t);

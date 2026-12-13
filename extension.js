@@ -5,7 +5,6 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const integration = require('./integration');
-const { checkHooks } = require('./hooks');
 const { replay } = require('./replay');
 const { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave,
     signals, validPolicy, themes, builtins } = require('./settings');
@@ -212,10 +211,12 @@ function activate(context) {
         trust = {};
         busy = true;
         refresh();
+        void remote.checkTrust?.();
         const codex = vscode.extensions.getExtension('openai.chatgpt');
-        const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
-        const executable = codex && path.join(codex.extensionPath, 'bin', 'windows-' + arch, 'codex.exe');
-        const [checked, audio] = await Promise.all([checkHooks(executable, home, connection.script), inspectAudio(settings, directory, powershell)]);
+        const [checked, audio] = await Promise.all([
+            integration.checkTrust(codex, context.extensionPath, home, connection),
+            inspectAudio(settings, directory, powershell)
+        ]);
         if (id !== request) return;
         trust = checked;
         diagnostics = audio;
