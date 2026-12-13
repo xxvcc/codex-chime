@@ -153,17 +153,26 @@ async function readHeader(handle, size) {
 }
 
 // Rebuild the latest state without replaying an entire multi-GB transcript.
-// Read through a prior start too, so a new turn can answer a pending prompt.
+// Include earlier turns when a new turn may be answering a pending prompt.
 async function snapshotStart(handle, first, size) {
     let offset = size;
-    let starts = 0;
-    while (offset > first && size - offset < 8 * 1024 * 1024 && starts < 2) {
+    let foundStart = false;
+    let foundNewPrompt = false;
+    while (offset > first && size - offset < 32 * 1024 * 1024) {
         const length = Math.min(chunkSize, offset - first);
         offset -= length;
         const block = await read(handle, offset, length);
-        starts += block.toString('utf8').match(/"type"\s*:\s*"task_started"/g)?.length || 0;
+        const text = block.toString('utf8');
+        if (/"type"\s*:\s*"task_started"/.test(text)) {
+            foundStart = true;
+            if (foundNewPrompt) break;
+        }
+        if (/"role"\s*:\s*"user"|"type"\s*:\s*"user_message"/.test(text) &&
+            !text.includes('<send_user_message_question_reply>')) foundNewPrompt = true;
+        if (foundStart && size - offset >= 8 * 1024 * 1024) break;
     }
-    return offset;
+    // Include the first marker even when the chunk starts partway through its line.
+    return Math.max(first, offset - 4096);
 }
 
 async function readRecords(handle, state, size, modified, observe) {
@@ -274,7 +283,8 @@ function createMonitor({ sessionsDir, onEvent = () => {}, onChange = () => {}, o
     }
 
     function publish() {
-        const tasks = [...cursors.values()].filter(state => state.turnId && state.status)
+        const cutoff = Date.now() - day;
+        const tasks = [...cursors.values()].filter(state => state.turnId && state.status && state.updatedAt >= cutoff)
             .map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
         const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);

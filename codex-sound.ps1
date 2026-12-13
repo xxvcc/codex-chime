@@ -145,6 +145,7 @@ function Invoke-ChimeEvent {
             if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
             $turn = $Notification.'turn-id'
             $state = Get-ChimeTurnState $path $turn
+            if ($state.aborted -or ($state.started -and $state.stale)) { return 'invalid' }
             $delivery.durationMs = $state.duration
             if ($state.questions.Count -or (-not $state.asked -and
                 (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }
@@ -154,6 +155,11 @@ function Invoke-ChimeEvent {
         } else {
             if (-not $Notification -or -not ($Notification.session_id -or $Notification.tool_use_id -or
                 $Notification.tool_name -or $Notification.tool_input)) { return 'invalid' }
+            if (-not $FromLog -and -not $repeat -and $Notification.session_id) {
+                $origin = @{ type = 'agent-turn-complete'; 'thread-id' = $Notification.session_id }
+                $skipReason = 'unknown'
+                if (-not (Test-CodexMainTurn $origin ([ref]$skipReason)) -and $skipReason -eq 'child') { return 'child' }
+            }
             if ($repeat) {
                 $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $Notification.at
                 if ($settings.repeatSeconds -notin @(30, 60, 120, 300) -or

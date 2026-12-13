@@ -68,23 +68,33 @@ function Get-ChimeTurnRecords {
             if ($position -gt 0) { [void]$reader.ReadLine() }
             $text = $reader.ReadToEnd()
             $size *= 2
-        } while ($position -gt 0 -and $text -notmatch '"type"\s*:\s*"task_started"')
+        } while ($position -gt 0 -and $size -le 8MB -and
+            [regex]::Matches($text, '"type"\s*:\s*"task_started"').Count -lt 2)
 
         $lines = $text.Split([char]10)
         $records = [Collections.Generic.List[object]]::new()
+        $starts = 0
         for ($index = $lines.Count - 1; $index -ge 0; $index--) {
             $line = $lines[$index]
-            if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_aborted|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
+            if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_failed|turn_failed|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
             if ($Matches[1] -eq 'message' -and $line -notmatch '"role"\s*:\s*"user"') { continue }
+            if ($line.Length -gt 2MB) { continue }
+            if ($line -match '"type"\s*:\s*"(custom_tool_call_output|function_call_output)"' -and
+                $line -notmatch 'accepted|pending') {
+                # Tool results can be very large. Only the call id is needed for resolution.
+                if ($line -match '"call_id"\s*:\s*"([a-z0-9_-]+)"') {
+                    $records.Add(@{ payload = @{ type = 'function_call_output'; call_id = $Matches[1] } })
+                    continue
+                }
+            }
             try { $record = ConvertFrom-Json -InputObject $line } catch { continue }
             if ($record.type -notin @('event_msg','response_item','turn_context')) { continue }
             $item = $record.payload
-            if ($record.type -eq 'turn_context' -or $item.type -eq 'task_started') {
-                if ($item.turn_id -and $item.turn_id -ne $Turn) { return }
-                if ($record.type -eq 'turn_context') { continue }
-            }
             $records.Add($record)
-            if ($item.type -eq 'task_started') { break }
+            if ($item.type -eq 'task_started') {
+                $starts++
+                if ($starts -ge 2) { break }
+            }
         }
         $records.Reverse()
         return $records
@@ -119,11 +129,22 @@ function Get-ChimeTurnState {
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $tools = @{}
+    $current = $Turn
     foreach ($record in (Get-ChimeTurnRecords $Path $Turn)) {
         $item = $record.payload
         $id = $item.call_id
+        if ($record.type -eq 'turn_context') {
+            if ($item.turn_id) { $current = $item.turn_id }
+            continue
+        }
         switch ($item.type) {
             'task_started' {
+                $current = $item.turn_id
+                $tools.Clear()
+                foreach ($key in @($state.questions.Keys)) {
+                    if (-not $state.questions[$key].async) { $state.questions.Remove($key) }
+                }
+                if ($current -ne $Turn) { continue }
                 $state.started = $true
                 if ($record.timestamp) {
                     $started = [DateTimeOffset]::Parse($record.timestamp).ToUnixTimeMilliseconds()
@@ -132,21 +153,26 @@ function Get-ChimeTurnState {
                     $state.duration = $now - 1000L * $item.started_at
                 }
             }
-            'task_complete' {
+            { $_ -in @('task_complete','turn_complete') } {
+                if ($current -ne $Turn) { continue }
                 $state.done = $true
+                if ($item.error -or $item.status -in @('failed','cancelled','interrupted')) { $state.aborted = $true }
                 if ($null -ne $item.duration_ms) { $state.duration = $item.duration_ms }
             }
-            'turn_aborted' {
-                $state.done = $true
+            { $_ -in @('turn_aborted','task_aborted','task_failed','turn_failed') } {
+                if ($current -eq $Turn) {
+                    $state.done = $true
+                    $state.aborted = $true
+                }
                 $state.questions.Clear()
             }
             { $_ -in @('function_call','custom_tool_call') } {
                 if (-not $id) { continue }
                 if ($item.name -notmatch '(^|[._])request_user_input(_async)?$') {
-                    $tools[$id] = $item.name
+                    if ($current -eq $Turn) { $tools[$id] = $item.name }
                     continue
                 }
-                $state.asked = $true
+                if ($current -eq $Turn) { $state.asked = $true }
                 if ($record.timestamp -and ($now - [DateTimeOffset]::Parse($record.timestamp).ToUnixTimeMilliseconds()) -gt 86400000) { continue }
                 $count = 1
                 try {
@@ -154,7 +180,7 @@ function Get-ChimeTurnState {
                     if ($argsData -is [string]) { $argsData = ConvertFrom-Json -InputObject $argsData }
                     if ($argsData.questions) { $count = @($argsData.questions).Count }
                 } catch { }
-                $state.questions[$id] = @{ async = $item.name.EndsWith('_async'); count = $count; answered = @{} }
+                $state.questions[$id] = @{ turn = $current; async = $item.name.EndsWith('_async'); count = $count; answered = @{} }
             }
             { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end') } {
                 if (-not $id) { continue }
@@ -179,7 +205,13 @@ function Get-ChimeTurnState {
             }
         }
     }
-    $state.approval = $state.started -and -not $state.done -and
+    $state.stale = $current -ne $Turn
+    if ($state.stale) {
+        foreach ($key in @($state.questions.Keys)) {
+            if ($state.questions[$key].turn -ne $Turn) { $state.questions.Remove($key) }
+        }
+    }
+    $state.approval = $state.started -and -not $state.stale -and -not $state.done -and
         (($ApprovalId -and $tools.ContainsKey($ApprovalId)) -or (-not $ApprovalId -and $tools.Count -eq 1))
     return $state
 }
@@ -192,7 +224,7 @@ function Test-ChimeResolved {
         if (-not $path) { return $false }
         $state = Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id
         if (-not $state.started) { return $false }
-        if ($Notice.kind -eq 'approval') { return $state.done -or $state.resolved }
+        if ($Notice.kind -eq 'approval') { return $state.done -or $state.stale -or $state.resolved }
         if (-not $state.asked) { return $state.done }
         if ($Notice.tool_use_id -and $state.questions.ContainsKey($Notice.tool_use_id)) { return $false }
         return $state.questions.Count -eq 0 -or $state.resolved

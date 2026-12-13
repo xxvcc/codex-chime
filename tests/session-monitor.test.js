@@ -1,0 +1,202 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { createMonitor } = require('../session-monitor');
+
+function line(type, payload, timestamp = new Date().toISOString()) {
+    return JSON.stringify({ timestamp, type, payload }) + '\n';
+}
+
+const meta = (id, extra) => line('session_meta', { id, source: 'vscode', cwd: 'D:\\工作', ...extra });
+const start = turn_id => line('event_msg', { type: 'task_started', turn_id });
+const done = (turn_id, extra) => line('event_msg', { type: 'task_complete', turn_id, ...extra });
+const prompt = (call_id, name = 'request_user_input_async') => line('response_item', {
+    type: 'function_call', name, call_id, arguments: '{"questions":[{},{}]}'
+});
+const output = (call_id, output) => line('response_item', { type: 'function_call_output', call_id, output });
+function reply(id, index) {
+    const questionItemId = JSON.stringify(['request_user_input_async', id, index]);
+    const text = '<send_user_message_question_reply>' + JSON.stringify([{ questionItemId }]) +
+        '</send_user_message_question_reply>';
+    return line('response_item', { type: 'message', role: 'user', content: [{ text }] });
+}
+
+function setup(t, options = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-monitor-'));
+    const sessionsDir = path.join(root, 'sessions');
+    const directory = path.join(sessionsDir, '2026', '12', '13');
+    const fileFor = id => path.join(directory, 'rollout-test-' + id + '.jsonl');
+    const thread = randomUUID();
+    const file = fileFor(thread);
+    const events = [];
+    const errors = [];
+    let tasks;
+    let monitor;
+    async function restart() {
+        monitor?.dispose();
+        monitor = createMonitor({
+            sessionsDir, onEvent: event => events.push(event), onChange: next => { tasks = next; },
+            onError: error => errors.push(error), ...options
+        });
+        await monitor.ready;
+    }
+    async function append(text) {
+        fs.appendFileSync(file, text);
+        await monitor.refresh();
+    }
+    t.after(() => {
+        monitor?.dispose();
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+        assert.deepEqual(errors, []);
+    });
+    fs.mkdirSync(directory, { recursive: true });
+    return { thread, directory, sessionsDir, file, fileFor, restart, append, events,
+        tasks: () => tasks, refresh: () => monitor.refresh(), stop: () => monitor.dispose() };
+}
+
+test('restores without replay and tracks a partial async answer across turns and restarts', async t => {
+    const s = setup(t);
+    fs.writeFileSync(s.file, meta(s.thread) + start('old') + done('old') + start('one'));
+    await s.restart();
+    assert.equal(s.tasks()[0].status, 'running');
+    await s.append(prompt('ask') + output('ask', '{"accepted":true}') + done('one'));
+    assert.deepEqual(s.events.map(event => event.kind), ['question']);
+    assert.equal(s.events[0].callId, 'ask');
+    await s.append(start('two') + reply('ask', -1) + reply('ask', 0) + reply('ask', 0));
+    await s.restart();
+    assert.deepEqual(s.tasks()[0].questionIds, ['ask']);
+    assert.equal(s.tasks()[0].status, 'question');
+    await s.append(done('two'));
+    await s.append(start('three') + reply('ask', 1));
+    assert.equal(s.tasks()[0].status, 'running');
+    await s.append(done('three') + done('three'));
+    await s.restart();
+    assert.deepEqual(s.events.map(event => event.turnId), ['one', 'three']);
+    assert.equal(s.tasks()[0].status, 'completed');
+});
+
+test('ignores inherited parent transcripts, subagents, unverified sources and long tools', async t => {
+    const s = setup(t);
+    await s.restart();
+    for (const extra of [
+        { parent_thread_id: s.thread }, { thread_source: 'subagent' }, { source: { subagent: {} } },
+        { thread_source: 'guardian_review' }, { agent_path: '/root/reviewer' }, { source: 'unknown' },
+        { id: s.thread }
+    ]) {
+        const id = randomUUID();
+        fs.writeFileSync(s.fileFor(id), meta(id, extra) + start('child') + prompt('prompt') + done('child'));
+    }
+    await s.append(meta(s.thread, { thread_source: 'user' }) + start('user') + prompt('tool', 'exec_command'));
+    assert.deepEqual(s.tasks().map(task => task.status), ['running']);
+    assert.deepEqual(s.events, []);
+    await s.append(prompt('sync', 'functions.request_user_input'));
+    assert.equal(s.tasks()[0].status, 'question');
+    await s.append(output('sync', '{"answers":{}}') + done('user'));
+    assert.deepEqual(s.events.map(e => e.kind), ['question', 'complete']);
+});
+
+test('follows split UTF-8 and skips oversized or malformed records without exposing summaries', async t => {
+    let enabled = false;
+    const s = setup(t, { includeSummary: () => enabled });
+    await s.restart();
+    const bytes = Buffer.from('\uFEFF' + meta(s.thread) + start('first'));
+    const split = bytes.indexOf('工') + 1;
+    await s.append(bytes.subarray(0, split));
+    assert.deepEqual(s.tasks(), []);
+    await s.append(bytes.subarray(split));
+    assert.equal(s.tasks()[0].cwd, 'D:\\工作');
+    await s.append('malformed\n' + 'x'.repeat(3 * 1024 * 1024));
+    await s.append('\n' + done('first', { last_agent_message: 'private' }));
+    assert.equal(s.events.length, 1);
+    assert.equal(s.events[0].summary, undefined);
+    enabled = true;
+    const summary = '🌙'.repeat(100);
+    const message = Buffer.from(start('next') + done('next', { last_agent_message: summary + 'private' }));
+    const boundary = message.indexOf('🌙') + 1;
+    await s.append(message.subarray(0, boundary));
+    assert.equal(s.events.length, 1);
+    await s.append(message.subarray(boundary));
+    assert.equal(s.events[1].summary, summary);
+    assert.doesNotMatch(JSON.stringify(s.tasks()), /private|🌙/);
+});
+
+test('reports failure and interruption, including stray completions, without a sound', async t => {
+    const s = setup(t);
+    await s.restart();
+    await s.append(meta(s.thread) + start('1') + line('event_msg', { type: 'turn_aborted' }) + done('1'));
+    assert.equal(s.tasks()[0].status, 'cancelled');
+    await s.append(start('2') + line('event_msg', { type: 'error' }) + done('2'));
+    assert.equal(s.tasks()[0].status, 'failed');
+    await s.append(start('3') + done('3', { status: 'failed' }));
+    assert.equal(s.tasks()[0].status, 'failed');
+    assert.deepEqual(s.events, []);
+});
+
+test('handles rewritten and rotated files, concurrent scans and imported old records', async t => {
+    const s = setup(t);
+    await s.restart();
+    const first = meta(s.thread) + start('one') + done('one');
+    await s.append(first);
+    const second = meta(s.thread) + start('another') + done('another');
+    fs.writeFileSync(s.file, second);
+    await Promise.all([s.refresh(), s.refresh(), s.refresh()]);
+    fs.renameSync(s.file, s.file + '.old');
+    fs.writeFileSync(s.file, first);
+    await s.refresh();
+    fs.truncateSync(s.file);
+    await s.refresh();
+    assert.deepEqual(s.tasks(), []);
+    const old = new Date(Date.now() - 100000).toISOString();
+    await s.append(meta(s.thread) + start('old') + line('event_msg', { type: 'task_complete', turn_id: 'old' }, old));
+    await s.append(start('fresh') + done('fresh'));
+    assert.deepEqual(s.events.map(e => e.turnId), ['one', 'another', 'fresh']);
+});
+
+test('native watcher discovers nested logs, limits recent results and respects disposal', async t => {
+    const s = setup(t);
+    await s.restart();
+    fs.writeFileSync(s.file, meta(s.thread) + start('open'));
+    for (let attempt = 0; attempt < 50 && !s.tasks().length; attempt++) await sleep(50);
+    assert.equal(s.tasks()[0].status, 'running');
+    for (let i = 0; i < 25; i++) {
+        const id = randomUUID();
+        fs.writeFileSync(s.fileFor(id), meta(id) + start('done') + done('done'));
+    }
+    await s.refresh();
+    assert.equal(s.tasks().length, 21);
+    assert.ok(s.tasks().some(task => task.threadId === s.thread));
+    s.stop();
+    await s.append(done('open'));
+    assert.equal(s.events.length, 25);
+});
+
+test('starts before the sessions directory exists and recovers on rescan', async t => {
+    const s = setup(t);
+    fs.rmSync(s.sessionsDir, { recursive: true });
+    await s.restart();
+    assert.deepEqual(s.tasks(), []);
+    fs.mkdirSync(s.directory, { recursive: true });
+    await s.append(meta(s.thread) + line('turn_context', { turn_id: 'resume', cwd: 'C:\\新项目' }));
+    await s.append(prompt('ask') + output('ask', { status: 'pending' }));
+    assert.equal(s.events[0].cwd, 'C:\\新项目');
+    await s.append(line('event_msg', { type: 'user_message', message: '继续' }));
+    assert.equal(s.tasks()[0].status, 'running');
+});
+
+test('finds the active turn beyond an oversized result and expires old task snapshots', async t => {
+    const s = setup(t);
+    const old = randomUUID();
+    const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    fs.writeFileSync(s.fileFor(old), meta(old) +
+        line('event_msg', { type: 'task_started', turn_id: 'stale' }, yesterday));
+    fs.writeFileSync(s.file, meta(s.thread) + start('big') + prompt('ask') +
+        output('tool', 'x'.repeat(9 * 1024 * 1024)));
+    await s.restart();
+    assert.deepEqual(s.tasks().map(task => task.status), ['question']);
+    await s.append(done('big'));
+    assert.deepEqual(s.events, []);
+});

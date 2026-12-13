@@ -102,6 +102,25 @@ try {
     Write-Record 'event_msg' @{type='user_message';message='Continue'}
     if (Test-ChimePending $prompt 'question') { throw 'New messages resume the turn' }
 
+    Write-Record 'event_msg' @{type='task_started';turn_id='multi-1'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call';arguments='{"questions":[{},{}]}'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='multi-1'}
+    Write-Record 'event_msg' @{type='task_started';turn_id='multi-2'}
+    Send-Answer 0
+    $complete.'turn-id' = 'multi-2'
+    $prompt.turn_id = 'multi-1'
+    Assert-Event 'TurnComplete' $complete 'pending'
+    if (-not (Test-ChimePending $prompt 'question')) { throw 'Lost cross-turn question' }
+    Send-Answer 1
+    if (-not (Test-ChimeResolved $prompt)) { throw 'Cross-turn question still open' }
+    Write-Record 'event_msg' @{type='turn_aborted';turn_id='multi-2'}
+    Assert-Event 'TurnComplete' $complete 'invalid'
+
+    $childId = [guid]::NewGuid().ToString()
+    $sessionPath = Join-Path $sandbox "sessions\rollout-test-$childId.jsonl"
+    Write-Record 'session_meta' @{id=$childId;thread_source='subagent';parent_thread_id=$session}
+    Assert-Event 'Question' @{session_id=$childId;turn_id='child';tool_use_id='id'} 'child'
+
     # Late asynchronous hooks must not affect other sessions or leak message data.
     $sibling = [guid]::NewGuid().ToString()
     $sessionPath = Join-Path $sandbox "sessions\rollout-test-$sibling.jsonl"
