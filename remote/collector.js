@@ -84,7 +84,7 @@ function outbox(directory, clientId, roots) {
     return { pending, enqueue, remove };
 }
 
-function createCollector({ home, folders, clientId, token, enabled, codex, send }) {
+function createCollector({ home, folders, clientId, token, enabled, codex, send, executable }) {
     const { id, roots, directory, project } = source(home, folders);
     const sessionsDir = path.join(home, 'sessions');
     const inbox = privateDirectory(path.join(directory, 'approvals'));
@@ -94,6 +94,11 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
     let health = { status: active ? 'starting' : 'off' };
     let issue;
     let approval = 'unknown';
+    let approvalManaged = false;
+    let hookRevision;
+    let approvalTrust;
+    let lastAck = Date.now();
+    let allowApprovalProbe = false;
     let rows = [];
     let records = [];
     let tasks;
@@ -113,7 +118,8 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
     function status() {
         const missing = active && !fs.existsSync(sessionsDir);
         const reason = !roots.length ? 'noWorkspace' : issue || (missing ? 'missing' : health.polling ? 'polling' : undefined);
-        return { status: health.status, reason, approval, protocol: 1, sourceId: id, now: Date.now() };
+        return { status: health.status, reason, approval, approvalTrust, approvalManaged,
+            lastHookAt: records.at(-1)?.at, protocol: 1, sourceId: id, now: Date.now() };
     }
 
     function notify(delay = 0) {
@@ -150,6 +156,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
             const ack = await Promise.race([send(frame), new Promise(resolve => { timeout = setTimeout(resolve, 7500); })]);
             if (stopped) return;
             if (!ack?.accepted) throw new Error('No acknowledgment');
+            lastAck = Date.now();
             if (include) lastSnapshot = next;
             for (const event of events) queue.remove(eventKey(event));
             for (const [key, event] of queue.pending) {
@@ -190,10 +197,13 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
                 }
             }
             const waitingSince = Math.min(row.waitingSince ?? Infinity, approvals[0]?.at ?? Infinity);
+            const { approvalProbeKey } = row;
             latest.push({
                 ...base, status: row.status, lastActivity: row.lastActivity || row.updatedAt,
                 logEpoch: row.logEpoch, logOffset: row.logOffset, logModified: row.logModified,
                 suspectedSince: row.suspectedSince, suspectedCount: row.suspectedCount,
+                ...(allowApprovalProbe && typeof approvalProbeKey === 'string' &&
+                    /^[a-f0-9]{32}$/.test(approvalProbeKey) && { approvalProbeKey }),
                 running: row.running, restored: !!row.restored, remaining: row.remaining, longCommand: row.longCommand,
                 questionIds: row.questionIds.slice(-32).map(digest), approvalIds: approvals.slice(-32).map(item => item.id),
                 waitingSince: Number.isFinite(waitingSince) ? waitingSince : null
@@ -221,12 +231,31 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
         if (events.length || serialized !== lastSnapshot) notify(events.length ? 0 : 300);
     }
 
+    async function checkTrust(state) {
+        const revision = state.revision;
+        if (!revision || !folders.length) return;
+        const result = await state.checkTrust(executable, folders[0]);
+        if (stopped || revision !== hookRevision) return;
+        approvalTrust = result;
+        allowApprovalProbe = ['untrusted', 'disabled', 'modified'].includes(result);
+        if (tasks) refresh([]);
+        notify();
+        return result;
+    }
+
     function updateApprovals() {
         let state;
         try {
             state = hookState(directory);
             approval = state.status;
         } catch { approval = 'unknown'; }
+        approvalManaged = state?.managed === true;
+        if (hookRevision !== state?.revision) {
+            hookRevision = state?.revision;
+            approvalTrust = undefined;
+            if (hookRevision && executable) void checkTrust(state);
+        }
+        allowApprovalProbe = state?.installed === false || ['untrusted', 'disabled', 'modified'].includes(approvalTrust);
         if (active && state?.installed) {
             try {
                 save(path.join(directory, 'listening'), '');
@@ -279,6 +308,11 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send 
     interval?.unref();
     return {
         directory, token, heartbeat,
+        connected: () => !stopped && Date.now() - lastAck < 45000,
+        checkTrust() {
+            updateApprovals();
+            return checkTrust(hookState(directory));
+        },
         handshake() { return { ...status(), version, roots, codex }; },
         refresh: () => monitor?.refresh(),
         ready: monitor?.ready,

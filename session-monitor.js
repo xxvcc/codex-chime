@@ -17,6 +17,7 @@ function isMain(record, threadId) {
     if (record?.type !== 'session_meta' || meta?.id !== threadId) return false;
     if (meta.parent_thread_id || meta.source?.subagent || meta.source === 'subagent' ||
         (meta.agent_path && meta.agent_path !== '/root')) return false;
+    if (meta.thread_source === 'implement_todo') return meta.source === 'vscode';
     if (meta.thread_source) return meta.thread_source === 'user';
     return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
 }
@@ -86,8 +87,17 @@ function requestsAccess(profile) {
     if (profile?.network?.enabled === true) return true;
     if ([fsAccess?.read, fsAccess?.write].some(paths =>
         Array.isArray(paths) && paths.some(p => typeof p === 'string' && p.trim()))) return true;
-    return Array.isArray(fsAccess?.entries) && fsAccess.entries.some(entry =>
-        ['read', 'write'].includes(entry?.access) && entry.path?.type && entry.path.value);
+    return Array.isArray(fsAccess?.entries) && fsAccess.entries.some(entry => {
+        if (!['read', 'write'].includes(entry?.access)) return false;
+        const target = entry.path;
+        if (target?.type === 'path') return typeof target.path === 'string' && target.path.trim().length > 0;
+        if (target?.type !== 'special') return false;
+        const special = target.value;
+        if (['project_roots', 'current_working_directory'].includes(special?.kind)) {
+            return special.subpath == null || typeof special.subpath === 'string';
+        }
+        return ['root', 'minimal', 'tmpdir', 'slash_tmp'].includes(special?.kind);
+    });
 }
 
 // Classify only structured permission requests without retaining arguments.
@@ -220,15 +230,22 @@ function applyRecord(state, record, modified) {
         case 'custom_tool_call':
         case 'function_call': {
             // PermissionRequest can arrive on either side of the tool's log entry.
-            // Track local shells and remote identifiers without retaining arguments.
+            // Probe eligibility only scopes a separate UI check. A shell alone
+            // carries no evidence that the user is being asked for approval.
             if (record.type !== 'response_item' || typeof id !== 'string' || !id.trim() || !state.turnId ||
                 state.terminal || typeof item.name !== 'string' || !rememberCall(state, id)) return;
             const name = item.name.replace(/^functions\./, '');
             const shell = ['shell', 'shell_command', 'exec_command', 'local_shell', 'Bash'].includes(name);
-            if (state.remote || shell) {
+            const policy = name === 'request_permissions' ? 'permissions' : 'shell';
+            const probe = state.vscode && state.approvals?.[policy] && id.length <= 256 &&
+                timestamp >= state.startedAt && timestamp >= Date.now() - day &&
+                (shell || name === 'apply_patch' || name === 'request_permissions');
+            if (state.remote || shell || probe) {
                 state.tools ??= new Map();
                 if (state.tools.size >= 64) state.tools.delete(state.tools.keys().next().value);
-                state.tools.set(id, { id, name: item.name, at: timestamp, shell, done: false });
+                const tool = { id, name: item.name, at: timestamp, shell, done: false };
+                if (probe) tool.probePolicy = policy;
+                state.tools.set(id, tool);
             }
             if (state.interactive && state.suspected.size < 32) {
                 const kind = approvalKind(state, item, name, shell, timestamp);
@@ -243,10 +260,15 @@ function applyRecord(state, record, modified) {
             state.updatedAt = timestamp;
             return { kind: 'question', callId: id, toolName: item.name };
         }
-        case 'exec_command_begin':
+        case 'patch_apply_begin':
+        case 'exec_command_begin': {
             // Some producers record command start separately from the final output.
             state.suspected.delete(id);
+            const tool = state.tools?.get(id);
+            if (tool) delete tool.probePolicy;
             return;
+        }
+        case 'patch_apply_end':
         case 'exec_command_end':
         case 'function_call_output':
         case 'custom_tool_call_output': {
@@ -284,6 +306,9 @@ function taskFrom(state) {
     const waiting = [...questions.values()];
     const tools = state.tools ? [...state.tools.values()] : [];
     const suspected = status === 'running' ? [...state.suspected].filter(([, call]) => state.approvals?.[call.kind]) : [];
+    const probeIds = status === 'running' && !questions.size && state.approvals
+        ? tools.filter(tool => !tool.done && tool.probePolicy && state.approvals[tool.probePolicy]).map(tool => tool.id)
+        : [];
     return {
         file, threadId, turnId, cwd, startedAt, updatedAt,
         running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
@@ -291,6 +316,10 @@ function taskFrom(state) {
         waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
         status: questions.size ? 'question' : status, questionIds: [...questions.keys()],
         longCommand: status === 'running' && tools.some(tool => tool.shell && !tool.done),
+        // The card has no API for identifying one of several concurrent calls.
+        ...(probeIds.length === 1 && {
+            approvalProbeKey: createHash('sha256').update(JSON.stringify([threadId, turnId, probeIds[0]])).digest('hex').slice(0, 32)
+        }),
         suspectedCount: suspected.length,
         ...(suspected.length && {
             suspectedSince: Math.min(...suspected.map(([, call]) => call.at)),
@@ -466,6 +495,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     state.seenCalls = new Set();
                     state.suspected = new Map();
                     state.interactive = !['exec', 'mcp'].includes(header.record.payload.source);
+                    state.vscode = header.record.payload.source === 'vscode';
                     if (remoteProject) {
                         state.remote = true;
                         state.logOffset = header.offset;
@@ -564,6 +594,16 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         }
     }
 
+    // On first use Codex creates sessions during the turn. Attach the normal
+    // watcher as soon as the directory exists, before the periodic sweep.
+    let waitingForRoot = false;
+    function rootCreated(stat) {
+        if (!stat.isDirectory()) return;
+        fs.unwatchFile(root, rootCreated);
+        waitingForRoot = false;
+        if (!disposed) refresh();
+    }
+
     async function listFiles() {
         watch();
         let entries;
@@ -573,6 +613,11 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             if (error.code !== 'ENOENT') throw error;
             watcher?.close();
             watcher = undefined;
+            if (!waitingForRoot && !disposed) {
+                waitingForRoot = true;
+                fs.watchFile(root, { persistent: false, interval: 700 }, rootCreated);
+                fs.promises.stat(root).then(rootCreated, () => {});
+            }
             entries = [];
         }
         const files = new Set(entries.filter(item => item.isFile() && filename.test(item.name))
@@ -671,6 +716,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             disposed = true;
             clearTimeout(pending);
             clearInterval(timer);
+            if (waitingForRoot) fs.unwatchFile(root, rootCreated);
             watcher?.close();
         }
     };

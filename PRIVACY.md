@@ -10,11 +10,19 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。从本窗口扩展宿主的 `openai.chatgpt/Codex.log` 末尾最多读取 256 KiB，仅提取侧边栏会话标识和活动标记。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
 
-### Remote-SSH 预览版
+### 审批提醒与 Hook 信任
+
+首次提示后，VS Code 扩展本地状态会记住该主机标签或本机 Codex 数据目录的摘要，用于避免重复提示。
+
+在启用会话监听且有符合条件的工具调用时，Windows 可使用 UI Automation 只读核对窗口标题、Codex 界面与审批按钮组。检测进程只返回匹配的窗口编号，不截图、不点击。关闭自动监听即可停止检测。识别到多个可能的会话时，项目提醒会使用候选调用标识摘要去重。
+
+选择接入审批 Hook 后，Windows 在本机 `config.toml`、Linux 在远端的 `hooks.json` 或 `config.toml` 中登记提醒命令。信任由每台主机上的 Codex 分别管理。Chime 使用 `hooks/list` 核对 Hook，确认框会显示供你检查的命令及配置来源。确认信任或撤销时，Chime 通过 Codex 配置接口更新该主机 `config.toml` 中对应 Hook 的 `trusted_hash`，然后复查状态。修改前会备份已有配置。撤销信任保留 Hook 定义，移除接入需另行操作。
+
+### Remote-SSH
 
 安装 Linux 采集器并启用监听后，采集器在远端解析该用户的 Codex 日志，只上报匹配当前 SSH 窗口工作区根目录的任务。Chime 通过 VS Code 现有 SSH 连接发送来源、窗口、会话、轮次和请求标识、项目键、事件类别、任务状态、时间、计数及组件健康信息。项目键由远端目录和仅保存在该主机的随机值计算。聊天正文、会话标题、回复摘要、工具参数和输出、完整日志路径及凭据均排除在事件数据之外。主机与项目显示名来自 VS Code 窗口信息或本机设置，可能出现在语音、卡片与历史中。
 
-1.3.0 的日志推断在会话所在设备上处理。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。原始命令、工具参数和日志正文留在来源设备。
+在会话所在设备上判断疑似审批。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。符合审批卡检测条件时，采集器还会发送由会话、轮次和调用标识生成的摘要。远端状态可包含 Hook 接入与信任状态、最近收到审批事件的时间。原始工具命令、参数和日志正文留在来源设备。
 
 Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。采集器扫描时清理超过 24 小时的审批记录。撤销接入并停止采集器后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
 
@@ -42,7 +50,7 @@ Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和�
 
 - **接入检查 → 导出诊断** 仅导出版本、开关、状态码和计数。项目名、路径、会话标识、消息正文、音色名称和原始错误文本均排除。另行导出的音效包包含自选音频。
 - **任务中心 → 诊断记录 → 清空记录** 删除提醒历史和对应的回执、跳转引用、已读及处理标记。仍待处理的请求继续在实时任务中显示。实时任务快照、设置和去重缓存单独保存。
-- 卸载前可在 **接入检查** 撤销扩展添加的 Hook 等接入。外部转发脚本需单独管理。卸载并停用各入口后，可移除 `codex-chime` 数据目录。配置备份与原 `config.toml` 同目录，可能包含私有配置。
+- 卸载前在每台对应主机的 **接入检查** 中先撤销信任，再移除 Chime 添加的 Hook 等接入。外部转发脚本需单独管理。卸载并停用各入口后，可移除 `codex-chime` 数据目录。原配置旁的备份可能包含私有配置。
 
 ## English
 
@@ -54,11 +62,19 @@ Logs and Codex events may contain user input and replies. Chime reads session me
 
 Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It reads up to the last 256 KiB of the current extension host’s `openai.chatgpt/Codex.log` to extract sidebar session IDs and activity markers. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
 
-### Remote-SSH preview
+### Approval alerts and hook trust
+
+After the first setup prompt, the extension stores a digest of the host label or local Codex home in VS Code's local extension state to avoid repeating the prompt.
+
+During eligible tool calls with monitoring enabled, Windows can check window titles, the Codex interface and approval buttons through read-only UI Automation. The helper returns matching window IDs without screenshots or clicks. Turning off monitoring stops these checks. Project alerts use candidate call digests to deduplicate events when multiple conversations are possible.
+
+If you add the optional approval hook, Chime registers its command in the local `config.toml` on Windows or the remote `hooks.json` or `config.toml` on Linux. Each host’s Codex installation manages its own hook trust. Chime queries `hooks/list` and presents the command and configuration source for review. After confirmation, Chime uses the Codex configuration API to update that hook’s `trusted_hash` in the selected host’s `config.toml`, then checks the result. It backs up existing configuration before writing. Revoking trust keeps the hook definition until you remove the integration.
+
+### Remote-SSH
 
 With the Linux collector installed and monitoring enabled, the collector parses the remote user’s Codex logs on that host. It reports tasks under the current SSH window’s workspace roots. Chime sends source, window, session, turn and request identifiers, project keys, event types, task state, timestamps, counts and component health over the existing VS Code SSH connection. Project keys use the remote directory and a random value stored only on that host. Events exclude conversation text, titles, summaries, tool arguments and output, full log paths and credentials. Host and project labels come from VS Code window information or local preferences and can appear in speech, cards and history.
 
-Version 1.3.0 evaluates possible approvals on the host where the session runs. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. Raw commands, arguments and log contents stay on the source device.
+Chime evaluates possible approvals on the host running the session. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. For eligible approval card checks, the collector also sends a digest of session, turn and call identifiers. Remote health data can include integration and trust status and the last approval event time. Raw tool commands, arguments and log contents stay on the source device.
 
 Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. Collector scans remove approval records older than 24 hours. After removing the hook and stopping the collector, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
 
@@ -86,4 +102,4 @@ Local named pipes share scan progress and event digests to deduplicate alerts wh
 
 - **Setup → Export diagnostics** includes version, switches, status codes and counts. It excludes project names, paths, session IDs, message text, voice names and raw error text. Separately exported sound packs include selected audio.
 - **Tasks → Diagnostic log → Clear history** removes history and the corresponding delivery receipts, navigation references, read and resolution markers. Open requests remain in live tasks. Chime stores the live snapshot, settings and deduplication caches separately.
-- Remove Chime-managed integrations in **Setup** before uninstalling. Manage external forwarding scripts separately. Once you uninstall and stop all integrations, you can remove the `codex-chime` data directory. Backups alongside `config.toml` may contain private settings.
+- Before uninstalling, revoke trust and remove Chime-managed integrations under **Setup** on each host. Manage external forwarding scripts separately. Once you uninstall and stop all integrations, you can remove the `codex-chime` data directory. Backups alongside the original configuration may contain private settings.

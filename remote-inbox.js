@@ -19,7 +19,10 @@ function mergeTask(prior, row) {
         latest.logEpoch === peer.logEpoch && latest.logOffset === peer.logOffset &&
         latest.suspectedCount === peer.suspectedCount && latest.remaining === peer.remaining &&
         isDeepStrictEqual(latest.approvalIds, peer.approvalIds) && isDeepStrictEqual(latest.questionIds, peer.questionIds)) {
-        return { ...peer, snapshotAt: latest.snapshotAt };
+        // The host may have enabled the hook without appending a log record.
+        // A peer can keep the row reachable, but cannot revive a stale probe.
+        return { ...peer, snapshotAt: latest.snapshotAt,
+            approvalProbeKey: peer.approvalProbeKey === latest.approvalProbeKey ? peer.approvalProbeKey : undefined };
     }
     return latest;
 }

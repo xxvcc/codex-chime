@@ -322,8 +322,24 @@ function Get-ChimeNoticeState($Notice) {
     return Get-ChimeTurnState $path $Notice.turn_id $Notice.tool_use_id $nameHash -ForPrompt
 }
 
+function Get-ChimeApprovalProject($Notice) {
+    $route = $Notice.route
+    if (-not (Test-ChimeRouteId $route.windowId) -or $route.session -or $Notice.session_id) { return }
+    $live = Read-ChimeLive -Remote
+    $group = $live.approvalProjects.($route.windowId)
+    if ($group.approvalKey -ceq $Notice.tool_use_id -and $group.project -ceq $route.project -and
+        $group.candidates.Count -ge 2) { return $group }
+}
+
+function Test-ChimeCard($Notice) {
+    if ($Notice.route.approvalProject) { return [bool](Get-ChimeApprovalProject $Notice) }
+    $live = Read-ChimeLive -Remote
+    return $Notice.tool_use_id -and $live.approvalCards.($Notice.session_id) -ceq $Notice.tool_use_id
+}
+
 function Test-ChimeResolved {
     param($Notice)
+    if ($Notice.route.approvalCard) { return -not (Test-ChimeCard $Notice) }
     if ($Notice.route.remote) { return (Get-ChimeRemotePrompt $Notice $Notice.kind) -eq 'resolved' }
     if (-not $Notice.session_id -or -not $Notice.turn_id) { return $false }
     try {
@@ -338,6 +354,7 @@ function Test-ChimeResolved {
 
 function Test-ChimePending {
     param($Notification, [string]$Kind)
+    if ($Notification.route.approvalCard) { return Test-ChimeCard $Notification }
     if ($Notification.route.remote) { return (Get-ChimeRemotePrompt $Notification $Kind) -eq 'pending' }
     $state = Get-ChimeNoticeState $Notification
     if ($Kind -eq 'approval') { return $state.approval }

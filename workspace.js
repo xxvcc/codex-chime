@@ -80,17 +80,22 @@ function trackWorkspace(context, vscode, directory, onOpened) {
 
     function current() {
         const folders = vscode.workspace.workspaceFolders || [];
+        const groups = vscode.window.tabGroups.all || [];
+        const originals = groups.flatMap(group =>
+            group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean));
+        const active = activeSession(vscode);
+        const visible = new Set(groups.map(group => sessionId(vscode, group.activeTab?.input)).filter(Boolean));
+        if (active) visible.add(active);
         if (remote) {
-            const originals = (vscode.window.tabGroups.all || []).flatMap(group =>
-                group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean));
-            const active = activeSession(vscode);
             return {
                 ...remote, name: vscode.workspace.name || '', host: process.pid, windowId,
                 focused: vscode.window.state.focused, originals,
                 sessions: originals.map(id => virtualId(remote.sourceId, id)),
+                visibleSessions: [...visible].map(id => virtualId(remote.sourceId, id)),
                 activeSession: active ? virtualId(remote.sourceId, active) : ''
             };
         }
+        const sidebar = hint();
         const roots = folders.map(folder => folder.uri)
             .filter(uri => uri.scheme === 'file' && /^[a-z]:\\./i.test(uri.fsPath))
             .map(uri => uri.fsPath.replace(/\\+$/, ''));
@@ -100,12 +105,13 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             roots: roots.length === folders.length ? roots : [],
             host: process.pid, windowId,
             focused: vscode.window.state.focused,
-            sessions: (vscode.window.tabGroups.all || []).flatMap(group =>
-                group.tabs.map(tab => sessionId(vscode, tab.input)).filter(Boolean)),
+            sessions: originals,
+            visibleSessions: [...visible],
             visiting: [...visiting],
-            sidebar: hint().sidebar || '',
-            visibleSidebar: hint().visible || '',
-            activeSession: activeSession(vscode)
+            sidebar: sidebar.sidebar || '',
+            visibleSidebar: sidebar.visible || '',
+            visibleConversations: sidebar.multiple,
+            activeSession: active
         };
     }
 
@@ -117,6 +123,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     function update() {
         if (disposed) return;
         const registration = current();
+        registration.editorPid = Number(process.env.VSCODE_PID || process.ppid);
         if (!registration.roots.length) return clear();
         const contents = JSON.stringify(registration);
         if (contents === previous) return;

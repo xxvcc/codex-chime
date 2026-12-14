@@ -419,6 +419,92 @@ const access = { file_system: { entries: [
     { path: { type: 'special', value: { kind: 'project_roots', subpath: 'private-path' } }, access: 'write' }
 ] } };
 
+test('literal and symbolic permission entries require a recognized path and grant', async t => {
+    const s = setup(t);
+    await s.restart();
+    const request = (id, path, access = 'read') => command(id, {
+        permissions: { file_system: { entries: [{ path, access }] } }
+    }, 'request_permissions');
+    await s.append(meta(s.thread) + start('one') + context('one') +
+        request('literal', { type: 'path', path: '/private-path' }) +
+        request('project', { type: 'special', value: { kind: 'project_roots' } }, 'write') +
+        request('invalid', { type: 'path', path: ' ' }) +
+        request('empty', { type: 'special', value: {} }) +
+        request('unknown', { type: 'special', value: { kind: 'unknown' } }) +
+        request('wrong', { type: 'path', value: 'private-path' }) +
+        request('denied', { type: 'path', path: '/private-path' }, 'deny') +
+        request('null', null));
+    assert.deepEqual(s.tasks()[0].suspectedIds, ['literal', 'project']);
+    assert.doesNotMatch(JSON.stringify(s.tasks()), /private-path/);
+    assert.deepEqual(s.events, []);
+});
+
+test('Codex Implement TODO can present a user approval only in the main VS Code conversation', async t => {
+    const s = setup(t);
+    for (const extra of [{ source: 'exec' }, { parent_thread_id: randomUUID() }]) {
+        fs.writeFileSync(s.file, meta(s.thread, { thread_source: 'implement_todo', ...extra }) + start('task'));
+        await s.restart();
+        assert.deepEqual(s.tasks(), []);
+    }
+    fs.writeFileSync(s.file, meta(s.thread, { thread_source: 'implement_todo' }) +
+        start('task') + context('task') + command('one', escalated));
+    await s.restart();
+    assert.ok(s.tasks()[0].approvalProbeKey);
+});
+
+test('UI probes track interactive calls independently of approval evidence and long command activity', async t => {
+    const s = setup(t);
+    await s.restart();
+    const current = () => s.tasks()[0];
+    const begin = meta(s.thread) + start('one') + context('one');
+    const shell = command('private-call', { cmd: 'private-command' });
+    const patch = line('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'patch' });
+    await s.append(begin + shell);
+    const key = current().approvalProbeKey;
+    assert.match(key, /^[0-9a-f]{32}$/);
+    assert.equal(current().suspectedCount, 0);
+    assert.doesNotMatch(JSON.stringify(current()), /private-call|private-command/);
+    await s.append(shell + command('other', {}, 'mcp__shell'));
+    assert.equal(current().approvalProbeKey, key);
+    await s.append(patch);
+    assert.equal(current().approvalProbeKey, undefined);
+    await s.restart();
+    assert.equal(current().approvalProbeKey, undefined);
+    await s.append(line('event_msg', { type: 'patch_apply_begin', call_id: 'patch' }));
+    assert.equal(current().approvalProbeKey, key);
+    await s.append(line('event_msg', { type: 'exec_command_begin', call_id: 'private-call' }));
+    assert.equal(current().approvalProbeKey, undefined);
+    assert.equal(current().longCommand, true);
+    await s.append(start('two') + context('two') + command('private-call', { cmd: 'private-command' }));
+    assert.match(current().approvalProbeKey, /^[0-9a-f]{32}$/);
+    assert.notEqual(current().approvalProbeKey, key);
+    await s.append(output('private-call', {}));
+    assert.equal(current().approvalProbeKey, undefined);
+    await s.append(command('id', { permissions: access }, 'request_permissions'));
+    assert.match(current().approvalProbeKey, /^[0-9a-f]{32}$/);
+    await s.append(line('event_msg', { type: 'turn_aborted', turn_id: 'two' }));
+    assert.equal(current().approvalProbeKey, undefined);
+    assert.deepEqual(s.events, []);
+});
+
+test('non-interactive sessions and requests outside the current approval policy skip UI probing', async t => {
+    const s = setup(t, { remoteProject: () => true });
+    for (const source of ['exec', 'mcp', 'cli']) {
+        fs.writeFileSync(s.file, meta(s.thread, { source }) + start('one') + context('one') + command('one', {}));
+        await s.restart();
+        assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+    }
+    fs.writeFileSync(s.file, meta(s.thread) + start('one') +
+        context('one', { granular: { request_permissions: true } }) + command('one', {}));
+    await s.restart();
+    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+    await s.append(command('two', { permissions: access }, 'request_permissions'));
+    assert.match(s.tasks()[0].approvalProbeKey, /^[0-9a-f]{32}$/);
+    await s.append(output('two', {}));
+    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+    assert.deepEqual(s.events, []);
+});
+
 test('manual permission candidates use exact fields and follow per-call results across restarts', async t => {
     const s = setup(t);
     await s.restart();
@@ -458,8 +544,11 @@ test('manual permission candidates use exact fields and follow per-call results 
 test('parallel candidates stay bounded and reset on interruption or a new turn', async t => {
     const s = setup(t);
     await s.restart();
+    // Records acquire timestamps when constructed. Calls older than the turn
+    // start are intentionally ignored even if they appear later in the file.
+    const begin = meta(s.thread) + start('one') + context('one');
     const parallel = Array.from({ length: 40 }, (_, index) => command('cmd-' + index, escalated)).join('');
-    await s.append(meta(s.thread) + start('one') + context('one') + parallel);
+    await s.append(begin + parallel);
     assert.equal(s.tasks()[0].suspectedCount, 32);
     await s.append(start('two') + context('two') + command('new', escalated));
     assert.deepEqual(s.tasks()[0].suspectedIds, ['new']);
@@ -487,6 +576,7 @@ test('policy and reviewer checks exclude ordinary long tools and unrecognized or
         await s.append(start(id) + context(id, policy, reviewer) + command('one', escalated) +
             command('two', { permissions: access }, 'request_permissions'));
         assert.equal(s.tasks()[0].suspectedCount, 0);
+        assert.equal(s.tasks()[0].approvalProbeKey, undefined);
     }
     await s.append(start('granular') + context('granular', { granular: { request_permissions: true } }) +
         command('one', escalated) + command('two', { permissions: access }, 'request_permissions'));
@@ -497,13 +587,15 @@ test('policy and reviewer checks exclude ordinary long tools and unrecognized or
     await s.append(line('event_msg', { type: 'thread_settings_applied', thread_id: s.thread,
         thread_settings: { approval_policy: 'on-request', approvals_reviewer: 'auto_review' } }));
     assert.equal(s.tasks()[0].suspectedCount, 0);
+    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
     assert.deepEqual(s.events, []);
 });
 
 test('remote versions track complete bytes and preserve the first tool completion time on replay', async t => {
     const s = setup(t, { remoteProject: () => true });
+    const begin = meta(s.thread) + start('task') + context('task');
     const call = command('one', escalated);
-    const initial = meta(s.thread) + start('task') + context('task') + call;
+    const initial = begin + call;
     fs.writeFileSync(s.file, initial);
     await s.restart();
     const task = () => s.tasks()[0];

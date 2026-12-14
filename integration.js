@@ -6,7 +6,9 @@ const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { parse } = require('smol-toml');
 const { extraSignals } = require('./settings');
-const { localCodex, queryHooks } = require('./hooks');
+const {
+    localCodex, queryHooks, reviewHook, hasManagedBlock, removeManagedBlock, assertRemovable, assertUntrustedSlot
+} = require('./hooks');
 
 const player = 'codex-sound.ps1';
 const assets = [
@@ -76,14 +78,22 @@ function installedHooks(config, name, script) {
 }
 
 async function checkTrust(codex, extensionPath, home, connection) {
-    if (!connection.script || !(connection.approval || connection.question)) return {};
+    if ((!connection.script && !connection.approvalManaged) || !(connection.approval || connection.question)) return {};
     const executable = localCodex(codex, extensionPath);
     const file = path.resolve(home, 'config.toml').toLowerCase();
+    const script = connection.script || path.join(home, 'codex-chime', 'runtime', player);
     return queryHooks(executable, home, home, hook => {
         if (hook.sourcePath && path.resolve(hook.sourcePath).toLowerCase() !== file) return;
         const kind = { preToolUse: 'question', permissionRequest: 'approval' }[hook.eventName];
-        if (kind && connection[kind] && matchesCommand(hook.command, kind, connection.script)) return kind;
+        if (kind && connection[kind] && matchesCommand(hook.command, kind, script)) return kind;
     });
+}
+
+function managedApproval(text, config, runtime) {
+    const entries = installedHooks(config, 'approval', runtime);
+    if (entries.length !== 1) return false;
+    const block = hookBlock('approval', runtime, text.includes('\r\n') ? '\r\n' : '\n');
+    return hasManagedBlock(text, block) && isDeepStrictEqual(entries[0], parseConfig(block).hooks.PermissionRequest[0]);
 }
 
 function state(home, extensionPath) {
@@ -120,6 +130,7 @@ function state(home, extensionPath) {
     else if (!available || (!approvalOnly && (!complete || !approval || !question))) issue = '接入尚未完成，可通过一键接入补齐。';
     const status = {
         complete, approval, question, managed, issue, optional, approvalOnly, needsUpdate: !optional && needsUpdate,
+        approvalManaged: script === runtime && approval && managedApproval(text, config, runtime),
         script: available ? script : null,
         runtimeScript: available ? actual : null
     };
@@ -138,15 +149,41 @@ function command(script, signal) {
     return [powerShell, '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-File', script, signal];
 }
 
-function hookBlock(name, script, newline) {
+function hookCommand(name, script) {
     const args = command(script, name === 'approval' ? 'PermissionRequest' : 'Question');
-    const cmd = args.map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(' ');
+    return args.map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(' ');
+}
+
+function hookBlock(name, script, newline) {
+    const cmd = hookCommand(name, script);
     const key = hookNames[name];
     const lines = [marker + name, '[[hooks.' + key + ']]'];
     if (name === 'question') lines.push('matcher = ' + JSON.stringify(questions));
     lines.push('[[hooks.' + key + '.hooks]]', 'type = "command"', 'command = ' + JSON.stringify(cmd),
         'async = true', 'timeout = 5', '# End Codex Chime ' + name, '');
     return lines.join(newline);
+}
+
+async function reviewApproval(codex, extensionPath, home, action) {
+    const runtime = path.join(home, 'codex-chime', 'runtime', player);
+    function validate() {
+        const connection = inspect(home, extensionPath);
+        if (!connection.approvalManaged) return false;
+        // Users can always withdraw trust from a stale or missing runtime.
+        if (action === 'revoke') return true;
+        if (connection.script !== runtime || connection.needsUpdate || connection.runtimeScript !== runtime) return false;
+        // Windows may expand shell metacharacters even inside a quoted argument.
+        if (![powerShell, runtime].every(file => /^[\p{L}\p{M}\p{N} ._\-:/\\]+$/u.test(file))) return false;
+        const folder = path.dirname(runtime);
+        const directories = [home, path.dirname(folder), folder, path.join(folder, 'sounds')];
+        return directories.every(dir => fs.lstatSync(dir).isDirectory()) &&
+            assets.every(name => fs.lstatSync(path.join(folder, name)).isFile());
+    }
+    if (!validate()) throw Object.assign(new Error('hookInvalid'), { code: 'hookInvalid' });
+    return reviewHook({
+        executable: localCodex(codex, extensionPath), home, cwd: home, sourcePath: path.join(home, 'config.toml'),
+        command: hookCommand('approval', runtime), action, validate
+    });
 }
 
 // Find the top-level notify assignment without rewriting unrelated TOML or its comments.
@@ -277,6 +314,8 @@ function install(home, extensionPath = __dirname, { approvalOnly = false } = {})
         text += block;
         config.hooks ??= Object.create(null);
         config.hooks[key] ??= [];
+        const index = config.hooks[key].length;
+        assertUntrustedSlot(config, original.file, index, name === 'approval' ? 'permission_request' : 'pre_tool_use');
         config.hooks[key].push(parseConfig(block).hooks[key][0]);
     }
     if (script === runtime) stageRuntime(script, extensionPath);
@@ -290,7 +329,6 @@ function uninstall(home) {
     if (!status.managed) return status;
     const newline = original.text.includes('\r\n') ? '\r\n' : '\n';
     let text = original.text;
-    let originalEnd;
     const changed = new Error('已接入的配置后来有改动，请先核对，已保留现有内容。');
     if (text.includes(marker + 'complete' + newline)) {
         if (!isDeepStrictEqual(targets(config.notify).callback, command(script, 'TurnComplete'))) throw changed;
@@ -298,27 +336,23 @@ function uninstall(home) {
         if (helper) config.notify = helper;
         else delete config.notify;
     }
-    for (const [name, key] of Object.entries(hookNames)) {
+    // Remove in reverse installation order so a missing final newline can be
+    // restored even when a second Chime hook followed the separator.
+    for (const [name, key] of Object.entries(hookNames).reverse()) {
         if (!text.includes(marker + name + newline)) continue;
         const block = hookBlock(name, script, newline);
-        if (!text.includes(block)) throw changed;
+        if (!hasManagedBlock(text, block)) throw changed;
         const entries = config.hooks[key];
         const index = entries.findIndex(value => isDeepStrictEqual(value, parseConfig(block).hooks[key][0]));
         if (index < 0) throw changed;
-        const divider = newline + separator + newline;
-        if (text.includes(divider + block)) {
-            originalEnd = text.indexOf(divider + block);
-            text = text.replace(divider + block, newline);
-        } else {
-            text = text.replace(block, '');
-        }
+        assertRemovable(config, original.file, index, entries.length, name === 'approval' ? 'permission_request' : 'pre_tool_use');
+        text = removeManagedBlock(text, block, separator);
         entries.splice(index, 1);
         if (!entries.length) delete config.hooks[key];
         if (!Object.keys(config.hooks).length && !Object.hasOwn(parseConfig(text), 'hooks')) delete config.hooks;
     }
-    if (originalEnd !== undefined && text.length === originalEnd + newline.length) text = text.slice(0, originalEnd);
     if (text !== original.text) saveConfig(original, text, config);
     return inspect(home);
 }
 
-module.exports = { inspect, install, uninstall, checkTrust };
+module.exports = { inspect, install, uninstall, checkTrust, reviewApproval };

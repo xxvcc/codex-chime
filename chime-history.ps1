@@ -20,6 +20,7 @@ function Remove-ChimeHistoryItem($Item) {
                 route = @{session = $notice.route.session; project = $notice.route.project}
             }
             if ($notice.approvalDelay) { $pending.approvalDelay = $notice.approvalDelay }
+            if ($notice.route.approvalCard) { $pending.route.approvalCard = $true }
             if ($notice.route.remote) {
                 $pending.route.remote = $true
                 $pending.route.sourceId = $notice.route.sourceId

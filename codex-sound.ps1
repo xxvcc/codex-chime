@@ -3,6 +3,7 @@ param(
     [string]$EventJson,
     [switch]$FromLog,
     [switch]$FromRemote,
+    [switch]$FromCard,
     [switch]$Preview,
     [string]$Project
 )
@@ -37,6 +38,7 @@ function Test-CodexMainTurn {
             return $false
         }
 
+        if ($meta.thread_source -eq 'implement_todo') { return $meta.source -eq 'vscode' }
         if ($meta.thread_source) { return $meta.thread_source -eq 'user' }
         return $meta.source -in @('vscode', 'cli', 'exec', 'mcp')
     } catch {
@@ -45,7 +47,7 @@ function Test-CodexMainTurn {
 }
 
 function Add-ChimeEntry {
-    param([string]$Name, [string]$Line, [switch]$Unique)
+    param([string]$Name, [string[]]$Line, [switch]$Unique)
 
     # Concurrent Codex windows share the same history and completion cache.
     $mutex = [Threading.Mutex]::new($false, 'Local\CodexChimeHistory')
@@ -61,9 +63,9 @@ function Add-ChimeEntry {
         if ([IO.File]::Exists($path)) {
             $lines = [IO.File]::ReadAllLines($path)
             if ($Unique) {
-                $key = $Line.Split('|')[0]
+                $keys = foreach ($item in $Line) { $item.Split('|')[0] }
                 foreach ($existing in $lines) {
-                    if ($existing.Split('|')[0] -ceq $key) { return $false }
+                    if ($keys -ccontains $existing.Split('|')[0]) { return $false }
                 }
             }
         }
@@ -71,7 +73,7 @@ function Add-ChimeEntry {
             try { $old = ConvertFrom-Json -InputObject $lines[0] } catch { $old = $null }
             if ($old) { Remove-ChimeHistoryItem $old }
         }
-        $lines = @($lines | Select-Object -Last 99) + $Line
+        $lines = @($lines | Select-Object -Last ([Math]::Max(0, 100 - $Line.Count))) + $Line
         $temp = Join-Path $chimeDirectory ([IO.Path]::GetRandomFileName())
         try {
             [IO.File]::WriteAllLines($temp, [string[]]$lines, [Text.UTF8Encoding]::new($false))
@@ -131,7 +133,7 @@ function Invoke-ChimeEvent {
     param($Notification, [string]$Kind, [string]$Directory)
 
     $settings = Read-ChimePolicy
-    $delivery.approvalDelay = $settings.approvalDelay
+    $delivery.approvalDelay = if ($FromCard) { 0 } else { $settings.approvalDelay }
     # A nested project may have its own sounds inside the originating workspace.
     $ruleDirectory = $Directory
     $cwd = ([string]$Notification.cwd).Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
@@ -176,7 +178,21 @@ function Invoke-ChimeEvent {
                     $elapsed -lt 1000 * $settings.repeatSeconds -or $elapsed -gt 360000 -or
                     -not (Test-ChimePending $Notification $promptKind)) { return }
             }
-            if (-not (Register-ChimePrompt $Notification $promptKind $repeat)) { return 'duplicate' }
+            if ($FromCard -and $Notification.route.approvalProject) {
+                $group = Get-ChimeApprovalProject $Notification
+                if (-not $group) { return }
+                # Claim every possible call atomically so a reload or a later
+                # transition to an exact thread cannot deliver the card again.
+                $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $keys = [Collections.Generic.List[string]]::new()
+                foreach ($item in $group.candidates) {
+                    if (Test-ChimeSessionMuted $settings $item.threadId $item.turnId) { return 'muted' }
+                    $turn = Get-ChimeDigest ($item.threadId + '/' + $item.turnId)
+                    $call = Get-ChimeDigest $item.callId
+                    $keys.Add("$turn/approval/$call|$now")
+                }
+                if (-not (Add-ChimeEntry 'recent-prompts.txt' $keys -Unique)) { return 'duplicate' }
+            } elseif (-not (Register-ChimePrompt $Notification $promptKind $repeat)) { return 'duplicate' }
         } else {
             if (-not ($FromLog -or $FromRemote) -or -not $Notification.'turn-id' -or -not $Notification.'thread-id') { return 'invalid' }
             if ($Kind -eq 'allDone') { $delivery.counts = $Notification.counts }
@@ -209,6 +225,7 @@ function Invoke-ChimeEvent {
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
         if ($repeat -and $profile.events.($Notification.kind).enabled -eq $false) { return 'disabled' }
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
+        if ($delivery.route.approvalProject -and $profile.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
         $delivery.mode = Get-ChimeMode $settings $profile $Kind
         if ($delivery.mode -in @('quiet','silent')) { return 'quiet' }
         if ($Kind -in @('approval','question') -and -not $repeat -and
@@ -283,6 +300,14 @@ if (-not $Preview) {
         $kind = 'timeout'
     }
     $Project = [string]$notification.cwd
+    if ($notification.route.approvalProject -and (-not $FromCard -or $FromRemote)) { return }
+    if ($FromCard) {
+        if ($FromLog -or $kind -ne 'approval' -or -not $notification.route -or
+            $notification.route.session -cne $notification.session_id -or
+            -not (Test-ChimeRouteId $notification.tool_use_id) -or
+            -not (Test-ChimeCard $notification)) { return }
+        $notification.route | Add-Member -NotePropertyName approvalCard -NotePropertyValue $true -Force
+    }
     if ($FromRemote) {
         if ($FromLog -or $Signal -eq 'Repeat' -or -not (Test-ChimeRemoteEvent $notification $kind)) { return }
         $delivery.route = $notification.route
@@ -290,8 +315,8 @@ if (-not $Preview) {
         $delivery.route | Add-Member -NotePropertyName remoteLabel -NotePropertyValue $notification.remoteLabel -Force
         $Project = $delivery.route.project
         Refresh-ChimeRouteFocus $delivery.route
-    } elseif ($FromLog) {
-        if ($kind -in @('approval','timeout') -or -not $notification.route) { return }
+    } elseif ($FromLog -or $FromCard) {
+        if (($FromLog -and $kind -in @('approval','timeout')) -or -not $notification.route) { return }
         $delivery.route = $notification.route
         $delivery.route.id = $delivery.id
         $Project = $delivery.route.project
@@ -321,7 +346,7 @@ try {
     $reason = 'error'
 }
 if (-not $Preview -and $reason) {
-    if (($FromLog -or $FromRemote) -and $reason -eq 'duplicate') { return }
+    if (($FromLog -or $FromRemote -or $FromCard) -and $reason -eq 'duplicate') { return }
     if ($delivery.kind) { $kind = $delivery.kind }
     try {
         $entry = [ordered]@{
@@ -330,13 +355,13 @@ if (-not $Preview -and $reason) {
             event = $kind
             project = $delivery.label
             source = $delivery.route.source
-            trigger = if ($FromRemote) { 'remote' } elseif ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
+            trigger = if ($FromCard) { 'card' } elseif ($FromRemote) { 'remote' } elseif ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
         }
         if ($delivery.flash) { $entry.channels.flash = $delivery.flash }
-        $waiting = $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
+        $waiting = -not $delivery.route.approvalProject -and $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
             $reason -in @('played','silent','error','muted','quiet','focus','deferred')
         if ($waiting -or ($delivery.route.session -and $reason -in @('played','error','repeat'))) {
             $folder = Join-Path $chimeDirectory 'receipts'

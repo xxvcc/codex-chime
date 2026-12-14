@@ -140,16 +140,19 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 #notice, #runtime, #error { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.95; }
 #runtime { user-select: text; }
 .actions:not(:empty) { flex-shrink: 0; }
-#check > .actions { margin-top: 14px; flex-wrap: wrap; }
+#reloadNotice { margin-top: 24px; flex-wrap: wrap; }
+#reloadNotice > div:first-child { flex: 1 1 340px; }
 #remoteTitle { overflow-wrap: anywhere; }
 #remote .toolbar button { flex: none; }
-.remoteStatus { padding: 16px 22px; overflow-wrap: anywhere; }
-.remoteStatus .actions { flex-wrap: wrap; gap: 8px; }
-.remoteStatus .actions:has(button:not([hidden])) { margin-top: 12px; }
+.integrationStatus { padding: 16px 22px; overflow-wrap: anywhere; }
+.integrationStatus code { color: var(--muted); font-size: 13px; margin-left: 5px; }
+.integrationStatus .actions { flex-wrap: wrap; gap: 8px; }
+.integrationStatus .actions:has(button:not([hidden])) { margin-top: 12px; }
+.integrationStatus .indicator.warning { color: var(--orange); }
 #remoteEvents .line { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
 #remoteEvents span { white-space: normal; overflow-wrap: anywhere; }
 #remoteEvents span:last-child { font-size: 13px; color: var(--muted); }
-#remoteHooks { border-top: 1px solid var(--line); }
+#remoteHooks, #results:not(:empty) { border-top: 1px solid var(--line); }
 #remoteResult { overflow-wrap: anywhere; }
 .indicator { margin-left: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .indicator::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; }
@@ -296,7 +299,7 @@ summary:hover { color: var(--accent); }
     .rowMenu { margin-right: 9px; }
     #replayResult { padding: 12px 14px; }
     .rule:has(#completionPolicy, #cardScreen, #scenario) { flex-wrap: wrap; }
-    .remoteStatus { padding: 14px; }
+    .integrationStatus { padding: 14px; }
     #remoteEvents .line { grid-template-columns: 1fr; }
     #remoteEvents span:last-child { text-align: left; }
     #completionPolicy { flex: 1 0 100%; }

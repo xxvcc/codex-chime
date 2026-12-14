@@ -8,6 +8,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { trackWorkspace, routeFor } = require('../workspace');
 const { sidebarHint } = require('../identity');
+const { virtualId } = require('../remote-bridge');
 
 test('sidebar evidence overrides the old cwd and manual bindings require a live window', () => {
     const session = randomUUID();
@@ -21,7 +22,10 @@ test('sidebar evidence overrides the old cwd and manual bindings require a live 
     assert.equal(locate(binding).source, 'manual');
     assert.equal(locate({ ...binding, windowId: randomUUID() }).host, undefined);
     assert.equal(sidebarHint(marker + '\nActivating Codex extension').sidebar, '');
-    assert.equal(sidebarHint(marker + '\n' + marker.replace(session, randomUUID())).sidebar, '');
+    const other = randomUUID();
+    const concurrent = sidebarHint(marker + '\n' + marker.replace(session, other));
+    assert.equal(concurrent.sidebar, '');
+    assert.deepEqual(concurrent.multiple, [session, other].sort());
     assert.equal(sidebarHint(marker + '\n' + marker.replace('true', 'false')).visible, '');
 });
 
@@ -82,9 +86,9 @@ function setup(t) {
     const workspace = trackWorkspace(context, vscode, directory, id => opened.push(id));
     const file = path.join(directory, 'workspaces', process.pid + '.json');
     const route = { ...workspace.current(), project: nested, session: randomUUID(), id: randomUUID() };
-    t.after(() => {
+    t.after(async () => {
         for (const item of context.subscriptions) item.dispose();
-        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+        await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 });
     });
     return { context, directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route, opened };
 }
@@ -115,6 +119,32 @@ test('workspace updates track focus and only identify verified Codex editor tabs
     callbacks.roots();
     assert.equal(fs.existsSync(file), false);
     assert.equal(fs.readFileSync(legacy, 'utf8'), first);
+});
+
+test('split editor registration includes visible Codex tabs and namespaces SSH identities', windows, t => {
+    const { callbacks, vscode, workspace, file } = setup(t);
+    const sessions = [randomUUID(), randomUUID(), randomUUID()];
+    const [first, second, hidden] = sessions.map(id => ({
+        input: new vscode.TabInputCustom({ scheme: 'openai-codex', authority: 'route', path: '/local/' + id },
+            'chatgpt.conversationEditor')
+    }));
+    const groups = vscode.window.tabGroups;
+    const all = [{ activeTab: first, tabs: [first, hidden] }, { activeTab: second, tabs: [second] }];
+    Object.defineProperty(groups, 'all', { value: all });
+    groups.activeTabGroup = all[0];
+    callbacks.groups();
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(read().visibleSessions, sessions.slice(0, 2));
+    assert.equal(read().activeSession, sessions[0]);
+    assert.ok(read().sessions.includes(sessions[2]));
+    const sourceId = randomUUID();
+    workspace.setRemote({ roots: ['ssh:' + sourceId], sourceId });
+    const remoteIds = sessions.map(id => virtualId(sourceId, id));
+    assert.deepEqual(read().visibleSessions, remoteIds.slice(0, 2));
+    assert.equal(read().activeSession, remoteIds[0]);
+    all[0].activeTab = hidden;
+    callbacks.tabs();
+    assert.deepEqual(read().visibleSessions, [remoteIds[2], remoteIds[1]]);
 });
 
 test('only the owning window and project can receive a session navigation', windows, async t => {

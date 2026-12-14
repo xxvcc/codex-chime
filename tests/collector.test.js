@@ -112,13 +112,44 @@ test('SSH sends only metadata for possible approvals, with ordered snapshots and
     const task = frame.tasks[0];
     assert.ok(frame.tasksAt <= frame.now && task.suspectedSince <= frame.now);
     assert.match(task.logEpoch, /^[0-9a-f]{32}$/);
+    assert.match(task.approvalProbeKey, /^[0-9a-f]{32}$/);
     assert.ok(task.logOffset > 0);
     s.append('response_item', { type: 'function_call_output', call_id: 'private-call', output: 'private-result' });
     await service.refresh();
     const cleared = await waitFor(() => s.frames.flatMap(item => item.tasks || []).find(item =>
         item.logEpoch === task.logEpoch && item.logOffset > task.logOffset && !item.suspectedCount));
     assert.ok(!cleared.suspectedSince);
+    assert.ok(!Object.hasOwn(cleared, 'approvalProbeKey'));
     assert.doesNotMatch(JSON.stringify(s.frames), /private|request_permissions|"kind":"approval"/);
+});
+
+test('SSH disables the approval probe as soon as a hook is installed or its state is unknown', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    s.begin();
+    s.append('turn_context', { turn_id: s.turnId, approval_policy: 'on-request', approvals_reviewer: 'user' });
+    s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'private-shell-id',
+        arguments: JSON.stringify({ cmd: 'private-command' }) });
+    await service.refresh();
+    const first = await waitFor(() => s.frames.find(frame => frame.tasks?.[0]?.approvalProbeKey));
+    const key = first.tasks[0].approvalProbeKey;
+    assert.match(key, /^[0-9a-f]{32}$/);
+    assert.equal(first.tasks[0].suspectedCount, 0);
+    async function refreshHooks() {
+        const start = s.frames.length;
+        service.heartbeat();
+        return waitFor(() => s.frames.slice(start).find(frame => frame.tasks?.length));
+    }
+    const hook = () => hookState(service.directory, '/usr/bin/python3');
+    assert.equal(hook().change(false).ok, true);
+    assert.ok(!Object.hasOwn((await refreshHooks()).tasks[0], 'approvalProbeKey'));
+    assert.equal(hook().change(true).ok, true);
+    assert.equal((await refreshHooks()).tasks[0].approvalProbeKey, key);
+    fs.writeFileSync(path.join(s.home, 'hooks.json'), '{');
+    const invalid = await refreshHooks();
+    assert.equal(invalid.approval, 'unknown');
+    assert.ok(!Object.hasOwn(invalid.tasks[0], 'approvalProbeKey'));
+    assert.doesNotMatch(JSON.stringify(s.frames), /private|exec_command|"kind":"approval"/);
 });
 
 test('SSH hook backs up and preserves existing TOML or JSON settings and rejects concurrent edits', t => {
@@ -143,6 +174,31 @@ test('SSH hook backs up and preserves existing TOML or JSON settings and rejects
         if (name.endsWith('json')) assert.deepEqual(JSON.parse(restored), JSON.parse(original));
         else assert.equal(restored, original + '\n');
     }
+});
+
+test('SSH consent rejects modified scripts, ambiguous or redirected commands and stale removal', async t => {
+    const { home } = fixture(t);
+    const { directory } = source(home, ['/srv/demo']);
+    const state = () => hookState(directory, '/usr/bin/python3');
+    assert.ok(state().change(false).ok);
+    assert.equal(state().managed, true);
+    const script = path.join(directory, 'approval.py');
+    fs.appendFileSync(script, '# edited');
+    await assert.rejects(state().reviewApproval(null, home, 'trust', () => true), { code: 'hookInvalid' });
+    assert.equal(state().change(false).ok, false);
+    const file = state().file;
+    const original = JSON.parse(fs.readFileSync(file));
+    const [entry] = original.hooks.PermissionRequest;
+    const update = hooks => fs.writeFileSync(file, JSON.stringify({ hooks: { PermissionRequest: hooks } }));
+    update([entry, entry]);
+    assert.equal(state().managed, false);
+    assert.equal(state().change(true).ok, false);
+    update([entry, { hooks: [] }]);
+    assert.throws(() => state().change(true), { code: 'hookInvalid' });
+    entry.hooks[0].command = 'echo extra && ' + entry.hooks[0].command;
+    update([entry]);
+    assert.equal(state().managed, false);
+    assert.equal(state().change(true).ok, false);
 });
 
 test('SSH approvals remain pending for ambiguous concurrent tools', () => {

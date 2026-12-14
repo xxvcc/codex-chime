@@ -7,6 +7,7 @@ const { createMonitor } = require('./session-monitor');
 const { signals, readSettings } = require('./settings');
 const { registrations, routeFor, remoteRoute } = require('./workspace');
 const { remoteInbox } = require('./remote-inbox');
+const { watchCards } = require('./approval-cards');
 const { projectRule } = require('./live');
 const { completionGroups, stalledTasks } = require('./activity');
 
@@ -87,12 +88,26 @@ function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
     } catch { return false; }
 }
 
-async function dispatch({ directory, powershell, extensionPath }, event) {
+async function dispatch(options, event) {
+    const { directory } = options;
     const { threadId, turnId, callId, cwd } = event;
     if ((event.terminal || event.kind === 'question' || event.kind === 'complete') && alreadyHandled(directory, event)) return;
     const settings = readSettings(directory);
     const prefs = settings.sessions[threadId];
     const owners = registrations(directory);
+    if (event.projectCard) {
+        const { windowId, project, sourceId, approvalKey } = event.projectCard;
+        const owner = owners.find(item => item.windowId === windowId && item.sourceId === sourceId);
+        if (owner?.roots.length !== 1 || owner.roots[0] !== project) return;
+        const profile = projectRule(settings, project) || settings;
+        if (!profile.events.approval.enabled) return;
+        const remoteLabel = [profile.displayName || owner.names?.[0] || owner.name, owner.hostLabel]
+            .filter(Boolean).join(' · ');
+        const route = { id: '', project, windowId, host: owner.host, focused: !!owner.focused,
+            activeSession: owner.activeSession || '', source: 'project', approvalProject: true,
+            remote: !!sourceId, sourceId, remoteLabel, hostLabel: owner.hostLabel };
+        return play(options, 'approval', { cwd: project, tool_use_id: approvalKey, route }, ['-FromCard']);
+    }
     const route = event.remote ? remoteRoute(owners, event, '')
         : routeFor(owners, threadId, cwd, '', prefs?.binding);
     const profile = event.kind === 'allDone' ? settings : projectRule(settings, route.project, cwd) || settings;
@@ -115,8 +130,16 @@ async function dispatch({ directory, powershell, extensionPath }, event) {
         Object.assign(payload, { remote: true, sourceId: event.sourceId, remoteLabel: label,
             durationMs: Math.max(0, event.updatedAt - event.startedAt) });
     }
+    const flags = [];
+    if (event.card && kind === 'approval') flags.push('-FromCard');
+    if (event.remote) flags.push('-FromRemote');
+    else if (!event.card) flags.push('-FromLog');
+    return play(options, kind, payload, flags);
+}
+
+function play({ directory, powershell, extensionPath }, kind, payload, flags) {
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(extensionPath, 'codex-sound.ps1'),
-        '-Signal', signals[kind], event.remote ? '-FromRemote' : '-FromLog'];
+        '-Signal', signals[kind], ...flags];
     return new Promise((resolve, reject) => {
         const child = childProcess.execFile(powershell, args, {
             windowsHide: true, timeout: 10000, env: { ...process.env, CODEX_HOME: path.dirname(directory) }
@@ -143,6 +166,12 @@ function logService(options) {
     const pending = new Set();
     const inbox = remoteInbox(directory);
     let remoteTasks = [];
+    const cards = watchCards({
+        ...options,
+        onProjectApproval(projectCard) {
+            dispatch(options, { kind: 'approval', projectCard }).catch(() => update('error'));
+        }
+    }, () => [...tasks, ...remoteTasks], event => schedule(event, monitor));
 
     function plan(events) {
         if (!summarize) return events;
@@ -157,11 +186,12 @@ function logService(options) {
         return [...groups.observe(included, [...tasks, ...remoteTasks].filter(allowed), true), ...suppressed];
     }
 
-    function poll() {
+    function poll(approvalDelay) {
         if (!leader) return;
         const result = inbox.scan(enabled);
-        if (!result.changed && !result.events.length) return;
         remoteTasks = result.tasks;
+        if (enabled) cards.poll(approvalDelay);
+        if (!result.changed && !result.events.length) return;
         const planned = plan(result.events);
         changed();
         for (const event of planned) schedule(event, monitor);
@@ -169,7 +199,7 @@ function logService(options) {
 
     function schedule(event, current) {
         // Give an existing native handler first choice of workspace and summary.
-        const delay = !event.remote && connection()[event.kind] ? 1300 : 0;
+        const delay = !event.remote && !event.card && connection()[event.kind] ? 1300 : 0;
         if (!event.remote) pending.add(event);
         const timer = setTimeout(() => {
             timers.delete(timer);
@@ -235,6 +265,7 @@ function logService(options) {
     }
 
     function stop() {
+        cards.stop();
         const previous = monitor;
         monitor = undefined;
         previous?.dispose();
@@ -264,7 +295,8 @@ function logService(options) {
             if (enabled) start();
             else if (status !== 'off') stop();
             return { leader, monitor: { ...health, status, lastEvent },
-                tasks: enabled ? [...tasks, ...remoteTasks] : [], finishes: groups.finishes };
+                approvalProjects: enabled ? cards.projects() : [],
+                tasks: enabled ? [...tasks, ...remoteTasks].map(cards.project) : [], finishes: groups.finishes };
         },
         checkIdle(snapshot, settings) {
             if (!leader || !monitor) return;

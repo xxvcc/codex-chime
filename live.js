@@ -7,6 +7,7 @@ const { titles } = require('./identity');
 const { createHash } = require('node:crypto');
 
 function projectRule(settings, root, cwd) {
+    if (root.startsWith('ssh:')) return settings.projects.find(project => project.path === root);
     const base = root.toLowerCase() + '\\';
     const local = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').toLowerCase() + '\\';
     const location = local.startsWith(base) ? local : base;
@@ -31,6 +32,7 @@ function snapshot(directory, live, settings, entries, references) {
     const byThread = new Map();
     const requests = new Map();
     const remoteState = {};
+    const approvalCards = {};
     const review = new Map();
     let reviewAt = null;
     function reviewing(thread, since, delay) {
@@ -48,9 +50,17 @@ function snapshot(directory, live, settings, entries, references) {
         routes[threadId] = route;
         byThread.set(threadId, item);
         requests.set(threadId, new Map((item.questionIds || []).map(key => ['question/' + key, item.waitingSince || startedAt])));
+        if (item.approvalCardId) {
+            approvalCards[threadId] = item.approvalCardId;
+            const since = item.approvalCardAt || item.lastActivity || startedAt;
+            if (!reviewing(threadId, since, settings.approvalDelay)) {
+                requests.get(threadId).set('approval/' + item.approvalCardId, since);
+            }
+        }
         if (item.remote) {
             const { turnId, status, online, questionIds, approvalIds } = item;
-            remoteState[threadId] = { turnId, status, online, questionIds, approvalIds };
+            remoteState[threadId] = { turnId, status, online, questionIds,
+                approvalIds: item.approvalCardId ? [...approvalIds, item.approvalCardId] : approvalIds };
             for (const key of approvalIds) {
                 if (!reviewing(threadId, item.waitingSince, settings.approvalDelay)) {
                     requests.get(threadId).set('approval/' + key, item.waitingSince || startedAt);
@@ -58,12 +68,27 @@ function snapshot(directory, live, settings, entries, references) {
             }
         }
     }
+    // A split editor can prove an approval belongs to a project without
+    // identifying any one conversation. Keep this evidence out of task rows.
+    const approvalProjects = {};
+    for (const { windowId, project, approvalKey, candidates } of live.approvalProjects || []) {
+        const profile = projectRule(settings, project);
+        const matches = candidates.every(({ threadId, turnId }) => {
+            const task = byThread.get(threadId);
+            const route = routes[threadId];
+            return task?.turnId === turnId && task.running && (!task.remote || task.online) &&
+                route.windowId === windowId && route.project === project &&
+                projectRule(settings, project, task.cwd) === profile;
+        });
+        if (matches) approvalProjects[windowId] = { approvalKey, project, candidates };
+    }
     const matched = new Set();
     for (const entry of entries) {
         const ref = references.get(entry.id);
         if (!ref?.route || entry.reason === 'resolved') continue;
         const thread = ref.route.session || entry.id;
         const current = byThread.get(thread);
+        if (ref.route.approvalCard && (current?.approvalCardId !== ref.tool_use_id || review.has(thread))) continue;
         const sameTurn = current && ref.turn_id === current.turnId;
         if (ref.route.remote && !current?.remote) continue;
         if (entry.pending && entry.event === 'approval' && !ref.route.remote &&
@@ -141,7 +166,8 @@ function snapshot(directory, live, settings, entries, references) {
     const tasks = [...rows.values()].sort((a, b) => rank[a.status] - rank[b.status] ||
         Number(!!b.suspected) - Number(!!a.suspected) ||
         Number(b.pinned) - Number(a.pinned) || a.waitingSince - b.waitingSince || b.updatedAt - a.updatedAt);
-    return { owner: process.pid, monitor: live.monitor, tasks, routes, remoteState, reviewAt, finishes: live.finishes || [], language: settings.language,
+    return { owner: process.pid, monitor: live.monitor, tasks, routes, remoteState, approvalCards, approvalProjects,
+        reviewAt, finishes: live.finishes || [], language: settings.language,
         floating: settings.floating === true && !settings.presentation };
 }
 

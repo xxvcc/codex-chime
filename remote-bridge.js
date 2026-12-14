@@ -95,21 +95,28 @@ function normalizeBatch(message, channel, at) {
         check(Array.isArray(message.tasks) && message.tasks.length <= 64);
         const snapshotAt = message.tasksAt ?? message.now;
         check(Number.isSafeInteger(snapshotAt) && snapshotAt >= 0);
+        const allowApprovalProbe = message.approval === 'off' || message.approval === 'unavailable' ||
+            ['untrusted', 'disabled', 'modified'].includes(message.approvalTrust);
         tasks = message.tasks.map(task => {
             check(states.has(task.status));
             const { logEpoch, logOffset, logModified, suspectedSince, suspectedCount = 0 } = task;
+            const { approvalProbeKey } = task;
+            check(approvalProbeKey === undefined ||
+                (typeof approvalProbeKey === 'string' && /^[a-f0-9]{32}$/.test(approvalProbeKey)));
             check(logEpoch === undefined || (typeof logEpoch === 'string' && /^[a-f0-9]{32}$/.test(logEpoch)));
             check(logOffset === undefined || (Number.isSafeInteger(logOffset) && logOffset >= 0));
             check(logModified === undefined || (Number.isFinite(logModified) && logModified >= 0));
             check(suspectedSince == null || (Number.isSafeInteger(suspectedSince) && suspectedSince >= 0));
             check(Number.isInteger(suspectedCount) && suspectedCount >= 0 && suspectedCount <= 32);
+            const approvalIds = ids(task.approvalIds);
             return { ...base(task), snapshotAt, logEpoch, logOffset, logModified,
+                ...(allowApprovalProbe && !approvalIds.length && approvalProbeKey && { approvalProbeKey }),
                 suspectedSince: localTime(suspectedSince), suspectedCount,
                 status: task.status, running: task.running === true,
                 restored: task.restored === true, lastActivity: localTime(task.lastActivity),
                 longCommand: task.longCommand === true, waitingSince: localTime(task.waitingSince),
                 remaining: Number.isSafeInteger(task.remaining) ? Math.max(0, task.remaining) : 0,
-                questionIds: ids(task.questionIds), approvalIds: ids(task.approvalIds) };
+                questionIds: ids(task.questionIds), approvalIds };
         });
     }
     return { batch, tasks, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
@@ -140,6 +147,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
     let retryAt = 0;
     let busy = false;
     let inspectTrust = false;
+    let lastSource;
 
     function register(active) {
         updateWindow(active ? { sourceId: channel.sourceId, hostLabel: state.host,
@@ -196,7 +204,16 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         state.reason = /^[a-zA-Z]{1,32}$/.test(message.reason || '') ? message.reason : '';
         if (['off', 'installed', 'verified', 'unavailable', 'unknown'].includes(message.approval)) {
             state.approval = message.approval;
-            if (!['installed', 'verified'].includes(state.approval)) state.approvalTrust = undefined;
+            state.approvalManaged = message.approvalManaged === true;
+            state.lastHookAt = Number.isSafeInteger(message.lastHookAt) && Number.isSafeInteger(message.now)
+                ? Math.min(Date.now(), Date.now() + message.lastHookAt - message.now) : undefined;
+            if (trustStates.includes(message.approvalTrust)) {
+                if (state.approvalTrust && state.approvalTrust !== message.approvalTrust &&
+                    trustStates.includes(state.approvalTrust) &&
+                    [state.approvalTrust, message.approvalTrust].includes('trusted')) state.reloadPending = true;
+                state.approvalTrust = message.approvalTrust;
+            }
+            else if (!['installed', 'verified'].includes(state.approval)) state.approvalTrust = undefined;
             else if (channel && inspectTrust && !state.approvalTrust) void checkTrust();
         }
     }
@@ -227,6 +244,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         busy = true;
         channel = undefined;
         state.approvalTrust = undefined;
+        state.supportsConsent = false;
         state.approval = 'unknown';
         register(false);
         state.status = enabled ? 'starting' : 'off';
@@ -252,6 +270,9 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
                 result.roots.every(key => rootId.test(key)));
             channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
                 supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
+            state.supportsConsent = result.supportsConsent === true;
+            if (lastSource !== channel.sourceId) state.reloadPending = false;
+            lastSource = channel.sourceId;
             register(true);
             if (inspectTrust) void checkTrust();
         } catch {
@@ -288,7 +309,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             if (!active) fs.rmSync(file, { force: true });
             void connect();
         },
-        async manage(action) {
+        async manage(action, options = {}) {
             if (action === 'install') {
                 const selection = await vscode.window.showOpenDialog({
                     title: 'Codex Chime Remote · VSIX', canSelectMany: false, filters: { VSIX: ['vsix'] },
@@ -302,11 +323,23 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
                 await connect();
                 return !!channel;
             }
-            if (!channel || !enabled || !['test', 'installHook', 'removeHook'].includes(action)) return false;
+            const consent = ['trustHook', 'revokeHook'].includes(action);
+            if (!channel || !enabled || !vscode.workspace.isTrusted ||
+                !(consent ? state.supportsConsent : ['test', 'installHook', 'removeHook'].includes(action))) return false;
             const active = channel;
             const before = active.seq;
             const reply = await timed(vscode.commands.executeCommand('codexChimeRemote.manage',
-                { token: active.token, action }), action === 'test' ? 10000 : 180000);
+                { token: active.token, action, en: options.en }), action === 'test' ? 10000 : 180000);
+            if (channel !== active || disposed || !enabled || !vscode.workspace.isTrusted) return false;
+            if (consent && reply?.ok) {
+                if (reply.trust !== (action === 'trustHook' ? 'trusted' : 'untrusted')) return false;
+                active.trustRequest++;
+                state.approvalTrust = reply.trust;
+                state.reloadPending = true;
+                changed();
+                if (reply.reload === true) await options.reload?.();
+            }
+            if (action === 'removeHook' && reply?.ok) state.reloadPending = true;
             if (action === 'test' && reply?.ok) {
                 for (let attempt = 0; attempt < 50 && channel === active && before === active.seq; attempt++) {
                     await new Promise(resolve => setTimeout(resolve, 100));
@@ -314,6 +347,11 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
                 return channel === active && active.seq !== before;
             }
             if (reply?.reason) updateHealth(reply);
+            if (reply?.ok && action === 'installHook' && state.supportsConsent) {
+                state.approval = 'installed';
+                await checkTrust();
+                if (active !== channel) return false;
+            }
             return reply?.ok === true;
         },
         dispose() {

@@ -1,5 +1,5 @@
 {
-  "description": "Codex alerts and task tracking across local and Remote-SSH projects. Windows sounds, speech and desktop notifications. Remote workspaces require Codex Chime Remote.",
+  "description": "Windows chimes, speech and desktop cards for Codex completions, questions, approvals and failures. Track local and Linux Remote-SSH projects with Codex Chime Remote.",
   "switchTask": "Switch Codex conversation",
   "open": "Sound settings",
   "rules": "Notification rules",

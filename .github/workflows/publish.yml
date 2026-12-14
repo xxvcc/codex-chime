@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extension: ${{ fromJSON(contains(inputs.tag, '-preview.') && '["codex-chime-remote","codex-chime"]' || '["codex-chime"]') }}
+        extension: ${{ fromJSON((github.event.release.tag_name || inputs.tag) == 'v1.1.0' && '["codex-chime"]' || '["codex-chime-remote","codex-chime"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: marketplace

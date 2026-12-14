@@ -16,7 +16,7 @@ function setup(t) {
     const threadId = randomUUID();
     const turnId = randomUUID();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-    async function connect(sourceId, host, checkTrust) {
+    async function connect(sourceId, host, checkTrust, consent) {
         const windowId = randomUUID();
         const noop = { dispose() {} };
         let token;
@@ -33,14 +33,14 @@ function setup(t) {
                 registerCommand(name, handler) { receive = handler; return noop; },
                 async executeCommand(name, request) {
                     if (name === 'codexChimeRemote.manage') {
-                        assert.equal(request.action, 'checkTrust');
                         assert.equal(request.token, token);
+                        if (request.action !== 'checkTrust') return consent(request.action);
                         return { ok: true, trust: await checkTrust() };
                     }
                     assert.equal(name, 'codexChimeRemote.connect');
                     token = request.token;
                     return { sourceId, roots: [projectKey], protocol: 1, version: '1.2.0', status: 'waiting',
-                        approval: 'installed', supportsHookTrust: !!checkTrust };
+                        approval: 'installed', supportsHookTrust: !!checkTrust, supportsConsent: !!consent };
                 }
             }
         };
@@ -59,6 +59,33 @@ function setup(t) {
     }
     return { dir, connect, threadId };
 }
+
+test('remote consent requires a live channel and an explicit matching trust result', async t => {
+    const { connect } = setup(t);
+    let reloads = 0;
+    const options = { reload: () => reloads++ };
+    const stale = await connect(randomUUID(), 'legacy');
+    assert.equal(await stale.client.manage('trustHook', options), false);
+    let answer = { ok: false, reason: 'cancelled', reload: true };
+    const { client } = await connect(randomUUID(), 'current', () => 'untrusted', () => answer);
+    assert.equal(await client.manage('trustHook', options), false);
+    answer = { ok: true, trust: 'untrusted', reload: true };
+    assert.equal(await client.manage('trustHook', options), false);
+    answer = { ok: true, trust: 'trusted', reload: false };
+    assert.equal(await client.manage('trustHook', options), true);
+    assert.equal(client.state.reloadPending, true);
+    assert.equal(reloads, 0);
+    answer = { ok: true, trust: 'untrusted', reload: true };
+    assert.equal(await client.manage('revokeHook', options), true);
+    assert.equal(reloads, 1);
+    let resolve;
+    answer = new Promise(done => { resolve = done; });
+    const pending = client.manage('trustHook', options);
+    await client.manage('retry');
+    resolve({ ok: true, trust: 'trusted', reload: true });
+    assert.equal(await pending, false);
+    assert.equal(reloads, 1);
+});
 
 test('remote trust is independent of received approvals and drops stale and unexpected replies', async t => {
     const { connect } = setup(t);
@@ -271,6 +298,24 @@ test('an equivalent peer can take over an offline snapshot without another alert
     assert.deepEqual(result.events, []);
 });
 
+test('an online SSH peer cannot revive a probe disabled by a more recent hook configuration', async t => {
+    const { connect, dir } = setup(t);
+    const source = randomUUID();
+    const latest = await connect(source, 'main');
+    const peer = await connect(source, 'alias');
+    let now = latest.message.now;
+    t.mock.method(Date, 'now', () => now);
+    const task = { ...latest.row, status: 'running', running: true, logEpoch: 'a'.repeat(32), logOffset: 555 };
+    peer.receive({ ...peer.message, now, tasksAt: now - 1, events: [], approval: 'off',
+        tasks: [{ ...task, approvalProbeKey: 'b'.repeat(32) }] });
+    latest.receive({ ...latest.message, now, tasksAt: now, events: [], approval: 'installed', tasks: [task] });
+    now += 46000;
+    peer.receive({ ...peer.message, now, seq: 2, tasks: undefined, events: [] });
+    const [row] = remoteInbox(dir).scan(true).tasks;
+    assert.equal(row.online, true);
+    assert.equal(row.approvalProbeKey, undefined);
+});
+
 test('a delayed approval is discarded after resolution or expiry even if a peer still has an old snapshot', async t => {
     const { connect, dir } = setup(t);
     const source = randomUUID();
@@ -329,6 +374,33 @@ test('reconnect delivers a still-open cross-turn question once', async t => {
     ] });
     assert.deepEqual(remoteInbox(dir).scan(true).events.map(event => event.kind), ['question']);
     assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+});
+
+test('SSH accepts only an optional approval probe digest and suppresses it for hooks', async t => {
+    const { connect, dir } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'main');
+    const key = 'abc123de'.repeat(4);
+    const task = { ...row, running: true, status: 'running', approvalProbeKey: key,
+        tools: [{ id: 'private-id', arguments: 'private-argument' }] };
+    const frame = { ...message, approval: 'off', tasks: [task], events: [] };
+    for (const invalid of [null, 1, [key], '', key.toUpperCase(), key.slice(1), key + '0', 'g'.repeat(32)]) {
+        assert.equal(receive({ ...frame, tasks: [{ ...task, approvalProbeKey: invalid }] }).accepted, false);
+    }
+    assert.equal(receive(frame).accepted, true);
+    const inbox = remoteInbox(dir);
+    const first = inbox.scan(true);
+    assert.equal(first.tasks[0].approvalProbeKey, key);
+    assert.doesNotMatch(JSON.stringify(first), /private|tools/);
+    assert.deepEqual(first.events, []);
+    let seq = 1;
+    for (const approval of ['installed', 'verified', 'unknown']) {
+        assert.equal(receive({ ...frame, seq: ++seq, approval }).accepted, true);
+        assert.ok(!Object.hasOwn(inbox.scan(true).tasks[0], 'approvalProbeKey'));
+    }
+    assert.equal(receive({ ...frame, seq: ++seq, tasks: [{ ...task, approvalIds: [randomUUID()] }] }).accepted, true);
+    assert.ok(!Object.hasOwn(inbox.scan(true).tasks[0], 'approvalProbeKey'));
+    assert.equal(receive({ ...message, seq: ++seq, events: [] }).accepted, true);
+    assert.ok(!Object.hasOwn(inbox.scan(true).tasks[0], 'approvalProbeKey'));
 });
 
 test('remote suspected approvals carry only bounded counts and adjusted timestamps', async t => {

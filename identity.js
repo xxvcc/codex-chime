@@ -54,7 +54,8 @@ function sidebarHint(text) {
             active.clear();
         }
     }
-    if (active.size > 1) return { sidebar: '', visible: '' };
+    // Preserve the conflict for card matching without choosing a sidebar route.
+    if (active.size > 1) return { sidebar: '', visible: '', multiple: [...active].sort() };
     const visible = [...active][0] || '';
     return { sidebar: visible || selected, visible };
 }
@@ -66,7 +67,8 @@ function observeSidebar(context, changed) {
     let current = read();
     const refresh = () => {
         const next = read();
-        if (current.sidebar !== next.sidebar || current.visible !== next.visible) {
+        if (current.sidebar !== next.sidebar || current.visible !== next.visible ||
+            current.multiple?.join() !== next.multiple?.join()) {
             current = next;
             changed();
         }

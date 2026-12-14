@@ -1,57 +1,57 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download the Windows VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.1.0/codex-chime-1.1.0.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Windows VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-1.4.0.vsix) · [Linux collector VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-remote-1.4.0.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.3.0 preview · Local and remote approval status
+## Stable release 1.4.0
 
-Choose **Tasks → Possible approval** to find conversations worth checking. With session monitoring enabled, Chime can flag explicit permission requests, commands requesting additional access and some calls under stricter policies after about 1.5 seconds without a result. Click the task to check Codex. A command may already be running.
-
-These visual hints appear in Tasks, the status bar and the floating panel without hooks. They are silent and separate from the pending count. Approval sounds, speech and desktop cards still require the optional `PermissionRequest` integration.
-
-This preview also improves ordering across SSH windows, retries after reconnect and duplicate question handling. When a large log prevents Chime from determining whether a question is still open, it suppresses the completion alert for that turn.
-
-### Remote-SSH
-
-Use the main extension on Windows and add the companion to each Linux host you connect to over Remote-SSH. Linux detects questions from session logs. The optional `PreToolUse` hook listed under Windows applies to local tasks. Both VSIX files are also available in the [GitHub preview](https://github.com/xxvcc/codex-chime/releases/tag/v1.3.0-preview.1).
-
-1. On Windows, search for `@id:Longlan.codex-chime` in the Extensions view, select **Switch to Pre-Release Version** or **Install Pre-Release Version**, then reload the window.
-2. Connect to Linux using Remote-SSH, open a trusted project and search for `@id:Longlan.codex-chime-remote`. Install the [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) preview on **SSH: hostname**. For offline setup, use **Install from VSIX** on each side.
-3. In **Chime → Setup**, check the host, collector version and latest heartbeat. Use **Test remote connection** to check communication and **Test all channels** for Windows output. Run a Codex task in this project to verify log detection and alerts.
-4. The remote default is `$CODEX_HOME/sessions` or `~/.codex/sessions`. For another location, set `codexChimeRemote.codexHome` in VS Code remote user settings to the absolute parent directory of `sessions`, then choose **Check again**.
-
-The collector parses logs on Linux and sends events for projects inside the current window’s workspace roots. Monitoring covers completion, structured questions and terminal failures recorded by Codex. Windows handles chimes, speech and cards. In **Tasks**, filter by host or group by project to distinguish projects with the same name on different hosts. Opening a remote task targets the matching SSH window and requires a compatible Codex editor.
-
-**Optional remote approval alerts** require Python 3 on the host. Choose **Setup → Add remote approval hook** and confirm. The collector backs up any existing configuration before editing it. Open `/hooks` in remote Codex under the same Linux user and Codex home, then review and trust Chime’s `PermissionRequest` hook. Automatic review can also trigger an alert. Before uninstalling the collector, choose **Remove remote approval hook** in that SSH window.
-
-**Hook trust checks** use Codex’s `hooks/list` separately on Windows and Linux. The collector returns only the status for this check. **Awaiting trust** means Codex needs you to review the command. If the check fails, trust is unknown. Verify it in `/hooks` on the corresponding host. **Approval event received** records a past request only. Remote trust checks require version 1.2.1 or newer on both sides. The 1.2.0 collector still sends completion, question and failure alerts.
-
-Keep the SSH window connected for live alerts. During a disconnect, task state can become stale. Recovery uses available logs and a short retry queue. Some approval prompts and errors only exist while Codex is running. See [Privacy](PRIVACY.md) for data handling and cleanup.
-
-The conversation menu can mute completions for this turn or for 30 minutes. When an approval recheck delay is active, requests under review wait before joining the pending count. Open **Tasks → Latest alert outcome** to check queued alerts, delivery and reasons for silence.
-
-## First stable release · 1.1.0
-
-- Pending approvals and questions stay in **Live tasks** when you clear history or history reaches its 100-entry limit.
-- If another window resets a project while you adjust its volume, the pending edit can no longer overwrite your global settings.
-- New tasks appear even while you hover over a group. If a voice phrase fails to save, you can correct it and retry immediately.
-
-**Upgrading? Uninstall `codex-chime-local.codex-chime` before installing `Longlan.codex-chime`.** The two extensions register conflicting commands. Keep your Chime data directory and existing integrations so the new version can reuse your project names, sounds and preferences.
+**Session monitoring works by default without hooks.** Windows can also recognize visible Codex approval cards. For background conversations, add the optional approval hook separately on Windows or on a specific SSH host. Chime uses the standard Codex startup process without an extra launcher. Codex handles commands, file changes and permission requests under your existing policies.
 
 ![Sounds with approval chime, volume, voice and card settings in the Chinese interface](docs/sounds.png)
 
 ## Get started
 
-Use Windows 10 or 11, Windows PowerShell 5.1, VS Code 1.95 or later and a version of Codex that writes local session logs. Speech uses an installed Windows voice.
+Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by **Longlan**. Alternatively, download `codex-chime-1.1.0.vsix` and select **Install from VSIX** in the Extensions menu. Reload each project window.
-2. Open a trusted local project, click **Chime** in the status bar and select **English**. **Setup → Monitor session logs** is on by default. Completion and question alerts work without editing `config.toml` or trusting hooks.
-3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a new Codex conversation to check live alerts.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan. For offline setup, open `codex-chime-1.4.0.vsix` using **Install from VSIX**. Reload the window when prompted.
+2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
+3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
-To hear two chimes for approval requests, choose **Setup → Add approval alerts** and confirm. Chime backs up any existing `config.toml` and adds `PermissionRequest`. Review and trust the command in **Codex Settings → Hooks** or the CLI’s `/hooks`. Automatic review can also trigger this alert. Check the decision in Codex. Your permission and approval policies still apply.
+**Upgrading from the local build?** If you installed `codex-chime-local.codex-chime`, uninstall it first to avoid command conflicts with `Longlan.codex-chime`. Keep your Chime data directory and existing integrations to reuse your project names, sounds and preferences.
 
-Existing `notify`, `PermissionRequest` and `PreToolUse` integrations continue to work. Chime deduplicates events received through both logs and integrations. Choose **Update runtime** or **Repair integration** when prompted under **Setup** and check hook trust. If an older `codex-sound.ps1` forwards to another directory, update the complete set of scripts and audio files there too.
+### Remote-SSH
+
+1. Connect to Linux using Remote-SSH and open a trusted project directory. Install [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) 1.4.0 on each SSH host. Search for `@id:Longlan.codex-chime-remote` or install `codex-chime-remote-1.4.0.vsix` on that host.
+2. In **Setup**, check the host, version and latest heartbeat. Select **Test remote connection**, then run a Codex task in this project.
+3. The remote default is `$CODEX_HOME/sessions` or `~/.codex/sessions`. For another location, set `codexChimeRemote.codexHome` in remote user settings to the absolute parent directory of `sessions`, then choose **Check again**.
+
+The collector parses logs on Linux and sends event metadata for projects inside the current workspace roots over the existing SSH connection. Windows handles chimes, speech and cards. Filter **Tasks** by host to distinguish projects with the same name. Opening a remote task targets the matching SSH window and requires a compatible Codex editor.
+
+Keep the SSH window online for live alerts. State can become stale during a disconnect. Recovery uses available logs and a short retry queue. Temporary prompts and some errors may disappear before reconnection. [Data and recovery](PRIVACY.md)
+
+## How alerts work
+
+| Source | What Chime detects | Result |
+|---|---|---|
+| Session logs | Main turn completions, structured questions and terminal failures written to the log | Uses each event’s rules. Questions work without `PreToolUse`. |
+| Possible approval | Some permission requests, elevated commands or calls under stricter approval policies have no result after about 1.5 seconds. The command may already be running. | A silent indicator in Tasks, the status bar and the floating panel, with a separate filter and count. |
+| Codex approval card | Windows accessibility checks confirm the same approval controls twice during an eligible tool call. | Uses project approval rules. The alert history shows **Codex approval card**. |
+| Optional `PermissionRequest` | Codex runs a trusted approval hook, including in hidden chats. | Uses approval rules. Automatic review can also trigger the hook. Check the decision in Codex. |
+
+Card detection depends on the default window title, a visible English or Simplified Chinese button group and an active tool call. Idle sessions, hidden or quickly dismissed cards, custom titles and changed layouts can prevent detection. If several candidates share a single-folder project, Chime can alert for the project alone without creating a conversation-specific pending task or opening a guessed conversation. It skips ambiguous projects. Trusted Chime approval hooks take priority. Card detection can still work when Codex reports a disabled, modified or untrusted hook.
+
+## Optional approval hook
+
+![Setup example showing an SSH host awaiting trust and the last approval event on Windows](docs/setup.png)
+
+1. In **Setup**, choose **Add approval alerts** or **Add remote approval hook** where Codex runs. The optional Linux hook needs system Python 3. Chime backs up existing configuration before adding `PermissionRequest` on a fresh install.
+2. Review the target host, configuration path and command in the VS Code dialog. Choose **Trust and Reload Window** to let Codex reload the configuration in this window. With tasks in progress, choose **Trust and Reload Later**. If you cancel, return to **Review and trust hook** on the same host. Other open windows may still use older settings. Save your work and reload them individually as needed.
+3. Select **Check again**. **Trusted** reflects the trust recorded by Codex. **Last approval event** shows when a request was received. To verify delivery, check that the time updates after a real approval request on that host.
+
+Trust applies to all projects sharing that user's Codex configuration on the selected host. Chime offers to trust only its own managed alert script. If the version is too old, the command has changed or the check fails, open **Codex Settings → Hooks** or run `/hooks` on the same host, as the same user, with the same `CODEX_HOME`. Earlier collectors can still send completion, question and failure events. Use 1.4.0 on both sides to manage remote trust in Setup.
+
+Existing `notify`, `PermissionRequest` and local `PreToolUse` integrations continue to work. Chime deduplicates events from logs and integrations. Choose **Update runtime** or **Repair integration** when prompted under **Setup** and check hook trust. If an older `codex-sound.ps1` forwards to another directory, update the complete set of scripts and audio files there too.
 
 ## Shortcuts
 
@@ -83,7 +83,7 @@ In **Sounds**, the switch on the right controls all alerts for the event. Set th
 | Issues and recovery | Possibly stalled, wait timeout, connection failure, quota exhausted, conversation responding again |
 | Other | Task started, task cancelled |
 
-Fresh installs enable the first four event switches. Approval requests also need the optional hook. Upgrades preserve your previous failure chime and repeat preferences. Starts, cancellations, failures, stalls, completion summaries and connection events require the session log monitor.
+Fresh installs enable the first four event switches. Upgrades preserve your previous failure chime and repeat preferences. Starts, cancellations, failures, stalls, completion summaries and connection events require the session log monitor.
 
 - **All tasks done** is off by default. Enable it under **Sounds → Scope → Global defaults**. When two or more observed conversations overlap, the last alert becomes a summary of completed, failed and cancelled tasks. Voice and cards can report the counts. While active, this option uses per-turn alerts and suspends timed grouping. Restored tasks are excluded.
 - **Possibly stalled** alerts once after 3, 5, 10, 15 or 30 minutes without logs from a running task. The initial default is 5 minutes. Waiting for approvals and replies is excluded. New progress resets the timer. A long command can also have a quiet log.
@@ -117,7 +117,9 @@ The status bar separately counts running conversations and pending requests. One
 
 ![Tasks with sample conversations grouped by project and pending requests in the Chinese interface](docs/tasks.png)
 
-Click a live task name or **Open conversation** to look up its VS Code window again. For local tasks, if Chime cannot identify that window, it opens the conversation in a Codex tab in the current window and keeps the original project name. This requires a compatible Codex editor. The preview also looks up the conversation again when you click a desktop card.
+Click a live task name, **Open conversation** or a desktop card linked to a conversation to look up its VS Code window again. For local tasks, if Chime cannot identify that window, it opens the conversation in a Codex tab in the current window and keeps the original project name. This requires a compatible Codex editor.
+
+The conversation menu can mute completions for this turn or for 30 minutes. **Tasks → Latest alert outcome** shows queued alerts, delivery and reasons for silence. Approvals under review wait before joining the pending count. When large logs prevent Chime from determining whether a question is still open, it holds the completion alert for that turn.
 
 **Tasks → Floating panel** and **Rules → Flash the taskbar** are off by default. Drag the title bar to move the panel or collapse it to see counts only. The top menu offers a waiting filter, project groups, opacity, edge snapping, folding after five seconds away and hiding read completions after a minute.
 
@@ -127,7 +129,7 @@ Expand **Diagnostic log** to filter the last 100 events by outcome. Check the tr
 
 ## Removal and development
 
-Log-only users can uninstall directly. For Chime-managed integrations, first select **Remove approval hook** or **Disconnect** in **Setup**. Manage earlier custom integrations separately. See [Privacy](PRIVACY.md) for retention and cleanup.
+With default monitoring alone, uninstall directly. For managed hooks on each host, open **Setup** and select **Revoke trust**, then **Remove remote approval hook** or **Remove local approval hook**. Use **Disconnect** for older full integrations. Reload as prompted before uninstalling the collector and main extension. Manage custom hooks and forwarding scripts separately. [Retention and cleanup](PRIVACY.md)
 
 Build on Windows with Node 24, npm and Windows PowerShell 5.1. Run `npm ci`, `npm test` and `npm run package`. Press F5 in VS Code to start the Extension Development Host. Use a separate `CODEX_HOME` for testing.
 

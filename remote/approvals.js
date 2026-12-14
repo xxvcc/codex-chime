@@ -3,9 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { parse } = require('smol-toml');
 const { digest, uuid, readFile, save } = require('./storage');
-const { queryHooks } = require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
+const { queryHooks, reviewHook, assertRemovable, assertUntrustedSlot, hasManagedBlock, removeManagedBlock } =
+    require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
 
 const observer = fs.readFileSync(path.join(__dirname, 'approval.py'), 'utf8');
 const marker = '# Codex Chime Remote · PermissionRequest';
@@ -41,12 +43,23 @@ function hookState(directory, python = pythonPath()) {
     const matches = value => value?.endsWith(' -I ' + quote(script));
     const owned = group => group.hooks?.some(hook => hook.type === 'command' && matches(hook.command));
     const jsonGroup = entries.find(owned);
-    const tomlGroup = config.hooks?.PermissionRequest?.find(owned);
+    const groups = config.hooks?.PermissionRequest ?? [];
+    const tomlGroup = groups.find(owned);
     const installed = !!(tomlGroup || jsonGroup);
-    const inline = !!tomlGroup || (!jsonGroup && !data.hooks && !!config.hooks);
+    const inline = !!tomlGroup || (!jsonGroup && !data.hooks && Object.keys(config.hooks || {}).some(key => key !== 'state'));
     const file = inline ? tomlFile : jsonFile;
     const original = inline ? toml : json;
-    const current = installed && readFile(script) === observer;
+    const content = readFile(script);
+    const current = installed && content === observer;
+    const expected = { hooks: [{ type: 'command', command, async: true, timeout: 3 }] };
+    const nl = toml?.includes('\r\n') ? '\r\n' : '\n';
+    const block = [marker, '[[hooks.PermissionRequest]]', '[[hooks.PermissionRequest.hooks]]',
+        'type = "command"', 'command = ' + JSON.stringify(command), 'async = true', 'timeout = 3',
+        '# End Codex Chime Remote', ''].join(nl);
+    const managed = installed && !/[\x00-\x1f]/.test(command) &&
+        [...entries, ...groups].filter(owned).length === 1 &&
+        (inline ? hasManagedBlock(toml, block) && isDeepStrictEqual(tomlGroup, parse(block).hooks.PermissionRequest[0])
+            : isDeepStrictEqual(jsonGroup, expected));
     const status = !python ? 'unavailable' : !installed ? 'off' : current ? 'installed' : 'unknown';
 
     function jsonUpdate(remove) {
@@ -58,23 +71,17 @@ function hookState(directory, python = pythonPath()) {
         } else {
             data.hooks ??= {};
             data.hooks.PermissionRequest = entries;
-            entries.push({ hooks: [{ type: 'command', command, async: true, timeout: 3 }] });
+            entries.push(expected);
         }
         return JSON.stringify(data, null, 2) + '\n';
     }
 
     function tomlUpdate(remove) {
         const text = original || '';
-        const nl = text.includes('\r\n') ? '\r\n' : '\n';
-        const lines = [marker, '[[hooks.PermissionRequest]]', '[[hooks.PermissionRequest.hooks]]',
-            'type = "command"', 'command = ' + JSON.stringify(command), 'async = true', 'timeout = 3',
-            '# End Codex Chime Remote', ''];
-        const block = lines.join(nl);
         const added = nl + separator + nl;
         let next;
         if (remove) {
-            if (!text.includes(block)) throw new Error('Changed integration');
-            next = text.includes(added + block) ? text.replace(added + block, '') : text.replace(block, '');
+            next = removeManagedBlock(text, block, separator);
         } else {
             next = text + (text && !text.endsWith('\n') ? added : '') + block;
         }
@@ -86,12 +93,25 @@ function hookState(directory, python = pythonPath()) {
     function change(remove) {
         if (!remove && !python) return { ok: false, reason: 'python' };
         if (remove && !installed) return { ok: true };
+        if ((installed && !managed) || (!remove && content !== undefined && content !== observer)) {
+            return { ok: false, reason: 'hookInvalid' };
+        }
+        if (remove) {
+            const list = inline ? groups : entries;
+            assertRemovable(config, file, list.indexOf(tomlGroup || jsonGroup), list.length);
+        }
         const changeConfig = remove || !installed;
+        // A previously removed hook can still own this exact indexed Codex
+        // trust key. Avoid silently reactivating that grant on reinstall.
+        if (!remove && !installed) {
+            const index = inline ? groups.length : entries.length;
+            assertUntrustedSlot(config, file, index);
+        }
         const next = changeConfig && (inline ? tomlUpdate(remove) : jsonUpdate(remove));
         const lock = path.join(directory, 'integration.lock');
         const fd = fs.openSync(lock, 'wx', 0o600);
         try {
-            if (readFile(jsonFile) !== json || readFile(tomlFile) !== toml) {
+            if (readFile(jsonFile) !== json || readFile(tomlFile) !== toml || readFile(script) !== content) {
                 return { ok: false, reason: 'invalidConfig' };
             }
             if (changeConfig && original !== undefined) save(file + '.chime-' + randomUUID() + '.bak', original, true);
@@ -105,14 +125,27 @@ function hookState(directory, python = pythonPath()) {
         }
     }
     async function checkTrust(executable, cwd) {
-        if (status !== 'installed') return;
+        if (!installed) return;
         const result = await queryHooks(executable, path.dirname(directory), cwd, hook => {
             if (hook.sourcePath && hook.sourcePath !== file) return;
-            if (hook.eventName === 'permissionRequest' && matches(hook.command)) return 'approval';
+            if (hook.eventName === 'permissionRequest' && hook.command === command) return 'approval';
         });
         return result.approval || result.reason || 'hookNotFound';
     }
-    return { installed, status, file, change, checkTrust };
+    async function reviewApproval(executable, cwd, action, connected) {
+        if (!managed || (action === 'trust' && status !== 'installed')) {
+            throw Object.assign(new Error('hookInvalid'), { code: 'hookInvalid' });
+        }
+        return reviewHook({
+            executable, home: path.dirname(directory), cwd, action, command, sourcePath: file,
+            validate() {
+                const fresh = hookState(directory, python);
+                return connected() && fresh.file === file && fresh.managed && (action === 'revoke' || fresh.status === 'installed');
+            }
+        });
+    }
+    const revision = installed ? digest(JSON.stringify([toml, json, current])) : undefined;
+    return { installed, managed, status, file, change, checkTrust, reviewApproval, revision };
 }
 
 function matches(request, tool) {

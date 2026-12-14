@@ -292,7 +292,7 @@ function Show-ChimeCard {
         $canRoute = Test-ChimeRouteId $route.session
         $useHost = $canRoute -and ($route.remote -or (Read-ChimeLive -Remote))
         $target = $null
-        if (-not $useHost -and -not $route.remote) {
+        if (-not $useHost -and -not $route.remote -and -not $route.approvalProject) {
             try {
                 Initialize-ChimeWindows
                 $target = [ChimeWindows]::Find($Directory)
@@ -436,7 +436,10 @@ function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
 
 function Get-ChimeDeliveryBlock($Job, $Channels) {
     $notice = $Job.notice
-    if ($notice.route.remote) {
+    if ($notice.route.approvalProject) {
+        $group = Get-ChimeApprovalProject $notice
+        if (-not $group) { return 'resolved' }
+    } elseif ($notice.route.remote) {
         if ($notice.kind -in @('question','approval','timeout')) {
             $kind = if ($notice.kind -eq 'timeout') { $notice.promptKind } else { $notice.kind }
             $remote = Get-ChimeRemotePrompt $notice $kind
@@ -446,6 +449,11 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
     } elseif ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
     if ($Job.settleSeconds -and (Test-ChimeProjectBusy $notice.chimeProject)) { return 'expired' }
     $settings = Read-ChimePolicy
+    if ($notice.route.approvalProject) {
+        foreach ($item in $group.candidates) {
+            if (Test-ChimeSessionMuted $settings $item.threadId $item.turnId) { return 'muted' }
+        }
+    }
     if ($notice.kind -eq 'stalled' -and -not (Test-ChimeStalled $notice $settings)) { return 'resolved' }
     if ($notice.kind -eq 'timeout' -and -not $notice.route.remote -and
         -not (Test-ChimePending $notice $notice.promptKind)) { return 'resolved' }
@@ -456,6 +464,7 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
     if ($notice.kind -eq 'timeout' -and ($profile.events.($notice.promptKind).enabled -eq $false -or
         $settings.repeatSeconds -ne $Job.repeatSeconds)) { return 'disabled' }
     if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
+    if ($notice.route.approvalProject -and $profile.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
     if ($notice.kind -eq 'complete' -and (Test-ChimeSessionMuted $settings $notice.route.session $notice.turn_id)) {
         return 'muted'
     }
@@ -628,7 +637,8 @@ function Start-ChimeNotification {
     param([string]$Kind, [string]$Directory, $Settings, [int]$Volume, [bool]$Repeat, $Notification)
 
     $delay = 0
-    if (-not $Repeat -and -not $delivery.awaySeconds -and $Kind -in @('question', 'approval') -and $Settings.repeatSeconds -in @(30, 60, 120, 300)) {
+    if (-not $Repeat -and -not $delivery.route.approvalProject -and -not $delivery.awaySeconds -and
+        $Kind -in @('question', 'approval') -and $Settings.repeatSeconds -in @(30, 60, 120, 300)) {
         $profile = Get-ChimeProfile $Settings $delivery.ruleDirectory
         if ((Get-ChimeRule $Settings $profile 'timeout' $Kind).enabled) { $delay = [int]$Settings.repeatSeconds }
     }
@@ -651,7 +661,7 @@ function Start-ChimeNotification {
     $job = @{
         id = $delivery.id
         ruleDirectory = $delivery.ruleDirectory
-        approvalDelay = if (-not $Repeat) { $Settings.approvalDelay } else { 0 }
+        approvalDelay = if (-not $Repeat -and -not $delivery.route.approvalCard) { $Settings.approvalDelay } else { 0 }
         awaySeconds = $delivery.awaySeconds
         settleSeconds = if ($settle) { $Settings.settleSeconds } else { 0 }
         batchSeconds = if ($batch) { $Settings.batchSeconds } else { 0 }

@@ -8,6 +8,7 @@ const { createCollector } = require('./collector');
 const { hookState } = require('./approvals');
 const { uuid } = require('./storage');
 const { bundledCodex } = require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
+const { confirmHook, consentMessage } = require(fs.existsSync(path.join(__dirname, 'consent.js')) ? './consent' : '../consent');
 
 function codexHome() {
     const override = vscode.workspace.getConfiguration('codexChimeRemote').get('codexHome');
@@ -19,7 +20,7 @@ function codexHome() {
 function activate(context) {
     if (process.platform !== 'linux' || vscode.env.remoteName !== 'ssh-remote' || !vscode.workspace.isTrusted) return;
     let collector;
-    const en = !vscode.env.language.startsWith('zh');
+    let editing = false;
 
     function disconnect() {
         collector?.dispose();
@@ -37,13 +38,14 @@ function activate(context) {
             return { protocol: 1, status: 'error', reason: 'unsupported' };
         }
         try {
+            const codex = vscode.extensions.getExtension('openai.chatgpt');
             collector = createCollector({
                 home: codexHome(), folders: folders.map(folder => folder.uri.path),
                 clientId: request.clientId, token: request.token, enabled: request.enabled,
-                codex: !!vscode.extensions.getExtension('openai.chatgpt'),
+                codex: !!codex, executable: bundledCodex(codex?.extensionPath),
                 send: message => vscode.commands.executeCommand('codexChime.receiveRemote', message)
             });
-            return { ...collector.handshake(), supportsHookTrust: true };
+            return { ...collector.handshake(), supportsHookTrust: true, supportsConsent: true };
         } catch (error) {
             return { protocol: 1, status: 'error', reason: error.code === 'EACCES' ? 'permission' : 'storage' };
         }
@@ -58,35 +60,50 @@ function activate(context) {
             current.heartbeat();
             return { ok: true };
         }
+        const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.path;
+        if (!cwd) return { ok: false, reason: 'noWorkspace' };
         if (request.action === 'checkTrust') {
-            const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.path;
-            if (!cwd) return { ok: false, reason: 'noWorkspace' };
-            const codex = vscode.extensions.getExtension('openai.chatgpt');
-            const state = hookState(current.directory);
-            const trust = await state.checkTrust(bundledCodex(codex?.extensionPath), cwd);
-            return { ok: current === collector, trust };
+            try {
+                const trust = await current.checkTrust();
+                return { ok: current === collector, trust };
+            } catch { return { ok: false, reason: 'hookQueryFailed' }; }
         }
         const remove = request.action === 'removeHook';
-        if (!remove && request.action !== 'installHook') return { ok: false, reason: 'unsupported' };
+        const reviewing = ['trustHook', 'revokeHook'].includes(request.action);
+        if (editing || (!reviewing && !remove && request.action !== 'installHook')) return { ok: false, reason: 'unsupported' };
+        editing = true;
         try {
+            const en = typeof request.en === 'boolean' ? request.en : !vscode.env.language.startsWith('zh');
+            const deadline = Date.now() + 150000;
+            const connected = () => current === collector && current.connected() && vscode.workspace.isTrusted && Date.now() < deadline &&
+                codexHome() === path.dirname(current.directory);
             const state = hookState(current.directory);
+            if (!connected()) return { ok: false, reason: 'cancelled' };
+            if (reviewing) {
+                const executable = bundledCodex(vscode.extensions.getExtension('openai.chatgpt')?.extensionPath);
+                const review = await state.reviewApproval(executable, cwd,
+                    request.action === 'trustHook' ? 'trust' : 'revoke', connected);
+                return await confirmHook(vscode, review, { en, remote: true, connected });
+            }
             if (!remove && state.status === 'unavailable') return { ok: false, reason: 'python' };
             const action = remove ? (en ? 'Remove' : '撤销') : (en ? 'Install' : '接入');
             const name = path.basename(state.file);
-            const message = en ? action + ' the Codex Chime PermissionRequest hook on this SSH host?' :
-                '在当前 SSH 主机' + action + ' Codex Chime 的 PermissionRequest 提醒？';
+            const message = en ? action + ' the Codex Chime PermissionRequest hook on ' + os.hostname() + '?' :
+                '在 SSH 主机 ' + os.hostname() + ' ' + action + ' Codex Chime 的 PermissionRequest 提醒？';
             const detail = en ?
-                'Chime backs up the existing ' + name + ' before editing it. The Python 3 observer stores only approval metadata. Review and trust the hook in remote Codex after installation.' :
-                '修改前备份已有的 ' + name + '。Python 3 脚本仅记录审批事件元数据。接入后请在远端 Codex 的 Hooks 页面核对并信任命令。';
+                'Chime backs up the existing ' + name + ' before editing it. The Python 3 observer stores only approval metadata. Trust is reviewed separately.' :
+                '修改前备份已有的 ' + name + '。Python 3 脚本仅记录审批事件元数据。信任命令需要单独核对。';
             const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, action);
-            if (choice !== action || current !== collector || !vscode.workspace.isTrusted) {
+            if (choice !== action || !connected()) {
                 return { ok: false, reason: 'cancelled' };
             }
-            const result = state.change(remove);
-            current.heartbeat();
-            return result;
+            return state.change(remove);
         } catch (error) {
+            if (consentMessage(error.code)) return { ok: false, reason: error.code };
             return { ok: false, reason: error.code === 'EACCES' ? 'permission' : 'invalidConfig' };
+        } finally {
+            editing = false;
+            if (current === collector) current.heartbeat();
         }
     }
 

@@ -193,7 +193,7 @@ function history(directory, references) {
             const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
                 const item = { at, event, project, reason, durationMs, source };
-                if (['log', 'hook', 'notify', 'repeat', 'remote'].includes(trigger)) item.trigger = trigger;
+                if (['log', 'hook', 'notify', 'repeat', 'remote', 'card'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };

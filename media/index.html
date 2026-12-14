@@ -278,13 +278,20 @@
     <p class="note" data-text="privacy"></p>
   </section>
   <section id="check" hidden>
+    <div id="reloadNotice" class="card strip" hidden>
+      <div>
+        <strong data-text="reloadTitle"></strong>
+        <p class="note" data-text="reloadHint"></p>
+      </div>
+      <div class="actions"><button class="primary" id="reloadWindow" data-text="reloadWindow"></button></div>
+    </div>
     <div id="remote" hidden>
       <div class="toolbar">
         <h2 id="remoteTitle"></h2>
         <button data-remote="retry" data-text="refresh"></button>
       </div>
       <div class="card">
-        <div class="remoteStatus">
+        <div class="integrationStatus">
           <strong data-text="collector"></strong>
           <span class="indicator" id="remoteStatus" role="status"></span>
           <p class="note" id="remoteInfo"></p>
@@ -295,12 +302,15 @@
           </div>
         </div>
         <div id="remoteEvents"></div>
-        <div class="remoteStatus" id="remoteHooks">
-          <strong data-text="remoteHook"></strong>
-          <span class="indicator" id="remoteHookStatus"></span>
+        <div class="integrationStatus" id="remoteHooks">
+          <strong data-text="remoteHook"></strong> <code>PermissionRequest</code>
+          <span class="indicator" id="remoteHookStatus" role="status"></span>
           <p class="note" id="remoteHookHint"></p>
+          <p class="note" id="remoteHookEvent"></p>
           <div class="actions">
-            <button data-remote="installHook" data-text="addRemoteHook"></button>
+            <button class="primary" data-remote="installHook" data-text="addRemoteHook"></button>
+            <button class="primary" data-remote="trustHook" data-text="trustHook" hidden></button>
+            <button data-remote="revokeHook" data-text="revokeHook" hidden></button>
             <button data-remote="removeHook" data-text="removeRemoteHook"></button>
           </div>
         </div>
@@ -323,9 +333,22 @@
       </div>
     </div>
     <div class="toolbar"><h2 id="enhancements" data-text="enhancements"></h2></div>
-    <div class="card" id="results"></div>
+    <div class="card">
+      <div class="integrationStatus">
+        <strong data-text="localHook"></strong> <code>PermissionRequest</code>
+        <span class="indicator" id="localHookStatus" role="status"></span>
+        <p class="note" id="localHookHint"></p>
+        <p class="note" id="localHookEvent"></p>
+        <div class="actions">
+          <button class="primary" id="install"></button>
+          <button class="primary" id="trustHook" data-text="trustHook" hidden></button>
+          <button id="revokeHook" data-text="revokeHook" hidden></button>
+          <button id="uninstall" data-text="uninstall"></button>
+        </div>
+      </div>
+      <div id="results"></div>
+    </div>
     <p id="notice" aria-live="polite"></p>
-    <div class="actions"><button class="primary" id="install"></button><button id="uninstall" data-text="uninstall"></button></div>
     <div id="diagnostics" hidden>
       <h2 data-text="replay"></h2>
       <div class="card">

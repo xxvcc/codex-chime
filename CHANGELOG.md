@@ -1,5 +1,18 @@
 # Codex Chime 更新日志
 
+## 1.4.0 正式版 · 2026-12-14
+
+- 本机与 Linux Remote-SSH 采集器同步进入正式版。默认使用会话日志识别完成、提问和终止失败，疑似审批保持静音。
+- Windows 可以识别已显示的简体中文和英文 Codex 审批卡。连续两次确认后按审批规则提醒。多个候选会话属于同一单文件夹项目时，可只提醒项目，避免误跳转。隐藏或快速关闭的卡片可能漏报。
+- 在 **接入检查** 中分主机核对并信任可选的 `PermissionRequest`，可立即重载当前窗口或稍后处理。信任状态和最近收到的审批事件分开显示。卸载前先撤销信任，再移除接入。
+- 沿用 Codex 的权限与审批策略。旧版接入仍可使用，手动部署的 Hook 可通过对应主机的 `/hooks` 核对。
+
+### English
+
+Windows and the Linux Remote-SSH collector now share a stable release. Visible English and Simplified Chinese approval cards can trigger alerts without a hook. When several candidates share one single-folder project, Chime can alert for that project alone. Hidden or short-lived cards may be missed.
+
+Review the optional `PermissionRequest` hook in **Setup** on each host and reload immediately or later. Trust and the last approval event are shown separately. Revoke trust before removing the integration. Codex keeps your current approval and permission policies.
+
 ## 1.3.0 预览版 · 2026-12-13
 
 - 本机和 Linux Remote-SSH 新增「疑似待审批」静默提示与筛选。根据结构化权限申请和执行策略判断，保留原有审批提醒和去重。审批声音与桌面卡片仍需信任 `PermissionRequest`。

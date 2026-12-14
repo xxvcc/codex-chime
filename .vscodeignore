@@ -7,6 +7,8 @@
 !CHANGELOG.md
 !sounds/*.wav
 !chime-windows.ps1
+!chime-approval-card.ps1
+!approval-cards.js
 !chime-flash.ps1
 !chime-float.ps1
 !chime-events.ps1
@@ -36,6 +38,7 @@
 !settings.js
 !integration.js
 !hooks.js
+!consent.js
 !media/**
 !node_modules/smol-toml/package.json
 !node_modules/smol-toml/LICENSE

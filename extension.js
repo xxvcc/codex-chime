@@ -4,7 +4,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { createHash } = require('node:crypto');
 const integration = require('./integration');
+const { confirmHook, consentMessage } = require('./consent');
 const { replay } = require('./replay');
 const { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave,
     signals, validPolicy, themes, builtins } = require('./settings');
@@ -100,6 +102,11 @@ function activate(context) {
     let settings;
     let connection = integration.inspect(home, context.extensionPath);
     let trust = {};
+    let lastApproval;
+    let reloadPending = false;
+    let editingHooks = false;
+    let disposed = false;
+    let offered = false;
     let diagnostics;
     const tr = (zh, en) => settings?.language === 'en' ? en : zh;
     let activeTab = connection.issue ? 'check' : 'sounds';
@@ -111,7 +118,11 @@ function activate(context) {
     let request = 0;
     const service = logService({
         directory, powershell, extensionPath: context.extensionPath,
-        connection: () => connection, changed: refresh, includeSummary: () => settings?.showSummary
+        connection: () => ({
+            ...connection,
+            approval: connection.approval && !['untrusted', 'disabled', 'modified'].includes(trust.approval)
+        }),
+        changed: refresh, includeSummary: () => settings?.showSummary
     });
     let live;
     const shared = shareTasks(directory);
@@ -191,6 +202,14 @@ function activate(context) {
             issue ? tr('打开接入检查', 'Open setup') : tr('点击调整声音和提醒', 'Open sounds and notifications');
         status.tooltip = 'Codex Chime · ' + label + '\n' + hint;
         status.show();
+        if (!offered && !panel && !busy && !muted && settings.enabled && settings.monitor &&
+            vscode.window.state.focused && vscode.workspace.isTrusted && context.globalState) {
+            const target = remote.state;
+            if (target ? target.supportsConsent && target.approval === 'off' : connection.optional) {
+                offered = true;
+                void offerSetup(target?.host).catch(() => {});
+            }
+        }
         if (!panel) return;
         if (settings.presentation) {
             panel.webview.postMessage({ type: 'state', settings: { presentation: true, language: settings.language },
@@ -201,26 +220,50 @@ function activate(context) {
         const { name, roots, focused } = workspace.current();
         panel.webview.postMessage({
             type: 'state', settings: { ...settings, sessions: undefined }, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
-            connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) },
+            connection: { ...connection, reloadPending, issue: translatedIssue(connection.issue, settings.language),
+                lastHookAt: entries.find(entry => entry.trigger === 'hook' && entry.event === 'approval')?.at },
             monitor: snapshot.monitor, remote: remote.state, tasks: snapshot.tasks, counts: { running, pending: waiting },
             diagnostics, entries: activeTab === 'history' ? entries : []
         });
     }
 
-    async function diagnose() {
+    async function offerSetup(host) {
+        const id = createHash('sha256').update(host || home).digest('hex');
+        const key = 'approvalSetup.' + id;
+        if (context.globalState.get(key)) return;
+        await context.globalState.update(key, true);
+        if (disposed || panel || !vscode.window.state.focused || settings.presentation) return;
+        const review = tr('查看接入', 'Review setup');
+        const later = tr('稍后', 'Later');
+        const result = await vscode.window.showInformationMessage('Codex Chime · ' + (host || 'Windows') + '\n' +
+            tr('已开启标准提醒。需要在会话隐藏时收到审批提醒，可选接入 PermissionRequest。',
+                'Standard alerts are on. Optionally connect PermissionRequest for approvals in hidden chats.'), review, later);
+        if (result === review && !disposed) open('check');
+    }
+
+    function readConnection() {
         const id = ++request;
         connection = integration.inspect(home, context.extensionPath);
         trust = {};
         busy = true;
         refresh();
-        void remote.checkTrust?.();
+        return id;
+    }
+
+    async function diagnose(full = true) {
+        const id = readConnection();
+        if (full) void remote.checkTrust?.();
         const codex = vscode.extensions.getExtension('openai.chatgpt');
         const [checked, audio] = await Promise.all([
             integration.checkTrust(codex, context.extensionPath, home, connection),
-            inspectAudio(settings, directory, powershell)
+            full ? inspectAudio(settings, directory, powershell).catch(() => diagnostics) : diagnostics
         ]);
         if (id !== request) return;
         trust = checked;
+        const approval = connection.approval ? checked.approval : 'off';
+        if (approval && lastApproval && approval !== lastApproval &&
+            [approval, lastApproval].includes('trusted')) reloadPending = true;
+        if (approval) lastApproval = approval;
         diagnostics = audio;
         busy = false;
         refresh();
@@ -340,19 +383,75 @@ function activate(context) {
         });
     }
 
+    function canEdit() {
+        return !disposed && vscode.workspace.isTrusted && !!panel && !settings.presentation;
+    }
+
+    async function changeHooks(change) {
+        if (!canEdit() || editingHooks) return;
+        editingHooks = true;
+        try {
+            return await change();
+        } finally {
+            editingHooks = false;
+            if (!disposed) refresh();
+        }
+    }
+
+    async function reloadWindow() {
+        if (canEdit()) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    }
+
+    async function reviewLocal(action) {
+        const codex = vscode.extensions.getExtension('openai.chatgpt');
+        const review = await integration.reviewApproval(codex, context.extensionPath, home, action);
+        const result = await confirmHook(vscode, review, { en: settings.language === 'en', connected: canEdit });
+        if (!result.ok && result.reason !== 'cancelled') throw Object.assign(new Error(), { code: result.reason });
+        if (result.ok) {
+            reloadPending = true;
+            trust.approval = result.trust;
+            if (result.reload) return reloadWindow();
+        }
+        await diagnose(false);
+    }
+
     async function connect(remove) {
         const approvalOnly = connection.optional || connection.approvalOnly;
         const action = remove ? tr('撤销接入', 'Disconnect') : tr('接入或更新', 'Connect or update');
         const description = remove ? tr('仅撤销本扩展添加的通知项，保留声音设置和历史。','Remove hooks added by Chime and keep preferences and history.')
-            : approvalOnly ? tr('安装或更新审批提醒。仅添加 PermissionRequest，修改前备份已有配置。请在 Codex 中核对并信任此 Hook。',
-                'Install or update approval alerts. Chime backs up existing settings before adding PermissionRequest. Review the hook in Codex.')
+            : approvalOnly ? tr('安装或更新本机 Windows 审批提醒。仅添加 PermissionRequest，修改前备份已有配置。接下来可核对命令并选择是否信任。',
+                'Install or update approval alerts on Windows. Chime backs up settings before adding PermissionRequest. Review trust separately.')
             : tr('安装或更新本地运行文件。改动 config.toml 前会备份原文件，新增 Hook 需要你在 Codex 中信任。',
                 'Install or update the player. Chime backs up config.toml before editing it. Review new hooks in Codex.');
-        const choice = await vscode.window.showInformationMessage(description, { modal: true }, action);
-        if (choice !== action) return;
-        if (remove) integration.uninstall(home);
-        else integration.install(home, context.extensionPath, { approvalOnly });
-        await diagnose();
+        const choice = await vscode.window.showInformationMessage(description,
+            { modal: true, detail: 'Windows · ' + os.hostname() + '\n' + path.join(home, 'config.toml') }, action);
+        if (choice !== action || !canEdit()) return;
+        if (remove) {
+            integration.uninstall(home);
+            reloadPending = true;
+        } else integration.install(home, context.extensionPath, { approvalOnly });
+        await diagnose(false);
+        if (!remove && connection.approvalManaged && !connection.needsUpdate &&
+            ['untrusted', 'modified'].includes(trust.approval)) await reviewLocal('trust');
+    }
+
+    async function manageRemote(action) {
+        if (!remote.manage || !['install', 'retry', 'test', 'installHook', 'removeHook', 'trustHook', 'revokeHook'].includes(action)) return;
+        const options = { en: settings.language === 'en', reload: reloadWindow };
+        let ok = await remote.manage(action, options).catch(() => false);
+        if (ok && action === 'test') {
+            try { await preview(context, 'complete', ''); }
+            catch { ok = false; }
+        }
+        if (ok && action === 'installHook' && remote.state.supportsConsent && canEdit() &&
+            ['untrusted', 'modified'].includes(remote.state.approvalTrust)) return manageRemote('trustHook');
+        let message = ok ? tr('远程操作已完成', 'Remote action completed') :
+            consentMessage(remote.state.reason, options.en) ||
+            tr('远程操作未完成，请检查采集器与 SSH 连接。', 'Check the remote collector and SSH connection.');
+        if (ok && action === 'installHook' && remote.state.approvalTrust !== 'trusted') {
+            message = tr('请在远端 Codex 的 /hooks 核对审批提醒。', 'Review the hook with /hooks in remote Codex.');
+        }
+        panel?.webview.postMessage({ type: 'remoteResult', message });
     }
 
     function scoped(data, selected) {
@@ -400,22 +499,7 @@ function activate(context) {
             !(message.type === 'policy' && message.field === 'presentation')) return refresh();
         if (message.kind !== undefined && !Object.hasOwn(signals, message.kind)) return;
         switch (message.type) {
-            case 'remote': {
-                if (!remote.manage || !['install', 'retry', 'test', 'installHook', 'removeHook'].includes(message.action)) return;
-                let ok = await remote.manage(message.action).catch(() => false);
-                if (ok && message.action === 'test') {
-                    try { await preview(context, 'complete', ''); }
-                    catch { ok = false; }
-                }
-                const installed = message.action === 'installHook';
-                let result = ok ? tr('远程操作已完成', 'Remote action completed') :
-                    tr('远程操作未完成，请检查采集器与 SSH 连接。', 'Check the remote collector and SSH connection.');
-                if (ok && installed) result = tr('请在远端 Codex 的 /hooks 中核对并信任审批提醒。',
-                    'Review and trust the approval hook in remote Codex using /hooks.');
-                if (remote.state.reason === 'cancelled') result = tr('已取消', 'Cancelled');
-                panel?.webview.postMessage({ type: 'remoteResult', message: result });
-                return refresh();
-            }
+            case 'remote': return changeHooks(() => manageRemote(message.action));
             case 'ready':
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'tab':
@@ -573,8 +657,17 @@ function activate(context) {
                 return;
             }
             case 'check': return diagnose();
-            case 'install': return connect(false);
-            case 'uninstall': return connect(true);
+            case 'install': return changeHooks(() => connect(false));
+            case 'uninstall': return changeHooks(() => connect(true));
+            case 'trustHook': return changeHooks(() => reviewLocal('trust'));
+            case 'revokeHook': return changeHooks(() => reviewLocal('revoke'));
+            case 'reloadWindow': return changeHooks(async () => {
+                if (!reloadPending && !remote.state?.reloadPending) return;
+                const confirm = tr('重载当前窗口', 'Reload Window');
+                const warning = tr('重载会重新启动当前窗口的 Codex，可能中断正在运行的任务。',
+                    'Reloading restarts Codex in this window and may interrupt running tasks.');
+                if (await vscode.window.showWarningMessage(warning, { modal: true }, confirm) === confirm) await reloadWindow();
+            });
         }
     }
 
@@ -588,7 +681,9 @@ function activate(context) {
     function safeHandle(message) {
         return handle(message).catch(error => {
             const reason = error instanceof SyntaxError ? '请检查 Codex Chime 的设置文件。' : error.message;
-            vscode.window.showErrorMessage('Codex Chime · ' + translatedIssue(reason, settings?.language));
+            const problem = consentMessage(error.code, settings?.language === 'en');
+            if (problem && settings) void diagnose(false).catch(() => {});
+            vscode.window.showErrorMessage('Codex Chime · ' + (problem || translatedIssue(reason, settings?.language)));
             rejectEdit(message);
         });
     }
@@ -626,21 +721,26 @@ function activate(context) {
 
     refresh();
     if (settings) {
-        inspectAudio(settings, directory, powershell).then(info => {
-            if (!diagnostics) { diagnostics = info; refresh(); }
-        }).catch(() => {});
+        void diagnose().catch(() => {});
     }
     const files = ['settings.json', 'history.jsonl', 'receipts', 'workspaces'].map(file => path.join(directory, file));
     files.push(path.join(home, 'session_index.jsonl'));
     const stateFile = path.join(directory, 'live.json');
     const readPeer = () => { if (!live?.leader) refresh(); };
     fs.watchFile(stateFile, { persistent: false, interval: 600 }, readPeer);
+    // The Hook may be added or removed in a different window than the
+    // monitor leader. Invalidate even an in-flight trust result on change.
+    const configFiles = ['config.toml', 'hooks.json'].map(name => path.join(home, name));
+    const reloadConnection = () => {
+        if (settings && !disposed && !editingHooks) void diagnose(false).catch(() => {});
+    };
+    for (const file of configFiles) fs.watchFile(file, { persistent: false, interval: 350 }, reloadConnection);
     const reload = () => refresh();
     for (const file of files) fs.watchFile(file, { persistent: false, interval: 1500 }, reload);
     const incoming = setInterval(() => {
         if (!live?.leader) return;
         try {
-            service.poll();
+            service.poll(settings.approvalDelay);
             consumeCards();
             if (snapshot.reviewAt && snapshot.reviewAt <= Date.now()) refresh();
         } catch {
@@ -686,6 +786,9 @@ function activate(context) {
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });
         }),
         { dispose() {
+            disposed = true;
+            request++;
+            for (const file of configFiles) fs.unwatchFile(file, reloadConnection);
             for (const file of files) fs.unwatchFile(file, reload);
             fs.unwatchFile(stateFile, readPeer);
             clearInterval(timer);

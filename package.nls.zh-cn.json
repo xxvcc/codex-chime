@@ -1,5 +1,5 @@
 {
-  "description": "在 Windows 上跨窗口查看 Codex 任务，通过配套采集器接收 Linux Remote-SSH 提醒。支持项目音效、离线语音与桌面卡片。",
+  "description": "在 Windows 上用铃声、离线语音和桌面卡片提醒 Codex 任务完成、提问、审批和失败。搭配远端采集器，在任务中心查看本机和 Linux Remote-SSH 项目。",
   "switchTask": "切换 Codex 会话",
   "open": "打开声音设置",
   "rules": "提醒策略",
