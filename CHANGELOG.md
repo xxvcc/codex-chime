@@ -1,5 +1,15 @@
 # Codex Chime 更新日志
 
+## 1.5.1 · 2026-12-14
+
+- 智能已读默认开启。成功跳转到会话或切回会话并停留 1.5 秒，自动标记该主机、该会话的已有提醒。
+- 本机和内置 Remote-SSH 监听支持根据续聊和异步答题更新已读。剩余待办和催办独立跟踪。
+- 在任务中心查看提醒记录 2 秒可自动标为已读。可在提醒记录旁关闭智能已读。
+
+### English
+
+Auto-read marks alerts for the matching conversation and host when you open it, return to its tab for 1.5 seconds, send a follow-up or answer a question. It also recognizes alerts viewed for two seconds in Tasks. Pending requests and reminders remain independent. Turn Auto-read off in Tasks under Alerts.
+
 ## 1.5.0 · 2026-12-14
 
 - Remote-SSH 监听已内置。只需在 Windows 安装叮咚，打开受信任的 Linux SSH 文件夹即可自动接入。

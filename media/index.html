@@ -253,8 +253,12 @@
       <div class="toolbar"><h2 data-text="lastAlert"></h2></div>
       <div class="card" id="lastDelivery"></div>
     </div>
-    <div class="toolbar">
+    <div class="toolbar readToolbar">
       <h2 data-text="recent"></h2>
+      <div class="actions" id="readOption">
+        <label for="autoRead" data-text="autoRead"></label>
+        <label class="toggle"><input id="autoRead" type="checkbox" role="switch"><span></span></label>
+      </div>
       <button id="readAll" data-text="readAll"></button>
     </div>
     <div class="card stats" id="taskStats" role="group" data-label="tasksFilter">

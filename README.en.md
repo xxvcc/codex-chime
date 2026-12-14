@@ -1,10 +1,12 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.0/codex-chime-1.5.0.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.1/codex-chime-1.5.1.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.5.0 · Built-in Remote-SSH monitoring
+## 1.5.1 · Auto-read
+
+**Return to a conversation to mark its alerts as read.** Chime recognizes conversation visits, replies and alerts you view in Tasks. Unanswered questions and pending approvals stay in Live tasks.
 
 **Install Chime once on Windows.** When you open a trusted Linux project in VS Code over Remote-SSH, Chime reads session logs on the host and delivers chimes, speech and desktop cards on Windows. Filter **Tasks** by host to distinguish projects with the same name.
 
@@ -16,7 +18,7 @@
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.0.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.1.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
@@ -136,6 +138,12 @@ The conversation menu can mute completions for this turn or for 30 minutes. **Ta
 **Tasks → Floating panel** and **Rules → Flash the taskbar** are off by default. Drag the title bar to move the panel or collapse it to see counts only. The top menu offers a waiting filter, project groups, opacity, edge snapping, folding after five seconds away and hiding read completions after a minute.
 
 **Alerts** tracks unread alerts separately from pending requests. When you mark alerts as read or clear history, unresolved approvals and questions stay in **Live tasks**. Chime checks for a response for up to 24 hours, even after the original alert drops out of the last 100 entries.
+
+**Tasks → Alerts → Auto-read** is on by default. You can turn it off and use the manual read controls at any time.
+
+- Open a conversation from an alert or switch to its Codex tab and stay focused for 1.5 seconds to mark existing alerts for that conversation and host as read. New completion alerts get their own timer. A brief visit or ambiguous identity leaves alerts unread.
+- When session monitoring detects a new user message, it marks earlier completion alerts as read. The first answer to an asynchronous question group marks that alert as read. Outstanding questions stay pending. The built-in SSH monitor supports reply events. Older collectors lack this signal.
+- Keep at least 60% of an alert visible in the focused list for two seconds to mark it as read. The Unread filter keeps these rows in place until you switch filters.
 
 Expand **Diagnostic log** to filter the last 100 events by outcome. Check the trigger, project source, duration, suppression reasons and channel results. **Setup** reports log reading and parsing, hook trust and runtime status. Choose **Simulate an event** to check the rules or **Test all channels** to hear an alert and see the card. You can also export a redacted report. Automatic trust checks use the Codex executable bundled with the OpenAI extension. Verify trust in Codex when automatic checks are unavailable.
 

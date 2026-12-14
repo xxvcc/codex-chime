@@ -29,7 +29,7 @@ test('sidebar evidence overrides the old cwd and manual bindings require a live 
     assert.equal(sidebarHint(marker + '\n' + marker.replace('true', 'false')).visible, '');
 });
 
-function setup(t) {
+function setup(t, { initial, remoteName, sidebar } = {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-workspace-'));
     const first = path.join(directory, '项目');
     const nested = path.join(first, 'nested');
@@ -46,22 +46,28 @@ function setup(t) {
     class TabInputCustom {
         constructor(uri, viewType) { this.uri = uri; this.viewType = viewType; }
     }
+    const tab = id => ({
+        input: new TabInputCustom({ scheme: 'openai-codex', authority: 'route', path: '/local/' + id },
+            'chatgpt.conversationEditor')
+    });
     const commands = [];
     const tabs = {
-        activeTabGroup: {},
+        activeTabGroup: { activeTab: initial && tab(initial) },
         get all() { return [{ tabs: this.activeTabGroup.activeTab ? [this.activeTabGroup.activeTab] : [] }]; },
         onDidChangeTabs: register('tabs'),
         onDidChangeTabGroups: register('groups')
     };
     const vscode = {
         TabInputCustom,
+        env: { remoteName },
         Uri: { from: value => value },
         workspace: {
             name: 'Demo',
             workspaceFolders: [folder(first), folder(nested)],
             onDidChangeWorkspaceFolders: register('roots')
         },
-        window: { state: { focused: false }, tabGroups: tabs, onDidChangeWindowState: register('focus') },
+        window: { state: { focused: !!(initial || sidebar), active: true }, tabGroups: tabs,
+            onDidChangeWindowState: register('focus') },
         extensions: { getExtension: id => id === 'openai.chatgpt' },
         commands: {
             async executeCommand(command, uri, viewType) {
@@ -77,23 +83,165 @@ function setup(t) {
         }
     };
     const opened = [];
+    const openedViews = [];
+    const viewed = [];
     const preferences = new Map();
     const workspaceState = {
         get: key => preferences.get(key),
         update: (key, value) => preferences.set(key, value)
     };
     const context = { subscriptions: [], workspaceState };
-    const workspace = trackWorkspace(context, vscode, directory, id => opened.push(id));
+    if (sidebar) {
+        context.logUri = { fsPath: path.join(directory, 'chime') };
+        const log = path.join(directory, 'openai.chatgpt', 'Codex.log');
+        fs.mkdirSync(path.dirname(log));
+        fs.writeFileSync(log, sidebar);
+        t.mock.method(fs, 'watchFile', (file, options, refresh) => {
+            assert.equal(file, log);
+            callbacks.sidebar = text => {
+                fs.appendFileSync(file, text);
+                refresh();
+            };
+        });
+    }
+    const workspace = trackWorkspace(context, vscode, directory, (id, view) => {
+        opened.push(id);
+        openedViews.push(view);
+    }, view => viewed.push(view));
     const file = path.join(directory, 'workspaces', process.pid + '.json');
     const route = { ...workspace.current(), project: nested, session: randomUUID(), id: randomUUID() };
-    t.after(async () => {
+    t.after(() => {
         for (const item of context.subscriptions) item.dispose();
-        await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 });
+        // Async retries during Windows cleanup can stall on the mocked dwell clock.
+        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
     });
-    return { context, directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route, opened };
+    return { context, directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route,
+        opened, openedViews, viewed, tab };
 }
 
 const windows = { skip: process.platform !== 'win32' };
+
+test('viewing requires a fresh arrival and uninterrupted foreground activity in the exact group', windows, t => {
+    const session = randomUUID();
+    const { viewed, vscode, callbacks, tab } = setup(t, { initial: session });
+    const { state, tabGroups } = vscode.window;
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    callbacks.tabs();
+    callbacks.focus();
+    t.mock.timers.tick(2000);
+    assert.deepEqual(viewed, []);
+    state.focused = false;
+    callbacks.focus();
+    state.focused = true;
+    callbacks.focus();
+    t.mock.timers.tick(1400);
+    tabGroups.activeTabGroup = { activeTab: tab(session) };
+    callbacks.groups();
+    t.mock.timers.tick(1499);
+    assert.deepEqual(viewed, []);
+    state.active = false;
+    callbacks.focus();
+    t.mock.timers.tick(2000);
+    assert.deepEqual(viewed, []);
+    state.active = true;
+    callbacks.focus();
+    const since = Date.now();
+    t.mock.timers.tick(1499);
+    callbacks.tabs();
+    assert.deepEqual(viewed, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(viewed, [{ session, since, sourceId: undefined }]);
+    const other = randomUUID();
+    tabGroups.activeTabGroup.activeTab = tab(other);
+    callbacks.tabs();
+    t.mock.timers.tick(1500);
+    assert.equal(viewed[1].session, other);
+});
+
+test('each new receipt has its own dwell and cannot outlive a tab change or disposal', windows, t => {
+    const session = randomUUID();
+    const { viewed, workspace, vscode, callbacks, tab, context } = setup(t);
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { state, tabGroups } = vscode.window;
+    const id = randomUUID();
+    tabGroups.activeTabGroup.activeTab = tab(session);
+    callbacks.tabs();
+    assert.equal(workspace.notice(session, undefined, id), false);
+    state.focused = true;
+    callbacks.focus();
+    t.mock.timers.tick(1000);
+    assert.equal(workspace.notice(randomUUID(), undefined, id), false);
+    assert.equal(workspace.notice(session, undefined, id), true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(viewed, [{ session, sourceId: undefined, since: 0 }]);
+    assert.equal(workspace.notice(session, undefined, id), true);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(viewed[1], { session, sourceId: undefined, since: 1000, id });
+    workspace.notice(session, undefined, randomUUID());
+    tabGroups.activeTabGroup.activeTab = undefined;
+    callbacks.tabs();
+    t.mock.timers.tick(1500);
+    tabGroups.activeTabGroup.activeTab = tab(session);
+    callbacks.tabs();
+    workspace.notice(session, undefined, randomUUID());
+    for (const disposable of context.subscriptions.splice(0)) disposable.dispose();
+    t.mock.timers.tick(1500);
+    assert.equal(viewed.length, 2);
+});
+
+test('remote visits require a connected matching source and survive only same-source heartbeats', windows, async t => {
+    const original = randomUUID();
+    const { viewed, workspace, vscode, callbacks, openedViews } = setup(t, { initial: original, remoteName: 'ssh-remote' });
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const sourceId = randomUUID();
+    const host = { sourceId, roots: ['ssh:' + sourceId] };
+    const session = virtualId(sourceId, original);
+    const id = randomUUID();
+    assert.equal(workspace.notice(original, undefined, id), false);
+    workspace.setRemote(host);
+    t.mock.timers.tick(1500);
+    assert.deepEqual(viewed, []);
+    assert.equal(workspace.notice(original, sourceId, id), false);
+    assert.equal(workspace.notice(session, randomUUID(), id), false);
+    assert.equal(workspace.notice(session, sourceId, id), true);
+    workspace.setRemote(null);
+    workspace.setRemote(host);
+    t.mock.timers.tick(2000);
+    assert.deepEqual(viewed, []);
+    vscode.window.state.focused = false;
+    callbacks.focus();
+    vscode.window.state.focused = true;
+    callbacks.focus();
+    workspace.setRemote({ ...host });
+    t.mock.timers.tick(1500);
+    assert.deepEqual(viewed, [{ session, sourceId, since: 3500 }]);
+    const route = { ...workspace.current(), remote: true, remoteSession: original, session, id, project: host.roots[0] };
+    assert.equal(await workspace.open(route), true);
+    assert.deepEqual(openedViews, [{ session, sourceId, since: 5000 }]);
+    workspace.notice(session, sourceId, id);
+    workspace.setRemote({ ...host, sourceId: randomUUID() });
+    t.mock.timers.tick(1500);
+    assert.equal(viewed.length, 1);
+});
+
+test('only an unambiguous live sidebar switch can establish a sidebar visit', windows, t => {
+    const a = randomUUID();
+    const b = randomUUID();
+    const marker = (id, active) => 'thread_stream_view_activity_changed active=' + active + ' conversationId=' + id + '\n';
+    const { viewed, callbacks, workspace, vscode, tab } = setup(t, { sidebar: marker(a, true) });
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    assert.equal(workspace.notice(a, undefined, randomUUID()), false);
+    callbacks.sidebar(marker(a, false) + marker(b, true));
+    t.mock.timers.tick(1500);
+    assert.deepEqual(viewed, [{ session: b, sourceId: undefined, since: 0 }]);
+    callbacks.sidebar(marker(a, true));
+    vscode.window.tabGroups.activeTabGroup.activeTab = tab(a);
+    callbacks.tabs();
+    t.mock.timers.tick(1500);
+    assert.equal(viewed.length, 1);
+    callbacks.sidebar(marker(a, false));
+    assert.equal(workspace.notice(a, undefined, randomUUID()), false);
+});
 
 test('workspace updates track focus and only identify verified Codex editor tabs', windows, t => {
     const { first, nested, callbacks, vscode, workspace, file, legacy, route } = setup(t);
@@ -148,7 +296,8 @@ test('split editor registration includes visible Codex tabs and namespaces SSH i
 });
 
 test('only the owning window and project can receive a session navigation', windows, async t => {
-    const { commands, workspace, route, opened, vscode } = setup(t);
+    const { commands, workspace, route, opened, openedViews, viewed, vscode } = setup(t);
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     for (const invalid of [{ windowId: randomUUID() }, { project: 'C:\\Other' }, { session: '../invalid' }, { id: '' }]) {
         assert.equal(await workspace.open({ ...route, ...invalid }), false);
     }
@@ -156,6 +305,9 @@ test('only the owning window and project can receive a session navigation', wind
     assert.equal(await workspace.open(route), true);
     assert.deepEqual(commands, ['workbench.action.focusWindow', 'vscode.openWith']);
     assert.deepEqual(opened, [route.id]);
+    assert.deepEqual(openedViews, [{ session: route.session, since: 0, sourceId: undefined }]);
+    t.mock.timers.tick(1500);
+    assert.deepEqual(viewed, []);
     vscode.extensions.getExtension = () => undefined;
     assert.equal(await workspace.open({ ...route, session: randomUUID(), id: randomUUID() }), false);
     assert.equal(commands.at(-1), 'workbench.action.focusWindow');

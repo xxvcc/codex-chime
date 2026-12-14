@@ -114,6 +114,8 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     let hookWatcher;
     let hookTimer;
     const knownApprovals = new Set();
+    // Interaction records live only for this connection, including ACK retries.
+    const interactions = new Set();
 
     function status() {
         const missing = active && !fs.existsSync(sessionsDir);
@@ -147,6 +149,10 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         const include = tasks && next !== lastSnapshot;
         const frame = { ...status(), seq: ++seq, token, events,
             lastRead: health.lastRead, lastParsed: health.lastParsed };
+        if (interactions.size) {
+            for (const item of interactions) if (item.at < frame.now - minute) interactions.delete(item);
+            frame.interactions = [...interactions].slice(0, 32);
+        }
         if (include) {
             frame.tasks = tasks;
             frame.tasksAt = tasksAt;
@@ -158,6 +164,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             if (!ack?.accepted) throw new Error('No acknowledgment');
             lastAck = Date.now();
             if (include) lastSnapshot = next;
+            for (const item of frame.interactions || []) interactions.delete(item);
             for (const event of events) queue.remove(eventKey(event));
             for (const [key, event] of queue.pending) {
                 if (event.updatedAt < Date.now() - minute) queue.remove(key);
@@ -168,7 +175,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         } finally {
             clearTimeout(timeout);
             inFlight = false;
-            if (!stopped && (dirty || retry || queue.pending.size)) notify(retry);
+            if (!stopped && (dirty || retry || queue.pending.size || interactions.size)) notify(retry);
         }
     }
 
@@ -278,6 +285,13 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         monitor = createMonitor({
             sessionsDir, remoteProject: project, includeLifecycle: true, includeFailures: true,
             onChange(value) { rows = value; },
+            onInteraction({ kind, threadId, turnId, callId, at, projectKey }) {
+                if (stopped || !roots.includes(projectKey) || !uuid.test(threadId)) return;
+                if (interactions.size >= maxQueued) interactions.delete(interactions.values().next().value);
+                interactions.add({ kind, threadId, projectKey, at, turnId: turnId ? turnKey(turnId) : undefined,
+                    callId: callId ? digest(callId) : '' });
+                notify();
+            },
             onHealth(value) {
                 health = value;
                 if (issue === 'permission' && value.status !== 'error') issue = undefined;

@@ -22,12 +22,18 @@ function isMain(record, threadId) {
     return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
 }
 
-function answer(state, text) {
+function answer(state, text, record, interact) {
     if (typeof text !== 'string' || !text.trim()) return;
     const { questions } = state;
     const match = text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
     if (!match) {
-        if (text.includes('<send_user_message_question_reply>')) return;
+        if (text.includes('<send_user_message_question_reply>') ||
+            /^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)/i.test(text)) return;
+        // A user-role response item can also carry injected context or echo a message.
+        // Only an explicit user event establishes a fresh conversation interaction.
+        if (record.type === 'event_msg' && record.payload.type === 'user_message') {
+            interact('message', record.timestamp, state.turnId);
+        }
         state.unknownQuestions = false;
         for (const id of questions.keys()) rememberCall(state, id);
         questions.clear();
@@ -40,7 +46,9 @@ function answer(state, text) {
         if (!Array.isArray(parts) || parts.length !== 3 || parts[0] !== 'request_user_input_async') continue;
         const [, id, index] = parts;
         const question = questions.get(id);
-        if (!question || !Number.isInteger(index) || index < 0 || index >= question.count) continue;
+        if (!question?.async || !Number.isInteger(index) || index < 0 || index >= question.count) continue;
+        if (question.answers.has(index)) continue;
+        interact('answer', record.timestamp, question.turnId, id);
         question.answers.add(index);
         if (question.answers.size === question.count) {
             rememberCall(state, id);
@@ -143,7 +151,7 @@ function finish(state, item, timestamp, cancelled) {
     if (state.turnId) return { kind, callId: '', terminal: true };
 }
 
-function applyRecord(state, record, modified) {
+function applyRecord(state, record, modified, interact) {
     const item = record?.payload;
     if (!item || typeof item !== 'object' || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
     const type = record.type === 'turn_context' ? record.type : item.type;
@@ -256,7 +264,8 @@ function applyRecord(state, record, modified) {
             const items = parse(item.arguments ?? item.input)?.questions;
             if (Array.isArray(items) && !items.length) return;
             const count = Array.isArray(items) ? items.length : 1;
-            questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set(), at: timestamp });
+            questions.set(id, { async: item.name.endsWith('_async'), count, answers: new Set(), at: timestamp,
+                turnId: state.turnId });
             state.updatedAt = timestamp;
             return { kind: 'question', callId: id, toolName: item.name };
         }
@@ -289,11 +298,11 @@ function applyRecord(state, record, modified) {
             break;
         }
         case 'user_message':
-            answer(state, item.message);
+            answer(state, item.message, record, interact);
             break;
         case 'message':
             if (item.role !== 'user' || (!questions.size && !state.unknownQuestions)) return;
-            for (const part of [item.content].flat()) answer(state, part?.text ?? part);
+            for (const part of [item.content].flat()) answer(state, part?.text ?? part, record, interact);
             break;
         default:
             return;
@@ -391,7 +400,7 @@ async function snapshotStart(handle, first, size) {
     return Math.max(first, offset - 4096);
 }
 
-async function readRecords(handle, state, size, modified, observe) {
+async function readRecords(handle, state, size, modified, interact, observe) {
     let position = state.offset;
     let partial = Buffer.alloc(0);
     while (position < size) {
@@ -415,7 +424,7 @@ async function readRecords(handle, state, size, modified, observe) {
                 state.lastActivity = Date.parse(record.timestamp) || modified;
                 state.parsed = true;
             }
-            const event = applyRecord(state, record, modified);
+            const event = applyRecord(state, record, modified, interact);
             if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message, record.timestamp);
         }
         partial = lines.subarray(start);
@@ -432,11 +441,13 @@ function eventKey(event) {
     return createHash('sha256').update(JSON.stringify(key)).digest('base64');
 }
 
-function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
+function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {}, onEvents, onInteraction, onChange = () => {}, onError = () => {},
     onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
-    const started = resume?.since ?? Date.now();
+    const activated = Date.now();
+    const started = resume?.since ?? activated;
+    const interactionsSeen = new Set();
     const seen = new Map((resume?.keys || []).map(key => [key, started]));
     const uncommitted = new Set();
     let since = started;
@@ -469,7 +480,24 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         const handle = await fs.promises.open(file, flags);
         lastRead = Date.now();
         const events = [];
+        const interactions = [];
         let state;
+        function interact(kind, timestamp, turnId, callId = '') {
+            if (!onInteraction || !state.userControlled || typeof timestamp !== 'string') return;
+            const recorded = Date.parse(timestamp);
+            const now = Date.now();
+            // The writer and the file watcher can run on slightly different clocks.
+            if (!Number.isFinite(recorded) || recorded < activated || recorded > now + 2000) return;
+            const at = Math.min(recorded, now);
+            const projectKey = remoteProject?.(state.cwd);
+            if (remoteProject && !projectKey) return;
+            // A full rescan may replay the same record, even during leader takeover.
+            const key = createHash('sha256').update(JSON.stringify([threadId, turnId, kind, callId, recorded])).digest('base64');
+            if (interactionsSeen.has(key)) return;
+            interactionsSeen.add(key);
+            if (interactionsSeen.size > 2048) interactionsSeen.delete(interactionsSeen.values().next().value);
+            if (!initial) interactions.push({ kind, threadId, turnId, callId, at, ...(remoteProject && { projectKey }) });
+        }
         try {
             if (same && size >= previous.size && previous.hash === await fingerprint(handle, previous.size)) {
                 state = previous;
@@ -496,6 +524,8 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     state.suspected = new Map();
                     state.interactive = !['exec', 'mcp'].includes(header.record.payload.source);
                     state.vscode = header.record.payload.source === 'vscode';
+                    state.userControlled = (state.vscode || header.record.payload.source === 'cli') &&
+                        header.record.payload.thread_source !== 'implement_todo';
                     if (remoteProject) {
                         state.remote = true;
                         state.logOffset = header.offset;
@@ -508,7 +538,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             if (state.main) {
                 const priorActivity = state.lastActivity;
                 const priorOffset = state.logOffset;
-                await readRecords(handle, state, size, modified, (event, lastMessage, timestamp) => {
+                await readRecords(handle, state, size, modified, interact, (event, lastMessage, timestamp) => {
                     if (!includeLifecycle) {
                         if (event.kind === 'disconnected' || event.kind === 'quota') event.kind = 'failed';
                         if (!['complete', 'failed', 'question'].includes(event.kind)) return;
@@ -547,6 +577,10 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             if (remoteProject && !remoteProject(event.cwd)) continue;
             batch.push(event);
             onEvent(event);
+        }
+        for (const interaction of interactions) {
+            if (disposed) return;
+            onInteraction(interaction);
         }
     }
 

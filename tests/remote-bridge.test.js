@@ -16,7 +16,7 @@ function setup(t) {
     const threadId = randomUUID();
     const turnId = randomUUID();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-    async function connect(sourceId, host, checkTrust, consent) {
+    async function connect(sourceId, host, checkTrust, consent, onInteraction) {
         const windowId = randomUUID();
         const noop = { dispose() {} };
         let token;
@@ -46,7 +46,7 @@ function setup(t) {
         };
         const client = remoteBridge(api, dir, windowId, value => {
             owner = value && { ...value, windowId, host: process.pid };
-        }, () => {});
+        }, () => {}, onInteraction);
         t.after(() => client.dispose());
         client.sync(true);
         await new Promise(resolve => setImmediate(resolve));
@@ -123,6 +123,37 @@ test('only registered sources and roots reach the inbox and metadata is allowlis
     const result = remoteInbox(dir).scan(true);
     assert.equal(result.events.length, 1);
     assert.doesNotMatch(JSON.stringify(result), /hidden/);
+});
+
+test('authenticated interactions use virtual IDs and the remote clock without replaying alerts', async t => {
+    const { connect, dir } = setup(t);
+    const interactions = [];
+    const source = randomUUID();
+    const { receive, row, message, client } = await connect(source, 'host', null, null, item => interactions.push(item));
+    const now = Date.now() - 3600000;
+    const callId = 'd'.repeat(32);
+    const answer = { ...row, kind: 'answer', callId, at: now - 3000 };
+    const frame = { ...message, now, events: [], interactions: [answer] };
+    for (const invalid of [{ projectKey: 'wrong' }, { kind: 'unknown' }, { callId: '' },
+        { turnId: undefined }, { at: now + 1 }, { at: now - 60001 }]) {
+        assert.equal(receive({ ...frame, interactions: [{ ...answer, ...invalid }] }).accepted, false);
+    }
+    assert.equal(interactions.length, 0);
+    const start = Date.now();
+    assert.equal(receive(frame).accepted, true);
+    assert.equal(receive(frame).accepted, true);
+    assert.equal(receive({ ...frame, seq: 2, now: now + 500 }).accepted, true);
+    const followup = { ...row, kind: 'message', callId: '', turnId: undefined, at: now };
+    assert.equal(receive({ ...frame, seq: 3, interactions: [followup] }).accepted, true);
+    assert.equal(interactions.length, 2);
+    assert.deepEqual(interactions[0], {
+        sourceId: source, threadId: virtualId(source, row.threadId), turnId: virtualId(source, row.threadId, row.turnId),
+        callId: virtualId(source, callId), kind: 'answer', at: interactions[0].at
+    });
+    assert.ok(interactions[0].at >= start - 3000 && interactions[0].at <= Date.now() - 3000);
+    assert.equal(interactions[1].turnId, undefined);
+    assert.equal(client.state.received, 0);
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
 });
 
 test('duplicate SSH windows share one delivery even after takeover, separate hosts keep independent tasks', async t => {

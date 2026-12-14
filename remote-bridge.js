@@ -91,6 +91,23 @@ function normalizeBatch(message, channel, at) {
         return { ...base(event), kind: event.kind, terminal: terminal.has(event.kind),
             callId: prompt ? call(event.callId) : '' };
     });
+    const interactions = [];
+    if (message.interactions !== undefined) {
+        check(Array.isArray(message.interactions) && message.interactions.length <= 32);
+        for (const item of message.interactions) {
+            const { kind, threadId, turnId, callId } = item;
+            check(typeof threadId === 'string' && uuid.test(threadId) && channel.roots.includes(item.projectKey));
+            check(Number.isSafeInteger(item.at) && item.at > 0 && item.at <= message.now && item.at >= message.now - 60000);
+            check(turnId === undefined || typeof turnId === 'string' && uuid.test(turnId));
+            check(kind === 'message' && callId === '' ||
+                kind === 'answer' && turnId && typeof callId === 'string' && /^[a-f0-9]{32}$/.test(callId));
+            interactions.push({
+                kind, sourceId, threadId: virtualId(sourceId, threadId),
+                turnId: turnId && virtualId(sourceId, threadId, turnId),
+                callId: callId ? call(callId) : '', at: localTime(item.at)
+            });
+        }
+    }
     let tasks;
     if (message.tasks !== undefined) {
         check(Array.isArray(message.tasks) && message.tasks.length <= 64);
@@ -120,7 +137,7 @@ function normalizeBatch(message, channel, at) {
                 questionIds: ids(task.questionIds), approvalIds };
         });
     }
-    return { batch, tasks, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
+    return { batch, tasks, interactions, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
 }
 
 async function timed(request, timeout) {
@@ -132,7 +149,7 @@ async function timed(request, timeout) {
     } finally { clearTimeout(timer); }
 }
 
-function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
+function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInteraction) {
     const name = vscode.env?.remoteName;
     if (name !== 'ssh-remote') return {
         state: name ? { host: name, status: 'unsupported' } : undefined,
@@ -230,6 +247,16 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             state.received += data.batch.length;
             updateHealth(message);
             register(online);
+            if (online && onInteraction) {
+                for (const [index, interaction] of data.interactions.entries()) {
+                    // Retries get a new frame sequence and a new delivery time.
+                    const key = digest([interaction.threadId, interaction.turnId, interaction.callId, message.interactions[index].at]);
+                    if (channel.seenInteractions.has(key)) continue;
+                    channel.seenInteractions.add(key);
+                    if (channel.seenInteractions.size > 2048) channel.seenInteractions.delete(channel.seenInteractions.values().next().value);
+                    onInteraction(interaction);
+                }
+            }
             changed();
             return { accepted: true };
         } catch { return { accepted: false }; }
@@ -330,7 +357,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
                 result.roots.every(key => rootId.test(key)));
             channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
-                worker: embedded, clientId: request.clientId,
+                worker: embedded, clientId: request.clientId, seenInteractions: new Set(),
                 supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
             state.supportsConsent = result.supportsConsent === true;
             if (lastSource !== channel.sourceId) state.reloadPending = false;

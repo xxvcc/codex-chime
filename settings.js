@@ -12,7 +12,7 @@ const signals = { ...coreSignals, ...extraSignals };
 const themes = { original: ['complete', 'approval'], wood: ['wood', 'wood-pair'], glass: ['glass', 'glass-pair'] };
 const builtins = [...Object.values(themes).flat(), ...Object.keys(extraSignals)];
 const defaults = {
-    presentation: false, cardScreen: 'primary', idleMinutes: 0,
+    presentation: false, autoRead: true, cardScreen: 'primary', idleMinutes: 0,
     awaySeconds: 0, settleSeconds: 0, batchSeconds: 0,
     monitor: true, flash: false, floating: false, approvalDelay: 0, speakTitle: false,
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,

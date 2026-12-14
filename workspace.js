@@ -53,7 +53,7 @@ function requestOpen(route) {
 }
 
 // Each activation owns a distinct endpoint, including after an extension host restart.
-function trackWorkspace(context, vscode, directory, onOpened) {
+function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
     const hosts = path.join(directory, 'workspaces');
     const windowId = randomUUID();
     const file = path.join(hosts, process.pid + '.json');
@@ -61,8 +61,10 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     let previousRoute;
     let disposed = false;
     const visiting = new Set();
-    const hint = observeSidebar(context, update);
+    const hint = observeSidebar(context, () => update('sidebar'));
     let remote;
+    let lastView;
+    const dwell = new Map();
 
     // Only restore visits that VS Code brought back with this workspace.
     const saved = context.workspaceState?.get('visiting');
@@ -120,9 +122,74 @@ function trackWorkspace(context, vscode, directory, onOpened) {
         try { fs.rmSync(file, { force: true }); } catch { /* Lifetime checks reject stale hosts. */ }
     }
 
-    function update() {
+    function view(owner) {
+        const group = vscode.window.tabGroups.activeTabGroup;
+        const foreground = owner.focused && vscode.window.state.active === true;
+        const connected = remote ? validId(owner.sourceId) : !vscode.env?.remoteName;
+        const editor = owner.activeSession;
+        // A sidebar hint can refer to an editor tab, including one just hidden.
+        const sidebar = owner.visibleSidebar && !owner.visibleSessions.length &&
+            !owner.sessions.includes(owner.visibleSidebar) ? owner.visibleSidebar : '';
+        const conflict = owner.visibleConversations?.length ||
+            (editor && owner.visibleSidebar && owner.visibleSidebar !== editor);
+        return {
+            session: foreground && connected && !conflict ? editor || sidebar : '',
+            sourceId: owner.sourceId, group: group.viewColumn ?? group, editor, foreground
+        };
+    }
+
+    function sameView(a, b) {
+        return a.session === b.session && a.sourceId === b.sourceId && a.group === b.group && a.editor === b.editor;
+    }
+
+    function cancelViewing() {
+        for (const timer of dwell.values()) clearTimeout(timer);
+        dwell.clear();
+    }
+
+    // A visit covers only receipts already present on entry. Each later notice
+    // needs a full dwell of its own, even if another timer is about to expire.
+    function watchView(target, id) {
+        if (dwell.has(id)) return;
+        const since = Date.now();
+        dwell.set(id, setTimeout(async () => {
+            dwell.delete(id);
+            if (disposed || !sameView(target, view(current()))) return;
+            try {
+                await onViewing({ session: target.session, sourceId: target.sourceId, since, ...(id && { id }) });
+            } catch { /* A receipt may have been cleared or the profile closed. */ }
+        }, 1500));
+    }
+
+    function notice(session, sourceId, id) {
+        if (disposed || !onViewing || !validId(id) || !validId(session)) return false;
+        const target = view(current());
+        if (!target.editor || target.session !== session || target.sourceId !== sourceId) return false;
+        watchView(target, id);
+        return true;
+    }
+
+    function updateViewing(owner, cause) {
+        const before = lastView;
+        const next = view(owner);
+        lastView = next;
+        if (before && sameView(before, next)) return;
+        cancelViewing();
+        // Initial registration, SSH handshakes and heartbeats cannot establish a visit.
+        if (!before || !next.session || next.sourceId !== before.sourceId) return;
+        if (next.editor) {
+            const entered = cause === 'tabs' && (before.editor !== next.editor || before.group !== next.group);
+            if (entered || (cause === 'focus' && !before.foreground)) watchView(next);
+        } else if (cause === 'sidebar' && before.session && !before.editor && before.session !== next.session) {
+            // Only a live, unambiguous switch between two visible sidebar sessions.
+            watchView(next);
+        }
+    }
+
+    function update(cause) {
         if (disposed) return;
         const registration = current();
+        if (onViewing) updateViewing(registration, cause);
         registration.editorPid = Number(process.env.VSCODE_PID || process.ppid);
         if (!registration.roots.length) return clear();
         const contents = JSON.stringify(registration);
@@ -172,7 +239,11 @@ function trackWorkspace(context, vscode, directory, onOpened) {
             for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
                 if (activeSession(vscode) === session && available()) {
                     if (validRoute(route.previous)) previousRoute = route.previous;
-                    await onOpened(route.id);
+                    clearTimeout(dwell.get(undefined));
+                    dwell.delete(undefined);
+                    await onOpened(route.id, {
+                        session: route.session, sourceId: remote?.sourceId, since: Date.now()
+                    });
                     return true;
                 }
                 await delay(50);
@@ -271,7 +342,7 @@ function trackWorkspace(context, vscode, directory, onOpened) {
     } catch { /* The registry is optional. */ }
     context.subscriptions.push(
         vscode.workspace.onDidChangeWorkspaceFolders(update),
-        vscode.window.onDidChangeWindowState(update),
+        vscode.window.onDidChangeWindowState(() => update('focus')),
         vscode.window.tabGroups.onDidChangeTabs(event => {
             if (visiting.size && event?.closed?.length) {
                 const open = new Set(current().sessions);
@@ -282,16 +353,17 @@ function trackWorkspace(context, vscode, directory, onOpened) {
                 }
                 if (visiting.size !== before) saveVisits();
             }
-            update();
+            update('tabs');
         }),
-        vscode.window.tabGroups.onDidChangeTabGroups(update),
+        vscode.window.tabGroups.onDidChangeTabGroups(() => update('tabs')),
         { dispose() {
             disposed = true;
+            cancelViewing();
             server.close();
             clear();
         } }
     );
-    return { current, open, openTask, back, windowId, setRemote(value) { remote = value; update(); } };
+    return { current, open, openTask, back, notice, windowId, setRemote(value) { remote = value; update(); } };
 }
 
 // A background editor can own a resumed session whose original cwd is elsewhere.

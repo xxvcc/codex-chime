@@ -79,6 +79,64 @@ test('restores without replay and tracks a partial async answer across turns and
     assert.equal(s.tasks()[0].status, 'completed');
 });
 
+test('a small writer clock lead is clamped once and distant future interactions are ignored', async t => {
+    const interactions = [];
+    const s = setup(t, { onInteraction: item => interactions.push(item) });
+    await s.restart();
+    const at = Date.now();
+    const user = offset => line('event_msg', { type: 'user_message', message: 'continue' },
+        new Date(at + offset).toISOString());
+    await s.append(meta(s.thread) + start('one') + user(600));
+    assert.equal(interactions.length, 1);
+    assert.ok(interactions[0].at >= at && interactions[0].at <= Date.now());
+    await s.append(user(600) + user(60000));
+    assert.equal(interactions.length, 1);
+});
+
+test('only new explicit user events mark a conversation as viewed, including after takeover', async t => {
+    const interactions = [];
+    const s = setup(t, { onInteraction: item => interactions.push(item), resume: { since: Date.now() - 60000 } });
+    const user = message => line('event_msg', { type: 'user_message', message });
+    fs.writeFileSync(s.file, meta(s.thread) + start('previous') + user('old') + done('previous'));
+    await s.restart();
+    await s.append(start('next') + user('  ') + user('<environment_context>context</environment_context>') +
+        user('# AGENTS.md instructions for test') + user('<send_user_message_question_reply>invalid') +
+        line('response_item', { type: 'message', role: 'user', content: [{ text: 'injected' }] }) +
+        line('event_msg', { type: 'user_message', message: 'stale' }, '2000-01-01T00:00:00Z') +
+        line('event_msg', { type: 'user_message', message: 'unknown' }, null));
+    assert.deepEqual(interactions, []);
+    const message = user('private');
+    await s.append(message + message);
+    const at = Date.parse(JSON.parse(message).timestamp);
+    assert.deepEqual(interactions, [{ kind: 'message', threadId: s.thread, turnId: 'next', callId: '', at }]);
+    const id = randomUUID();
+    fs.writeFileSync(s.fileFor(id), meta(id, { source: 'exec' }) + start('exec') + user('automated'));
+    fs.writeFileSync(s.file, meta(s.thread) + start('next') + message);
+    await s.refresh();
+    assert.equal(interactions.length, 1);
+    assert.ok(s.events.every(e => e.kind !== 'message'));
+});
+
+test('one valid partial reply marks only its original prompt across turns and keeps the remaining questions', async t => {
+    const interactions = [];
+    const s = setup(t, { onInteraction: item => interactions.push(item) });
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + prompt('a') + prompt('b') +
+        output('a', { accepted: true }) + done('one') + start('two'));
+    await s.append(reply('a', -1) + reply('unknown', 0) + reply('b', 2));
+    assert.deepEqual(interactions, []);
+    const first = reply('a', 0);
+    await s.append(first + first);
+    assert.equal(s.tasks()[0].remaining, 3);
+    assert.deepEqual(interactions, [{ kind: 'answer', threadId: s.thread, turnId: 'one', callId: 'a',
+        at: Date.parse(JSON.parse(first).timestamp) }]);
+    await s.restart();
+    assert.equal(interactions.length, 1);
+    await s.append(reply('a', 0) + reply('a', 1) + line('event_msg', { type: 'turn_aborted' }));
+    assert.deepEqual(interactions.map(item => item.callId), ['a', 'a']);
+    assert.deepEqual(s.events.map(e => e.kind), ['question', 'question']);
+});
+
 test('ignores inherited parent transcripts, subagents, unverified sources and long tools', async t => {
     const s = setup(t);
     await s.restart();

@@ -17,6 +17,7 @@ const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const { trackWorkspace, registrations } = require('./workspace');
+const { autoRead } = require('./auto-read');
 const { logService } = require('./log-service');
 const { shareTasks, floatingPanel } = require('./live');
 const { inspectAudio, diagnosticReport } = require('./diagnostics');
@@ -91,10 +92,11 @@ async function testChannel(context, channel, language, selected, kind) {
 
 function activate(context) {
     if (process.platform !== 'win32') return;
-    const workspace = trackWorkspace(context, vscode, directory, id => {
+    const workspace = trackWorkspace(context, vscode, directory, (id, view) => {
         markRead(directory, id);
-        refresh();
-    });
+        refresh({ view });
+    }, view => refresh({ view }));
+    const reads = autoRead(directory, (session, sourceId, id) => workspace.notice(session, sourceId, id));
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
     status.name = 'Codex Chime';
     status.command = 'codexChime.open';
@@ -116,8 +118,19 @@ function activate(context) {
     let checking = false;
     let pending = 0;
     let request = 0;
+    let readRefresh;
+    function onInteraction(event) {
+        if (disposed || !settings?.autoRead || settings.presentation) return;
+        reads.record(event);
+        // One log scan or remote frame can contain several answers.
+        readRefresh ??= setImmediate(() => {
+            readRefresh = undefined;
+            if (!disposed) refresh();
+        });
+    }
     const service = logService({
         directory, powershell, extensionPath: context.extensionPath,
+        onInteraction,
         connection: () => ({
             ...connection,
             approval: connection.approval && !['untrusted', 'disabled', 'modified'].includes(trust.approval)
@@ -127,7 +140,7 @@ function activate(context) {
     let live;
     const shared = shareTasks(directory);
     let snapshot;
-    const remote = remoteBridge(vscode, directory, workspace.windowId, workspace.setRemote, refresh);
+    const remote = remoteBridge(vscode, directory, workspace.windowId, workspace.setRemote, refresh, onInteraction);
     const consumeCards = cardActions(directory, async action => {
         if (settings.presentation || Date.now() - action.at > 10000) return false;
         const ref = reference(directory, action.id);
@@ -164,7 +177,7 @@ function activate(context) {
         }
     });
 
-    function refresh() {
+    function refresh(readAction) {
         try {
             settings = readSettings(directory);
         } catch {
@@ -179,6 +192,7 @@ function activate(context) {
         const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
         const references = new Map();
         const entries = history(directory, references);
+        reads.sync(settings, entries, references, readAction);
         const tracked = pendingEntries(directory, entries, references);
         snapshot = shared.sync(live, settings, tracked, references);
         if (settings.idleMinutes) service.checkIdle(snapshot, settings);
@@ -562,6 +576,10 @@ function activate(context) {
                     const project = next.projects.find(item => item.path === message.scope);
                     if (project) project.muteUntil = message.minutes ? Date.now() + 1800000 : 0;
                 });
+            case 'viewed':
+                if (!canEdit() || !settings.autoRead || activeTab !== 'history' || !panel.active || !panel.visible ||
+                    !vscode.window.state.focused || !Array.isArray(message.ids) || message.ids.length > 100) return;
+                return refresh({ ids: new Set(message.ids) });
             case 'read':
                 markRead(directory, message.id);
                 return refresh();
@@ -787,6 +805,7 @@ function activate(context) {
         }),
         { dispose() {
             disposed = true;
+            clearImmediate(readRefresh);
             request++;
             for (const file of configFiles) fs.unwatchFile(file, reloadConnection);
             for (const file of files) fs.unwatchFile(file, reload);

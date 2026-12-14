@@ -100,6 +100,41 @@ test('SSH tracks command execution and cross-turn pending questions without send
     assert.doesNotMatch(JSON.stringify(s.frames), /private|shell123|exec_command|"kind":"complete"/);
 });
 
+test('SSH retries scoped interactions without text and matches the original virtual question identity', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    s.begin();
+    s.append('response_item', { type: 'function_call', name: 'request_user_input_async', call_id: 'private-call' });
+    await service.refresh();
+    const sent = await waitFor(() => s.frames.find(frame => frame.events.some(event => event.kind === 'question')));
+    const prompt = sent.events.find(event => event.kind === 'question');
+    const other = randomUUID();
+    s.begin('/outside', other);
+    s.append('event_msg', { type: 'user_message', message: 'private-elsewhere' }, other);
+    const next = randomUUID();
+    s.append('event_msg', { type: 'task_started', turn_id: next });
+    const reply = [{ questionItemId: ['request_user_input_async', 'private-call', 0], answer: 'private' }];
+    s.append('event_msg', { type: 'user_message',
+        message: '<send_user_message_question_reply>' + JSON.stringify(reply) + '</send_user_message_question_reply>' });
+    s.append('event_msg', { type: 'user_message', message: 'private-message' });
+    s.disconnect();
+    await service.refresh();
+    const frame = await waitFor(() => s.frames.find(item => item.interactions?.length));
+    s.reconnect();
+    const retried = await waitFor(() => s.frames.find(item => item.seq > frame.seq && item.interactions?.length));
+    assert.deepEqual(retried.interactions, frame.interactions);
+    const [answer, message] = frame.interactions;
+    assert.equal(frame.interactions.length, 2);
+    assert.deepEqual([answer.kind, answer.threadId, answer.turnId, answer.callId, answer.projectKey],
+        ['answer', prompt.threadId, prompt.turnId, prompt.callId, prompt.projectKey]);
+    assert.deepEqual([message.kind, message.threadId, message.turnId, message.callId],
+        ['message', prompt.threadId, next, '']);
+    assert.doesNotMatch(JSON.stringify(s.frames), /private|send_user_message_question_reply/);
+    const reloaded = await s.start();
+    const initial = await waitFor(() => s.frames.find(item => item.token === reloaded.token));
+    assert.equal(initial.interactions, undefined);
+});
+
 test('SSH sends only metadata for possible approvals, with ordered snapshots and no sound event', async t => {
     const s = fixture(t);
     const service = await s.start();

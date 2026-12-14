@@ -230,6 +230,9 @@ function logService(options) {
             includeSummary: options.includeSummary,
             includeFailures: true,
             includeLifecycle: true,
+            onInteraction(event) {
+                if (current === monitor) options.onInteraction?.(event);
+            },
             onHealth(info) {
                 if (current !== monitor) return;
                 health = info;

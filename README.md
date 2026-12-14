@@ -1,10 +1,12 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.0/codex-chime-1.5.0.vsix) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.1/codex-chime-1.5.1.vsix) · [隐私说明](PRIVACY.md)
 
 **Codex 主任务完成响一声，等你回复响两声。** 多个项目同时运行时，在 VS Code 的任务中心查看哪个会话需要你，点击任务名称就能返回。还可以按项目设置铃声、语音播报和桌面卡片。
 
-## 1.5.0 · 内置 Remote-SSH 监听
+## 1.5.1 · 智能已读
+
+**回到会话，自动清理未读标记。** 从提醒跳转、切回 Codex 会话、回复提问或浏览任务中心时，叮咚会将对应提醒标为已读。尚待回复和审批的事项仍显示在实时任务中。
 
 **只需在 Windows 安装一次叮咚。** 在 VS Code 里通过 Remote-SSH 打开受信任的 Linux 项目时，叮咚自动在远端解析会话日志，在 Windows 播放铃声、语音和桌面卡片。每台主机都可以在任务中心单独筛选。
 
@@ -16,7 +18,7 @@
 
 适用于 Windows 10 或 11、Windows PowerShell 5.1、VS Code 1.95 及以上版本。语音播报使用 Windows 本地语音包。
 
-1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.5.0.vsix`。按 VS Code 提示重新加载窗口。
+1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.5.1.vsix`。按 VS Code 提示重新加载窗口。
 2. 打开受信任的项目，点击状态栏 **Chime → 接入检查**。确认 **自动监听会话日志** 已开启，Codex 正在写入会话日志。
 3. 用 **运行环境 → 完整测试** 检查铃声、语音和卡片，再让 Codex 执行一次任务，确认实际提醒。
 
@@ -136,6 +138,12 @@
 **任务中心 → 桌面悬浮窗** 和 **智能提醒 → 任务栏闪烁** 默认关闭。拖动悬浮窗标题可移动位置，折叠后只看计数。顶部菜单可选仅看待办、分组、透明度、贴边、离开 5 秒自动折叠，以及收起已读且完成超过 1 分钟的任务。
 
 **提醒记录** 分开显示未读和待处理事项。标为已读或清空历史后，未处理的审批和提问仍保留在实时任务中。历史最多保存 100 条，较早的提醒被移除后，Chime 仍会根据本机会话记录跟踪待办，最长 24 小时。
+
+**任务中心 → 提醒记录 → 智能已读** 默认开启，可随时关闭。手动标记和「全部已读」始终可用。
+
+- 从提醒成功打开会话，或切回可识别的 Codex 会话标签并在前台停留 1.5 秒，会标记同一主机、同一会话已有的提醒。停留期间新到的完成提醒单独计时。快速切走或会话身份有歧义时会保留未读。
+- 会话监听识别到主动续聊后，会标记此前的完成提醒。回答一组异步提问中的第一题时，叮咚会标记这组提醒，剩余问题继续计入待办。旧版远端采集器无法上报回复事件，建议使用内置监听。
+- 在前台浏览提醒记录时，单条记录至少 60% 可见并持续 2 秒才会标为已读。「未读」筛选会暂时保留刚读过的行，切换筛选后更新列表。
 
 展开 **诊断记录** 可筛选最近 100 条事件，查看来源、项目归属、耗时、静音原因和通道结果。**接入检查** 显示日志读取与识别情况、Hook 信任和运行环境。用 **模拟事件回放** 检查规则，用 **完整测试** 试听并查看卡片。还可导出脱敏诊断。信任检查使用 OpenAI 扩展附带的 Codex 程序，无法自动检测时可在 Codex 内核对。
 

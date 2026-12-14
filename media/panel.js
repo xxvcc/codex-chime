@@ -251,7 +251,10 @@ const text = {
     allTasks: ['全部提醒', 'All alerts'],
     waiting: ['待处理', 'Pending'],
     unread: ['未读', 'Unread'],
+    autoRead: ['智能已读', 'Auto-read'],
+    autoReadHint: ['查看会话、回复或在此浏览提醒时自动标为已读，待处理事项继续保留。', 'Mark alerts as read when you view a conversation, reply or read an alert here. Pending tasks stay open.'],
     read: ['标为已读', 'Mark read'],
+    seen: ['已读', 'Read'],
     readAll: ['全部已读', 'Mark all read'],
     openEntry: ['打开会话', 'Open conversation'],
     openFailed: ['无法打开会话。请确认 Codex 扩展已启用且会话仍可用。', 'Could not open the conversation. Check that Codex is enabled and the conversation is available.'],
@@ -416,7 +419,7 @@ const eventName = kind => t(events[kind]?.label || kind);
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
 const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
-    'monitor', 'flash', 'floating', 'speakTitle'];
+    'monitor', 'flash', 'floating', 'autoRead', 'speakTitle'];
 const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 15, 30] };
 const sources = {
     workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession', editor: 'sourceEditor',
@@ -459,6 +462,7 @@ function localize(locale) {
     const filters = ['visible', 'waiting', 'suspected', 'running', 'hidden'];
     setOptions(byId('liveFilter'), filters.map(key => [key, t(key)]), byId('liveFilter').value || 'visible');
     byId('searchTasks').placeholder = t('searchTasks');
+    byId('readOption').title = t('autoReadHint');
     for (const kind of Object.keys(events)) {
         const row = byId(kind);
         const title = eventName(kind);
@@ -647,7 +651,7 @@ function updateSounds(settings, scope) {
 }
 
 function updateRules(settings, diagnostics) {
-    for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor');
+    for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor' || key === 'autoRead');
     byId('focusWaitRule').hidden = !settings.focusQuiet;
     const mode = settings.mode || 'normal';
     byId('mode').value = mode;
@@ -941,6 +945,58 @@ function triggerLabel(entry) {
     if (trigger === 'hook' || trigger === 'notify') return events[entry.event]?.hook;
 }
 
+// Keep auto-read rows in place until the user leaves this filter. Removing them
+// immediately would pull more unread alerts into view without scrolling.
+const viewedHere = new Set();
+const viewDeadlines = new Map();
+const visibleFraction = 0.6;
+let viewTimer;
+const viewObserver = new IntersectionObserver(reportViewed, { threshold: visibleFraction });
+
+function canRead() {
+    return byId('autoRead').checked && !byId('app').hidden && !byId('history').hidden &&
+        byId('error').hidden && !document.hidden && document.hasFocus();
+}
+
+function reportViewed(changes = viewObserver.takeRecords()) {
+    clearTimeout(viewTimer);
+    if (!canRead()) return;
+    const now = performance.now();
+    for (const change of changes) {
+        if (change.intersectionRatio < visibleFraction) viewDeadlines.delete(change.target);
+        else viewDeadlines.set(change.target, now + 2000);
+    }
+    const ids = [];
+    for (const [row, deadline] of viewDeadlines) {
+        if (deadline > now) continue;
+        viewDeadlines.delete(row);
+        viewObserver.unobserve(row);
+        if (!row.isConnected) continue;
+        const id = row.dataset.receipt;
+        viewedHere.add(id);
+        ids.push(id);
+    }
+    if (ids.length) send('viewed', { ids });
+    if (viewDeadlines.size) viewTimer = setTimeout(reportViewed, Math.min(...viewDeadlines.values()) - now);
+}
+
+function stopReading() {
+    clearTimeout(viewTimer);
+    viewObserver.disconnect();
+    viewObserver.takeRecords();
+    viewDeadlines.clear();
+}
+
+function watchUnread() {
+    stopReading();
+    if (!canRead()) return;
+    for (const row of byId('tasks').querySelectorAll('[data-receipt]')) viewObserver.observe(row);
+}
+window.addEventListener('blur', stopReading);
+window.addEventListener('focus', watchUnread);
+document.addEventListener('visibilitychange', watchUnread);
+byId('autoRead').addEventListener('change', watchUnread);
+
 function historyRow(entry, time, result, task = false) {
     const row = document.createElement('article');
     row.className = 'entry ' + entry.event;
@@ -960,6 +1016,7 @@ function historyRow(entry, time, result, task = false) {
     row.append(element('div', 'glyph', events[entry.event]?.symbol || '!'), info);
     if (task) {
         row.classList.toggle('unread', !!entry.unread);
+        if (entry.unread && entry.id) row.dataset.receipt = entry.id;
         if (entry.reviewing) {
             info.append(element('span', '', t('reviewing')));
         } else if (entry.pending) {
@@ -973,9 +1030,12 @@ function historyRow(entry, time, result, task = false) {
         const actions = document.createElement('div');
         actions.className = 'actions';
         for (const action of ['read', 'openEntry']) {
-            if (!entry.id || !(action === 'read' ? entry.unread : entry.canOpen)) continue;
+            if (!entry.id || !(action === 'read' ? entry.unread || viewedHere.has(entry.id) : entry.canOpen)) continue;
             const button = element('button', action, t(action));
-            button.onclick = () => taskAction(action, entry.id);
+            if (action === 'read' && !entry.unread) {
+                button.disabled = true;
+                button.textContent = t('seen');
+            } else button.onclick = () => taskAction(action, entry.id);
             actions.append(button);
         }
         if (actions.childElementCount) row.append(actions);
@@ -1000,6 +1060,7 @@ function historyRow(entry, time, result, task = false) {
 }
 
 function renderHistory() {
+    for (const id of viewedHere) if (!entries.some(entry => entry.id === id)) viewedHere.delete(id);
     const log = byId('log');
     log.replaceChildren();
     const tasks = byId('tasks');
@@ -1019,11 +1080,12 @@ function renderHistory() {
         const time = timeFormat.format(entry.at);
         if (entry === entries[0]) byId('lastDelivery').append(historyRow(entry, time, result));
         counts[result]++;
-        if (entry.event === 'failed' || entry.pending || entry.unread || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
+        const retained = viewedHere.has(entry.id);
+        if (entry.event === 'failed' || entry.pending || entry.unread || retained || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
             taskCounts.all++;
             if (entry.unread) taskCounts.unread++;
             if (entry.pending) taskCounts.pending++;
-            if (taskFilter === 'all' || entry[taskFilter]) {
+            if (taskFilter === 'all' || entry[taskFilter] || taskFilter === 'unread' && retained) {
                 tasks.append(historyRow(entry, time, result, true));
             }
         }
@@ -1042,6 +1104,7 @@ function renderHistory() {
     }
     byId('clear').disabled = !entries.length;
     if (!log.childElementCount) log.textContent = t('empty');
+    watchUnread();
 }
 
 const remoteLabels = {
@@ -1267,6 +1330,8 @@ window.addEventListener('message', ({ data }) => {
     byId('error').hidden = data.type !== 'fault';
     if (data.type === 'fault') {
         byId('error').textContent = data.message;
+        stopReading();
+        lastHistory = undefined;
         return;
     }
     if (data.type !== 'state') return;
@@ -1275,6 +1340,11 @@ window.addEventListener('message', ({ data }) => {
     const summary = liveSummary(data.tasks || [], data.counts);
     byId('app').hidden = !!settings.presentation;
     byId('presenter').hidden = !settings.presentation;
+    if (tab !== 'history' || settings.presentation) {
+        lastHistory = undefined;
+        viewedHere.clear();
+        stopReading();
+    }
     if (settings.presentation) {
         byId('privateCounts').textContent = summary;
         clearInterval(taskTimer);
@@ -1322,7 +1392,7 @@ window.addEventListener('message', ({ data }) => {
             const reviewing = entry.reviewing ?? (entry.at + settings.approvalDelay * 1000 > Date.now());
             return reviewing ? { ...entry, reviewing, pending: false } : entry;
         });
-        const revision = language + JSON.stringify(entries);
+        const revision = language + byId('autoRead').checked + JSON.stringify(entries);
         if (revision !== lastHistory) renderHistory();
         lastHistory = revision;
     }
@@ -1355,7 +1425,10 @@ for (const button of document.querySelectorAll('[data-channel]')) {
     };
 }
 for (const button of document.querySelectorAll('[data-tab]')) {
-    button.onclick = () => send('tab', { tab: button.dataset.tab });
+    button.onclick = () => {
+        if (button.dataset.tab !== 'history') stopReading();
+        send('tab', { tab: button.dataset.tab });
+    };
 }
 for (const button of document.querySelectorAll('[data-filter]')) {
     button.onclick = () => {
@@ -1365,6 +1438,7 @@ for (const button of document.querySelectorAll('[data-filter]')) {
 }
 for (const button of document.querySelectorAll('[data-task]')) {
     button.onclick = () => {
+        viewedHere.clear();
         taskFilter = button.dataset.task;
         renderHistory();
         scheduleTimers();
@@ -1404,7 +1478,10 @@ for (const button of document.querySelectorAll('[data-remote]')) {
     };
 }
 onScopedEdit(byId('color'), scope => send('project', { scope, field: 'color', value: byId('color').value }));
-byId('presentation').onclick = () => send('policy', { field: 'presentation', value: true });
+byId('presentation').onclick = () => {
+    stopReading();
+    send('policy', { field: 'presentation', value: true });
+};
 byId('exitPresentation').onclick = () => send('policy', { field: 'presentation', value: false });
 byId('scenario').onchange = () => { byId('replayResult').textContent = t('replayHint'); };
 byId('replay').onclick = () => {
@@ -1416,6 +1493,9 @@ byId('replay').onclick = () => {
 byId('setupApproval').onclick = () => send('tab', { tab: 'check' });
 for (const id of ['reset', 'import', 'export']) onScopedEdit(byId(id), scope => send(id, { scope }));
 for (const id of ['install', 'uninstall', 'trustHook', 'revokeHook', 'reloadWindow', 'clear', 'readAll', 'exportDiagnostics']) {
-    byId(id).onclick = () => send(id);
+    byId(id).onclick = () => {
+        if (id === 'readAll' || id === 'clear') viewedHere.clear();
+        send(id);
+    };
 }
 send('ready');
