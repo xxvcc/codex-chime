@@ -83,6 +83,42 @@ test('SSH filters POSIX roots, redacts payloads and retries unconfirmed events a
     assert.deepEqual((await waitFor(() => s.frames.find(frame => frame.token === third.token))).events, []);
 });
 
+test('the SSH collector marks a partial queue until its last event frame', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    for (let i = 0; i < 33; i++) s.begin('/srv/api', randomUUID());
+    await service.refresh();
+    await waitFor(() => s.frames.flatMap(frame => frame.events).length === 33);
+    assert.deepEqual(s.frames.filter(frame => frame.events.length).map(frame => [frame.events.length, frame.moreEvents]),
+        [[32, true], [1, false]]);
+});
+
+test('an old SSH batch never uses a verification row from a different project', async t => {
+    const s = fixture(t);
+    const first = await s.start();
+    s.disconnect();
+    s.begin();
+    s.append('event_msg', { type: 'task_complete', turn_id: s.turnId });
+    await first.refresh();
+    const original = await waitFor(() => s.frames.find(frame => frame.events.length));
+    first.dispose();
+    const file = path.join(s.home, 'sessions', 'rollout-test-' + s.threadId + '.jsonl');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('/srv/api/Sub/hidden', '/srv/api'));
+    await delay(20);
+    for (let i = 0; i < 20; i++) {
+        const id = randomUUID();
+        s.begin('/srv/api', id);
+        s.append('event_msg', { type: 'task_complete', turn_id: s.turnId }, id);
+    }
+    s.reconnect();
+    const second = await s.start();
+    const restored = await waitFor(() => s.frames.find(frame => frame.token === second.token && frame.events.length));
+    assert.deepEqual(restored.events, original.events);
+    assert.equal(restored.tasks.length, 20);
+    assert.ok(restored.tasks.every(row => row.threadId !== s.threadId));
+    assert.equal(restored.checks, undefined);
+});
+
 test('SSH tracks command execution and cross-turn pending questions without sending text', async t => {
     const s = fixture(t);
     const service = await s.start();
@@ -246,6 +282,50 @@ test('SSH approvals remain pending for ambiguous concurrent tools', () => {
     assert.deepEqual(pendingApprovals(task, [record]), [record]);
     task.running = false;
     assert.deepEqual(pendingApprovals(task, [record]), []);
+});
+
+test('an exact approval stays resolved past the 64-tool window and a collector restart', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    const directory = service.directory;
+    assert.equal(hookState(directory, '/usr/bin/python3').change(false).ok, true);
+    s.begin();
+    s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'original' });
+    await service.refresh();
+    const request = { threadId: s.threadId, turnHash: digest(s.turnId), callHash: digest('original'),
+        toolHash: digest('Bash'), at: Date.now() };
+    fs.writeFileSync(path.join(directory, 'approvals', randomUUID() + '.json'), JSON.stringify(request));
+    service.heartbeat();
+    await waitFor(() => s.frames.some(frame => frame.tasks?.[0]?.approvalIds.length === 1));
+    s.append('response_item', { type: 'function_call_output', call_id: 'original', output: 'finished' });
+    for (let i = 0; i < 100; i++) {
+        s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'later-' + i });
+    }
+    await service.refresh();
+    service.heartbeat();
+    const latest = await waitFor(() => s.frames.findLast(frame => frame.tasks?.[0]?.logOffset ===
+        fs.statSync(path.join(s.home, 'sessions', 'rollout-test-' + s.threadId + '.jsonl')).size));
+    assert.deepEqual(latest.tasks[0].approvalIds, []);
+    const restarted = await s.start();
+    const restored = await waitFor(() => s.frames.find(frame => frame.token === restarted.token && frame.tasks?.length));
+    assert.deepEqual(restored.tasks[0].approvalIds, []);
+    assert.doesNotMatch(JSON.stringify(s.frames), /original|resolvedTools|later-/);
+});
+
+test('1.5.4 observer remains recognized and removable without rewriting its trusted script', t => {
+    const { home } = fixture(t);
+    const { directory } = source(home, ['/srv/demo']);
+    const state = () => hookState(directory, '/usr/bin/python3');
+    assert.equal(state().change(false).ok, true);
+    const script = path.join(directory, 'approval.py');
+    const original = fs.readFileSync(script, 'utf8').replace(/    limit = 1024 \* 1024[\s\S]*?    payload = json.loads\(data\)/,
+        '    payload = json.loads(sys.stdin.buffer.read(1024 * 1024))');
+    fs.writeFileSync(script, original);
+    assert.equal(state().status, 'installed');
+    assert.equal(state().change(false).ok, true);
+    assert.equal(fs.readFileSync(script, 'utf8'), original);
+    assert.equal(state().change(true).ok, true);
+    assert.equal(fs.existsSync(script), false);
 });
 
 test('a resolved approval stays resolved when the next shell starts, including after a restart', () => {

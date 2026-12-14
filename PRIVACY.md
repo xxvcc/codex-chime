@@ -4,11 +4,11 @@
 
 Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云同步。VS Code、Codex 和其他通知程序各自遵循其配置。
 
-**自动监听会话日志默认开启**，可在 **接入检查** 关闭。Chime 在本机增量读取 `CODEX_HOME/sessions` 下最近 24 小时内修改的会话日志，启动时读取有限内容恢复任务状态。各窗口共享一个监听器。已配置的 `notify` 和 Hook 也会触发本地会话检查。
+**自动监听会话日志默认开启**，可在 **接入检查** 关闭。Chime 在本机增量读取 `CODEX_HOME/sessions` 下最近 24 小时内修改的会话日志，启动时读取文件头，并从末尾回查约 32 MiB 以内的记录以恢复任务状态。各窗口共享一个监听器。已配置的 `notify` 和 Hook 也会触发本地会话检查，PowerShell 核对单轮状态时最多回查末尾 32 MiB。
 
 会话日志和 Codex 事件可能包含输入和回复。Chime 根据元数据和轮次记录判断任务来源、耗时和等待状态。**回复摘要默认关闭**。开启后，Chime 截取一小段回复用于完成卡片显示，摘要不写入提醒记录或实时任务快照。卡片、语音和悬浮窗可能透露项目名称及事件类型。Windows 审计策略可能记录进程命令行。
 
-为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。Chime 在本窗口扩展宿主的 `openai.chatgpt/Codex.log` 中识别侧边栏会话标识和活动标记。首次读取或日志不连续时，最多回看末尾 4 MiB，之后增量读取新记录，并核对读取位置附近的最多 256 字节。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
+为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。Chime 在本窗口扩展宿主的 `openai.chatgpt/Codex.log` 中识别侧边栏会话标识和活动标记。首次读取或日志不连续时，最多回看末尾 32 MiB，之后增量读取新记录，并核对读取位置附近的最多 256 字节。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
 
 **智能已读** 默认开启，可在任务中心的提醒记录中关闭。叮咚根据当前窗口焦点、会话标识、提醒记录可见时长和会话日志中的用户交互更新本机已读标记。内置 SSH 监听通过当前连接传送续聊和答题的事件类型、时间、项目键、会话和轮次标识及请求标识摘要。消息和答案正文留在来源设备。
 
@@ -28,11 +28,15 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 可选的本机设置 `codexChime.remoteHomes` 保存 SSH 别名与远端 Codex 数据目录的对应关系。连接时，Chime 将匹配的目录传给该主机。你发起接入、移除或信任操作时，内置监听将相关主机名和配置路径发给本机原生确认框。核对信任或撤销信任时，确认框还会显示该 Hook 的提醒命令。
 
-在会话所在设备上判断疑似审批。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。符合审批卡检测条件时，远端还会发送由会话、轮次和调用标识生成的摘要。远端状态可包含 Hook 接入与信任状态、最近收到审批事件的时间。原始工具命令、参数和日志正文留在来源设备。
+在会话所在设备上判断疑似审批。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。符合审批卡检测条件时，远端还会发送由会话、轮次和调用标识生成的摘要。远端状态可包含 Hook 接入与信任状态、最近收到审批事件的时间。Linux 在内存中保留本轮已移出近期列表的工具调用摘要、类别和起止时间，供核对已解除的审批。原始工具命令、参数和日志正文留在来源设备。
 
-Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。远端程序扫描时清理超过 24 小时的审批记录。撤销接入并停止远端监听后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
+Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。1.6.0 的审批脚本跳过超过 1 MiB 的输入，用空文件 `oversized` 的修改时间记录最近一次跳过的时间，并通过接入检查显示。远端程序扫描时清理超过 24 小时的审批记录。撤销接入并停止远端监听后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
 
 Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和窗口快照、待投递事件及去重记录，`actions/` 用于传递临时卡片操作和响应。工作区登记、任务快照、设置与历史可能包含主机标签、项目键和跳转所需的会话标识。断线后保留的快照会在超过 24 小时后的扫描中清理。清空提醒记录会保留这些独立的状态文件。
+
+- `.batch` 保存待投递事件，投递有效期为 60 秒。任务移出最近列表后，窗口可额外提供核对该事件所需的会话、轮次、项目、日志位置、状态和请求标识摘要。这些额外记录在 60 秒内用于核对。
+- `.lease` 的文件名包含事件摘要，内容为随机认领标识和时间戳。认领满 5 秒后，其他监听窗口可在后续扫描中接手。进入投递环节时，Chime 将标记改为 `.sent`，避免在结果不确定时重发。该标记只用于协调投递，实际播放结果见诊断记录。
+- `claimed.json` 和镜像 `claimed.backup.json` 保存事件摘要和时间戳，处理批次时保留最近 24 小时内最多 8,192 项。主文件损坏时，Chime 尝试从有效镜像恢复。
 
 ### 本地存储与窗口跳转
 
@@ -41,8 +45,8 @@ Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和�
 | 文件或目录 | 数据及用途 |
 |---|---|
 | `settings.json` | 项目与音频路径、项目颜色和名称、声音、播报文案及规则。会话偏好按会话 ID 保存本地别名、置顶标记、收起轮次的摘要值和绑定的窗口标识及项目路径。导入音频和托管运行文件另存于本机。 |
-| `setup-notices.json` | 本机各窗口用主机与故障原因的组合摘要、窗口标识摘要、随机通知标识和时间戳协调弹窗与稍后提醒。所有相关窗口确认恢复时清除。窗口关闭后保留 2 分钟，已选稍后提醒时保留至提醒时间后 2 分钟。异常退出的窗口记录在心跳中断 2 分钟后失效，过期记录在下次同步故障时清理。 |
-| `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态、编辑器及侧边栏活动所对应的会话 ID。正常退出时移除，下次启动时检查失效记录。 |
+| `setup-notices.json` | 本机各窗口用主机或本机组件摘要、故障原因与主机的组合摘要、窗口标识摘要、随机通知标识和时间戳协调弹窗与稍后提醒。所有相关窗口确认恢复时清除。窗口关闭后通常保留 2 分钟，已选稍后提醒时保留至提醒时间后 2 分钟。异常退出的窗口记录在心跳中断 2 分钟后失效，过期记录在下次同步故障时清理。 |
+| `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态、编辑器及侧边栏活动所对应的会话 ID。远端标签页列表使用按来源生成的虚拟会话 ID。正常退出时移除，下次启动时检查失效记录。 |
 | `live.json` | 窗口间共享的本机快照，包含监听状态、项目名和归属依据、会话标题或别名、任务和提醒标识、状态、待办计数、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。开启并行汇总时，另保存最近 40 次结束事件的会话和轮次组合摘要值及汇总计数，用于与原生提醒去重。 |
 | `float.json` | 显示器名称、窗口位置与偏移、置顶、折叠、透明度、筛选和分组等显示偏好。 |
 | `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、触发来源、事件类型、耗时和通道结果。 |
@@ -63,11 +67,11 @@ Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和�
 
 Codex Chime processes alerts locally without telemetry, remote push or cloud sync. VS Code, Codex and other notifiers follow their own settings.
 
-**Monitor session logs** is on by default. You can turn it off in **Setup**. One monitor shared across windows reads incremental changes to local logs under `CODEX_HOME/sessions` modified in the past 24 hours. It reads a limited portion at startup to restore task state. Configured `notify` and hook integrations can also trigger local session checks.
+**Monitor session logs** is on by default. You can turn it off in **Setup**. One monitor shared across windows reads incremental changes to local logs under `CODEX_HOME/sessions` modified in the past 24 hours. At startup it reads the file header and scans back roughly 32 MiB at most to restore task state. Configured `notify` and hook integrations can also trigger local session checks. PowerShell reads up to the last 32 MiB to check a turn.
 
 Logs and Codex events may contain user input and replies. Chime reads session metadata and turn records to determine origin, duration and pending status. **Reply summaries are off by default.** When enabled, a short excerpt appears on the completion card only. Chime excludes it from alert history and the live snapshot. Cards, speech and the floating panel can reveal project names and event types. Windows audit policies may log process arguments.
 
-Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It extracts sidebar session IDs and activity markers from the current extension host’s `openai.chatgpt/Codex.log`. On startup or after a gap, Chime reads up to the last 4 MiB. It then reads new records and checks up to 256 bytes at the previous read position for continuity. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
+Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It extracts sidebar session IDs and activity markers from the current extension host’s `openai.chatgpt/Codex.log`. On startup or after a gap, Chime reads up to the last 32 MiB. It then reads new records and checks up to 256 bytes at the previous read position for continuity. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
 
 **Auto-read** is on by default and can be turned off in Tasks under Alerts. Chime uses window focus, conversation identity, alert visibility time and user interactions in session logs to update local read markers. The built-in SSH monitor sends interaction types, timestamps, project keys, session and turn identifiers and request ID digests over the active connection. Messages and answer text stay on the source device.
 
@@ -87,11 +91,15 @@ Chime parses session logs on Linux and reports tasks under the current SSH windo
 
 The optional `codexChime.remoteHomes` setting maps SSH aliases to Codex directories in local VS Code settings. Chime sends the selected directory to the corresponding host when connecting. When you initiate hook installation, removal or a trust review, the built-in monitor sends the host name and configuration path to a native confirmation dialog on Windows. The dialog also shows the hook command when you review or revoke trust.
 
-Chime evaluates possible approvals on the host running the session. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. For eligible approval card checks, the collector also sends a digest of session, turn and call identifiers. Remote health data can include integration and trust status and the last approval event time. Raw tool commands, arguments and log contents stay on the source device.
+Chime evaluates possible approvals on the host running the session. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. For eligible approval card checks, the collector also sends a digest of session, turn and call identifiers. Remote health data can include integration and trust status and the last approval event time. Linux keeps call and tool digests, the tool category and timestamps in memory for completed calls that leave the recent list during the turn. These help identify resolved approvals. Raw tool commands, arguments and log contents stay on the source device.
 
-Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. Remote scans remove approval records older than 24 hours. After removing the hook and stopping remote monitoring, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
+Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. The 1.6.0 approval script skips inputs larger than 1 MiB. It records the latest skip using the modification time of an empty `oversized` file and reports this time in Setup. Remote scans remove approval records older than 24 hours. After removing the hook and stopping remote monitoring, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
 
 Windows stores the client ID, source and window snapshots, pending events and deduplication records under `remote/` in its Chime data folder. The `actions/` folder holds temporary card actions and responses. Workspace registrations, task snapshots, settings and history can include host labels, project keys and identifiers used for navigation. Scans remove disconnected snapshots older than 24 hours. These independent state files survive clearing alert history.
+
+- `.batch` files hold pending events for a 60-second delivery window. If a task leaves the recent list, a window can supply an extra record for verification. It includes session, turn and project identifiers, log position, status and request ID digests. Chime uses these records for 60 seconds.
+- Each `.lease` file uses an event digest in its name and contains a random owner ID and timestamp. Another monitoring window can reclaim the event on a subsequent scan after five seconds. Chime renames the file to `.sent` when handing off the event to avoid a second attempt if the outcome is uncertain. Check the diagnostic log for playback results.
+- `claimed.json` and its mirror `claimed.backup.json` store event digests and timestamps. When processing batches, Chime retains up to 8,192 entries from the last 24 hours. If the main file is damaged, Chime tries to restore it from a valid mirror.
 
 ### Local storage and navigation
 
@@ -100,8 +108,8 @@ Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFIL
 | File or directory | Contents and purpose |
 |---|---|
 | `settings.json` | Project and audio paths, project colors and names, sounds, speech templates and rules. Preferences keyed by session ID include local aliases, pins, a digest of the dismissed turn and a bound window ID and project path. Imported audio and the managed player also reside locally. |
-| `setup-notices.json` | Local windows coordinate setup notifications using hashes of host and cause, hashed window IDs, random notification IDs and timestamps. Records clear when all reporting windows recover. On close they remain for two minutes or until two minutes after a deferred reminder is due. A crashed window expires after two minutes without a heartbeat. Chime removes expired records at the next fault sync. |
-| `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from Codex editors and sidebar activity. Chime removes entries on normal exit and checks for stale entries at startup. |
+| `setup-notices.json` | Local windows coordinate setup notifications using hashes of hosts or local components, combined host and cause hashes, hashed window IDs, random notification IDs and timestamps. Records clear when all reporting windows recover. On close they normally remain for two minutes or until two minutes after a deferred reminder is due. A crashed window expires after two minutes without a heartbeat. Chime removes expired records at the next fault sync. |
+| `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from Codex editors and sidebar activity. Remote tab lists use virtual session IDs derived from the source. Chime removes entries on normal exit and checks for stale entries at startup. |
 | `live.json` | Local snapshot shared across windows, including monitor state, project labels and sources, titles or aliases, task and notification IDs, status, pending counts, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. With parallel summaries enabled, it also stores up to 40 combined conversation and turn ID hashes and summary counts for deduplication with native notifications. |
 | `float.json` | Monitor name, window coordinates and offsets, pin, collapse, opacity, filtering and grouping preferences. |
 | `history.jsonl` | The latest 100 events with ID, time, project label, name source, trigger, event type, duration and channel results. |

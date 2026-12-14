@@ -32,6 +32,10 @@ function snapshot(directory, live, settings, entries, references) {
     const byThread = new Map();
     const requests = new Map();
     const remoteState = {};
+    // Short-lived verification for the player is independent of visible history.
+    for (const { threadId, turnId, status, online, questionIds, approvalIds } of live.checks || []) {
+        remoteState[threadId] = { turnId, status, online, questionIds, approvalIds };
+    }
     const approvalCards = {};
     const review = new Map();
     let reviewAt = null;

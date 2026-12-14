@@ -14,7 +14,10 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
     const needsTrust = value => value === 'untrusted' || value === 'modified';
     if (settings.monitor && remote) {
         const status = remote.status;
-        if (status === 'offline') {
+        if (status === 'error' && remote.partial) {
+            warn('remoteMonitor', tr('部分远程日志暂时无法读取', 'Some remote logs are unavailable'),
+                tr(host + ' 上其余会话仍在监听，请检查日志读取权限。', 'Check log permissions on ' + host + '. Other sessions are still monitored.'));
+        } else if (status === 'offline') {
             error('remoteMonitor', 'offline', tr('远程监听已断开', 'Remote monitor disconnected'),
                 tr(host + ' 的任务提醒可能延迟，正在尝试重连。', 'Alerts from ' + host + ' may be delayed while Chime reconnects.'));
         } else if (['incompatible', 'missing', 'error', 'format'].includes(status) && remote.reason !== 'noWorkspace') {
@@ -26,7 +29,10 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
                 tr(host + ' 的隐藏会话可能漏报审批请求。', 'Hidden conversations on ' + host + ' may miss approval alerts.'));
         }
     }
-    if (settings.monitor && ['error', 'format'].includes(monitor?.status)) {
+    if (settings.monitor && monitor?.status === 'error' && monitor.partial) {
+        warn('localMonitor', tr('部分本机日志暂时无法读取', 'Some local logs are unavailable'),
+            tr('其余会话仍在监听，请检查日志读取权限。', 'Check log permissions. Other sessions are still monitored.'));
+    } else if (settings.monitor && ['error', 'format'].includes(monitor?.status)) {
         error('localMonitor', 'log/' + monitor.status, tr('本机会话监听异常', 'Local monitoring failed'),
             monitor.status === 'format'
                 ? tr('无法识别本机会话日志格式，部分提醒可能漏报。', 'Chime cannot recognize the local session log format. You may miss alerts.')
@@ -37,6 +43,10 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
             connection.bundledMissing
                 ? tr('扩展缺少必要的运行文件，请重新安装叮咚。', 'Required files are missing. Reinstall Codex Chime.')
                 : tr('找不到 Windows PowerShell，请检查系统组件。', 'Check your Windows PowerShell installation.'));
+    } else if (settings.monitor && monitor?.inboxError) {
+        error('environment', 'inbox', tr('远程提醒记录异常', 'Remote alert storage error'),
+            tr('部分远程提醒暂时无法核对。请检查本机叮咚数据目录的读取和写入权限。',
+                'Some remote alerts could not be verified. Check access to the local Chime data folder.'));
     } else if (diagnostics?.missing > 0) {
         warn('environment', tr('自定义音效文件缺失', 'Custom sounds missing'),
             tr('请在声音设置中重新选择可用的音效文件。', 'Choose an available file in Sounds.'));

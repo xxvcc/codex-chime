@@ -7,6 +7,19 @@ const snoozeMs = 30 * 60000;
 const leaseMs = 120000;
 const heartbeatMs = 30000;
 
+function readIssues(content) {
+    let parsed;
+    try { parsed = JSON.parse(content); } catch { return {}; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    for (const [key, issue] of Object.entries(parsed)) {
+        if (!/^[0-9a-f]{64}$/.test(key) || !issue?.windows || typeof issue.windows !== 'object' ||
+            Array.isArray(issue.windows) || !Object.values(issue.windows).every(Number.isFinite) ||
+            (issue.until != null && !Number.isFinite(issue.until)) ||
+            (issue.token != null && typeof issue.token !== 'string')) delete parsed[key];
+    }
+    return parsed;
+}
+
 // Only windows reporting a fault participate. The short lock serializes claims
 // across extension hosts without waiting on the VS Code UI thread.
 function setupNotices(directory, windowId) {
@@ -28,7 +41,7 @@ function setupNotices(directory, windowId) {
             fs.mkdirSync(lock);
             acquired = true;
             const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '{}';
-            const issues = JSON.parse(content);
+            const issues = readIssues(content);
             change(issues);
             if (!Object.keys(issues).length) fs.rmSync(file, { force: true });
             else if (JSON.stringify(issues) !== content) atomic(file, issues);
@@ -62,6 +75,7 @@ function setupNotices(directory, windowId) {
             }
             for (const [id, key] of current) {
                 const issue = issues[id] ??= { windows: {} };
+                issue.scope = digest(key.startsWith('Windows/') ? key : key.split('/')[0]);
                 delete issue.keepUntil;
                 const seen = issue.windows[owner];
                 if (seen === undefined || now - seen >= heartbeatMs) issue.windows[owner] = now;
@@ -87,6 +101,19 @@ function setupNotices(directory, windowId) {
         registered = stamp;
         checkAt = next;
         return ticket;
+    }
+
+    // A new window can confirm recovery even before it has reported any fault.
+    // Only release closed windows' tickets for the verified scope.
+    function recovered(scope) {
+        if (disposed || !fs.existsSync(file)) return true;
+        const match = digest(scope);
+        return edit(issues => {
+            for (const [id, issue] of Object.entries(issues)) {
+                if (issue.scope !== match && id !== match && id !== digest(scope + '/offline')) continue;
+                if (Object.values(issue.windows).every(at => Date.now() - at > leaseMs)) delete issues[id];
+            }
+        });
     }
 
     function snooze(ticket, attempts = 0) {
@@ -116,7 +143,7 @@ function setupNotices(directory, windowId) {
         });
     }
 
-    return { sync, snooze, dispose };
+    return { sync, recovered, snooze, dispose };
 }
 
 module.exports = { setupNotices };

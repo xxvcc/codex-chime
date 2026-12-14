@@ -16,7 +16,16 @@ def observe():
     root = Path(__file__).resolve().parent
     if time.time() - (root / "listening").stat().st_mtime > 45:
         return
-    payload = json.loads(sys.stdin.buffer.read(1024 * 1024))
+    limit = 1024 * 1024
+    data = sys.stdin.buffer.read(limit + 1)
+    if len(data) > limit:
+        # One timestamp, no input bytes or identifiers. Never follow an existing link.
+        marker = root / (str(uuid.uuid4()) + ".tmp")
+        os.umask(0o077)
+        marker.touch(exist_ok=False)
+        marker.replace(root / "oversized")
+        return
+    payload = json.loads(data)
     if payload.get("hook_event_name") != "PermissionRequest":
         return
     thread = str(uuid.UUID(payload["session_id"]))

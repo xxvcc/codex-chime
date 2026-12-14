@@ -22,13 +22,17 @@ function isMain(record, threadId) {
     return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
 }
 
+function newUserText(text) {
+    return typeof text === 'string' && !!text.trim() && !text.includes('<send_user_message_question_reply>') &&
+        !/^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)/i.test(text);
+}
+
 function answer(state, text, record, interact) {
     if (typeof text !== 'string' || !text.trim()) return;
     const { questions } = state;
     const match = text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
     if (!match) {
-        if (text.includes('<send_user_message_question_reply>') ||
-            /^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)/i.test(text)) return;
+        if (!newUserText(text)) return;
         // A user-role response item can also carry injected context or echo a message.
         // Only an explicit user event establishes a fresh conversation interaction.
         if (record.type === 'event_msg' && record.payload.type === 'user_message') {
@@ -74,6 +78,21 @@ function rememberCall(state, id) {
     if (calls.size >= 2048) calls.delete(calls.values().next().value);
     calls.add(id);
     return true;
+}
+
+// The recent tool list is bounded. An older completed tool can still be
+// referenced by a remote hook until this turn ends. Keep only matching data.
+function evictTool(state) {
+    const oldest = state.tools.values().next().value;
+    state.tools.delete(oldest.id);
+    if (!state.remote || !oldest.done || oldest.doneAt < Date.now() - day) return;
+    const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 32);
+    state.resolvedTools ??= [];
+    state.resolvedTools.push({
+        callHash: digest(oldest.id), toolHash: digest(oldest.name),
+        shell: ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(oldest.name),
+        at: oldest.at, doneAt: oldest.doneAt
+    });
 }
 
 function manualApprovals(context) {
@@ -146,6 +165,7 @@ function finish(state, item, timestamp, cancelled) {
     const kind = cancelled && !item.error && item.reason !== 'budget_limited' ? 'cancelled' : failureKind(item);
     state.status = kind === 'cancelled' ? 'cancelled' : 'failed';
     state.terminal = true;
+    delete state.resolvedTools;
     state.updatedAt = timestamp;
     state.questions.clear();
     if (state.turnId) return { kind, callId: '', terminal: true };
@@ -183,6 +203,7 @@ function applyRecord(state, record, modified, interact) {
         }
         state.turnId = turnId;
         state.tools?.clear();
+        delete state.resolvedTools;
         state.suspected.clear();
         state.seenCalls.clear();
         state.terminal = false;
@@ -229,6 +250,7 @@ function applyRecord(state, record, modified, interact) {
             }
             if (state.status === 'failed') return;
             state.terminal = true;
+            delete state.resolvedTools;
             state.awaitingResponse = false;
             state.status = 'completed';
             state.startedAt ??= timestamp - Math.max(0, Number(item.duration_ms) || 0);
@@ -250,7 +272,7 @@ function applyRecord(state, record, modified, interact) {
                 (shell || name === 'apply_patch' || name === 'request_permissions');
             if (state.remote || shell || probe) {
                 state.tools ??= new Map();
-                if (state.tools.size >= 64) state.tools.delete(state.tools.keys().next().value);
+                if (state.tools.size >= 64) evictTool(state);
                 const tool = { id, name: item.name, at: timestamp, shell, done: false };
                 if (probe) tool.probePolicy = policy;
                 state.tools.set(id, tool);
@@ -334,7 +356,8 @@ function taskFrom(state) {
             suspectedSince: Math.min(...suspected.map(([, call]) => call.at)),
             suspectedIds: suspected.map(([id]) => id)
         }),
-        ...(state.remote ? { tools, logEpoch: state.logEpoch, logOffset: state.logOffset, logModified: state.logModified } : {})
+        ...(state.remote ? { tools, resolvedTools: state.resolvedTools,
+            logEpoch: state.logEpoch, logOffset: state.logOffset, logModified: state.logModified } : {})
     };
 }
 
@@ -355,8 +378,13 @@ function newerTask(candidate, current) {
 
 async function read(handle, position, length) {
     const buffer = Buffer.allocUnsafe(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, position);
-    return buffer.subarray(0, bytesRead);
+    let offset = 0;
+    while (offset < length) {
+        const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
+        if (!bytesRead) throw new Error('Session log changed during the scan');
+        offset += bytesRead;
+    }
+    return buffer;
 }
 
 // An in-place truncate and rewrite may pass the old size between two watch events.
@@ -382,22 +410,46 @@ async function readHeader(handle, size) {
 // Include earlier turns when a new turn may be answering a pending prompt.
 async function snapshotStart(handle, first, size) {
     let offset = size;
-    let foundStart = false;
     let foundNewPrompt = false;
     while (offset > first && size - offset < 32 * 1024 * 1024) {
         const length = Math.min(chunkSize, offset - first);
         offset -= length;
         const block = await read(handle, offset, length);
         const text = block.toString('utf8');
-        if (/"type"\s*:\s*"task_started"/.test(text)) {
-            foundStart = true;
-            if (foundNewPrompt) break;
+        if (foundNewPrompt && /"type"\s*:\s*"task_started"/.test(text)) break;
+        if (!foundNewPrompt && /"role"\s*:\s*"user"|"type"\s*:\s*"user_message"/.test(text)) {
+            // Injected user-role context does not resolve an earlier async prompt.
+            foundNewPrompt = text.split('\n').some(line => {
+                if (!line.includes('user')) return false;
+                const record = parse(line);
+                const item = record?.payload;
+                if (record?.type === 'event_msg' && item?.type === 'user_message') return newUserText(item.message);
+                if (record?.type !== 'response_item' || item?.type !== 'message' || item.role !== 'user') return false;
+                return [item.content].flat().some(part => newUserText(part?.text ?? part));
+            });
         }
-        if (/"role"\s*:\s*"user"|"type"\s*:\s*"user_message"/.test(text) &&
-            !text.includes('<send_user_message_question_reply>')) foundNewPrompt = true;
     }
     // Include the first marker even when the chunk starts partway through its line.
     return Math.max(first, offset - 4096);
+}
+
+// An oversized tool result may span polls. Only keep its starting byte until
+// the newline arrives, then parse the envelope around the omitted output.
+async function largeResult(handle, state, start, end) {
+    if (!state.tools?.size && !state.suspected.size && !state.questions.size) return;
+    const head = (await read(handle, start, 4096)).toString('utf8');
+    const output = /(?<!\\)"output"\s*:\s*(["\[])/.exec(head);
+    if (!output) return;
+    const tail = (await read(handle, end - 4096, 4096)).toString('utf8');
+    // JSON.parse validates the remaining metadata, including a trailing call_id.
+    const closing = output[1] === '"' ? /(?<!\\)(?:\\\\)*"\s*(?=,|})/.exec(tail) : /\]\s*(?=,|})/.exec(tail);
+    if (!closing) return;
+    const record = parse(head.slice(0, output.index) + '"output":null' + tail.slice(closing.index + closing[0].length));
+    const item = record?.payload;
+    if (record?.type !== 'response_item' ||
+        !['function_call_output', 'custom_tool_call_output'].includes(item?.type) ||
+        state.questions.get(item.call_id)?.async) return;
+    if (state.tools?.has(item.call_id) || state.suspected.has(item.call_id) || state.questions.has(item.call_id)) return record;
 }
 
 async function readRecords(handle, state, size, modified, interact, observe) {
@@ -405,21 +457,24 @@ async function readRecords(handle, state, size, modified, interact, observe) {
     let partial = Buffer.alloc(0);
     while (position < size) {
         const block = await read(handle, position, Math.min(chunkSize, size - position));
-        if (!block.length) break;
         position += block.length;
         const lines = partial.length ? Buffer.concat([partial, block]) : block;
         let start = 0;
         for (let end = lines.indexOf(10); end !== -1; end = lines.indexOf(10, start)) {
             const bytes = lines.subarray(start, end);
             start = end + 1;
+            const lineStart = state.oversizedStart ?? state.offset;
             state.offset = position - lines.length + start;
             state.logOffset = state.offset;
             // Never decode a partial UTF-8 character or retain tool output between polls.
+            let record;
             if (state.skip || bytes.length > maxLine) {
+                if (!state.skip || state.oversizedStart !== undefined) {
+                    record = await largeResult(handle, state, lineStart, state.offset - 1);
+                }
+                delete state.oversizedStart;
                 state.skip = false;
-                continue;
-            }
-            const record = parse(bytes.toString('utf8'));
+            } else record = parse(bytes.toString('utf8'));
             if (record?.payload && ['event_msg', 'response_item', 'turn_context'].includes(record.type)) {
                 state.lastActivity = Date.parse(record.timestamp) || modified;
                 state.parsed = true;
@@ -429,6 +484,7 @@ async function readRecords(handle, state, size, modified, interact, observe) {
         }
         partial = lines.subarray(start);
         if (state.skip || partial.length > maxLine) {
+            if (!state.skip) state.oversizedStart = state.offset;
             state.skip = true;
             state.offset = position;
             partial = Buffer.alloc(0);
@@ -482,31 +538,38 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         const handle = await fs.promises.open(file, flags);
         lastRead = Date.now();
         const events = [];
-        const interactions = [];
+        const observed = new Map();
+        const interactions = new Map();
         let state;
+        let incomplete = false;
         function interact(kind, timestamp, turnId, callId = '') {
             if (!onInteraction || !state.userControlled || typeof timestamp !== 'string') return;
             const recorded = Date.parse(timestamp);
             const now = Date.now();
             // The writer and the file watcher can run on slightly different clocks.
-            if (!Number.isFinite(recorded) || recorded < activated || recorded > now + 2000) return;
+            if (!Number.isFinite(recorded) || recorded < activated || recorded > now + 2000 ||
+                (initial && (recorded <= activated || recorded > now))) return;
             const at = Math.min(recorded, now);
             const projectKey = remoteProject?.(state.cwd);
             if (remoteProject && !projectKey) return;
             // A full rescan may replay the same record, even during leader takeover.
             const key = createHash('sha256').update(JSON.stringify([threadId, turnId, kind, callId, recorded])).digest('base64');
-            if (interactionsSeen.has(key)) return;
-            interactionsSeen.add(key);
-            if (interactionsSeen.size > 2048) interactionsSeen.delete(interactionsSeen.values().next().value);
-            if (!initial) interactions.push({ kind, threadId, turnId, callId, at, ...(remoteProject && { projectKey }) });
+            if (interactionsSeen.has(key) || interactions.has(key)) return;
+            interactions.set(key, { kind, threadId, turnId, callId, at, ...(remoteProject && { projectKey }) });
         }
         try {
             if (same && size >= previous.size && previous.hash === await fingerprint(handle, previous.size)) {
-                state = previous;
+                // Parsing mutates nested questions, tool records, and call sets.
+                // A failed read or close must leave the previous cursor intact.
+                state = structuredClone({ ...previous, resolvedTools: undefined });
+                if (previous.resolvedTools) {
+                    const cutoff = Date.now() - day;
+                    state.resolvedTools = previous.resolvedTools.filter(tool => tool.doneAt >= cutoff);
+                }
             } else {
                 const header = await readHeader(handle, size);
                 if (!header) {
-                    cursors.delete(file);
+                    incomplete = true;
                     return;
                 }
                 const main = isMain(header.record, threadId);
@@ -547,41 +610,53 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     }
                     // A rewritten rollout may describe the same terminal error more generically.
                     const key = eventKey(event);
-                    const duplicate = seen.has(key);
+                    const duplicate = seen.has(key) || observed.has(key);
                     // Undated entries inherit mtime, which can change on every append.
-                    seen.set(key, timestamp ? event.updatedAt : Infinity);
-                    if (seen.size > 2048) seen.delete(seen.keys().next().value);
-                    if (duplicate || (initial && !resume) || event.updatedAt < started ||
-                        (event.kind === 'failed' && !includeFailures)) return;
+                    observed.set(key, timestamp ? event.updatedAt : Infinity);
+                    if (duplicate || event.updatedAt < started || (event.kind === 'failed' && !includeFailures)) return;
+                    // A cold sweep can take seconds. Only fresh, explicitly dated
+                    // records can distinguish live work from a restored transcript.
+                    if (initial && !resume) {
+                        const at = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
+                        if (!Number.isFinite(at) || at <= activated || at > Date.now()) return;
+                    }
                     if (event.kind === 'disconnected') state.awaitingResponse = true;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
                         event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');
                     }
-                    uncommitted.add(key);
                     events.push(event);
                 });
                 if (state.remote && state.logOffset !== priorOffset) state.logModified = stat.mtimeMs;
                 if ((initial && !events.length) || state.lastActivity < started) state.restored = true;
                 else if (state.lastActivity !== priorActivity) state.restored = false;
             }
-            if (state.parsed) lastParsed = Date.now();
             state.hash = await fingerprint(handle, size);
             state.size = size;
             state.mtime = stat.mtimeMs;
-            cursors.set(file, state);
         } finally {
             await handle.close();
+            if (incomplete) cursors.delete(file);
+        }
+        if (disposed) return;
+        cursors.set(file, state);
+        if (state.parsed) lastParsed = Date.now();
+        for (const [key, at] of observed) {
+            seen.set(key, at);
+            if (seen.size > 2048) seen.delete(seen.keys().next().value);
         }
         for (const event of events) {
             if (disposed) return;
             if (event.kind === 'question' && !state.questions.has(event.callId)) continue;
             if (remoteProject && !remoteProject(event.cwd)) continue;
+            uncommitted.add(eventKey(event));
             batch.push(event);
             onEvent(event);
         }
-        for (const interaction of interactions) {
+        for (const [key, interaction] of interactions) {
             if (disposed) return;
+            interactionsSeen.add(key);
+            if (interactionsSeen.size > 2048) interactionsSeen.delete(interactionsSeen.values().next().value);
             onInteraction(interaction);
         }
     }
@@ -590,20 +665,21 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         const cutoff = Date.now() - day;
         const latest = new Map();
         for (const state of cursors.values()) {
+            if (remoteProject && unreadable.has(state.file)) continue;
             if (!state.turnId || !state.status || (remoteProject && !remoteProject(state.cwd))) continue;
             const previous = latest.get(state.threadId);
             if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
         }
-        const tasks = [...latest.values()].filter(state => state.updatedAt >= cutoff ||
-            (state.status === 'running' && state.lastActivity >= cutoff))
-            .map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
+        // Cursors are immutable once committed. Comparing references includes
+        // changes outside the UI's recent 20 without serializing every tool.
+        const current = [...latest.values()].filter(state => state.updatedAt >= cutoff ||
+            (state.status === 'running' && state.lastActivity >= cutoff));
+        if (current.length === lastSnapshot?.length && current.every((state, i) => state === lastSnapshot[i])) return;
+        lastSnapshot = current;
+        const tasks = current.map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
         const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);
-        const snapshot = JSON.stringify(visible);
-        if (!disposed && snapshot !== lastSnapshot) {
-            lastSnapshot = snapshot;
-            onChange(visible);
-        }
+        if (!disposed) onChange(visible, tasks);
     }
 
     // Consumers switch to an error state outside scan(). The next successful
@@ -692,7 +768,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                 if (error.code === 'ENOENT') cursors.delete(file);
                 else {
                     unreadable.add(file);
-                    onError(error);
+                    onError(error, { partial: true });
                 }
             }
         }
@@ -702,7 +778,10 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
             recent.some(state => state.main && state.status) ? 'listening' : formatFiles ? 'format' : 'unverified';
         const health = { status, lastRead, lastParsed, files: recent.length, formatFiles };
-        if (remoteProject) health.polling = !watcher;
+        if (remoteProject) {
+            health.polling = !watcher;
+            if (!sweepFailed && unreadable.size) health.partial = true;
+        }
         const fingerprint = JSON.stringify(health);
         if (!disposed && previousHealth !== fingerprint) {
             previousHealth = fingerprint;

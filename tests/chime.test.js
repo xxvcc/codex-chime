@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { inspect, install, uninstall } = require('../integration');
 const { packSounds, unpackSounds } = require('../soundpack');
 const { readSettings, updateSettings, setPresentation, checkWave, builtins, history, markRead, validPolicy } = require('../settings');
@@ -113,6 +114,28 @@ test('older settings gain quiet defaults and survive edits from different window
     assert.equal(settings.repeatSeconds, 60);
     assert.equal(settings.language, 'en');
     assert.equal(settings.desktop || settings.voice || settings.focusQuiet, false);
+});
+
+test('card appearance defaults to dark and survives presentation mode and reloads', async t => {
+    const dir = temp(t);
+    const file = path.join(dir, 'settings.json');
+    assert.equal(readSettings(dir).cardTheme, 'dark');
+    for (const cardTheme of [undefined, null, 'auto', 'LIGHT', true, ['light']]) {
+        fs.writeFileSync(file, JSON.stringify({ cardTheme, cardWidth: 388, cardSeconds: 9 }));
+        assert.equal(validPolicy('cardTheme', cardTheme), false);
+        assert.equal(readSettings(dir).cardTheme, 'dark');
+    }
+    for (const theme of ['light', 'system', 'dark']) {
+        assert.equal(validPolicy('cardTheme', theme), true);
+        await updateSettings(dir, next => { next.cardTheme = theme; });
+        await updateSettings(dir, next => setPresentation(next, true));
+        assert.equal(readSettings(dir).cardTheme, theme);
+        await updateSettings(dir, next => setPresentation(next, false));
+        const settings = readSettings(dir);
+        assert.equal(settings.cardTheme, theme);
+        assert.equal(settings.cardWidth, 388);
+        assert.equal(settings.cardSeconds, 9);
+    }
 });
 
 test('presentation is opt-in and old or invalid deadlines keep manual sessions private', t => {
@@ -258,6 +281,83 @@ test('read state and pending state are independent, including across reloads', t
     assert.equal(history(dir)[0].unread, false);
     fs.writeFileSync(path.join(folder, id + '.done'), '');
     assert.equal(history(dir)[0].pending, false);
+});
+
+test('invalid times and cancelled deliveries do not create phantom unread alerts', t => {
+    const dir = temp(t);
+    const id = require('node:crypto').randomUUID();
+    const folder = path.join(dir, 'receipts');
+    fs.mkdirSync(folder);
+    const entry = { id, at: Date.now(), reason: 'played', event: 'approval' };
+    fs.writeFileSync(path.join(dir, 'history.jsonl'),
+        JSON.stringify({ ...entry, at: 9e15 }) + '\n' + JSON.stringify(entry));
+    fs.writeFileSync(path.join(folder, id + '.ref'), '{"waiting":true}');
+    const receipt = path.join(folder, id + '.json');
+    fs.writeFileSync(receipt, '{"outcome":"resolved","sound":"off","desktop":"off"}');
+    const entries = history(dir);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].unread, false);
+    assert.equal(entries[0].cancelledBeforeDelivery, true);
+    fs.writeFileSync(receipt, '{"outcome":"resolved","desktop":"ok"}');
+    assert.equal(history(dir)[0].unread, true);
+    markRead(dir, id);
+    assert.equal(history(dir)[0].unread, false);
+});
+
+test('edits preserve future options on disk while keeping only validated preferences in the UI', async t => {
+    const dir = temp(t);
+    const file = path.join(dir, 'settings.json');
+    const events = { complete: { ring: false, voice: true, future: 1 }, futureType: { enabled: true } };
+    fs.writeFileSync(file, JSON.stringify({ futureFlag: 42, events, projects: [{ path: dir, events, futureProject: true }] }));
+    await updateSettings(dir, prefs => {
+        delete prefs.events.complete.voice;
+        prefs.events.complete.volume = 23;
+        prefs.projects[0].displayName = 'saved';
+    });
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.futureFlag, 42);
+    assert.equal(saved.projects[0].futureProject, true);
+    assert.equal(saved.events.complete.future, 1);
+    assert.equal(saved.events.complete.voice, undefined);
+    assert.equal(saved.projects[0].events.complete.future, 1);
+    assert.deepEqual(saved.events.futureType, { enabled: true });
+    assert.equal(readSettings(dir).events.complete.volume, 23);
+    assert.equal(readSettings(dir).futureFlag, undefined);
+});
+
+test('session edits retain future options without restoring expired preferences or exposing unknown fields', async t => {
+    const dir = temp(t);
+    const file = path.join(dir, 'settings.json');
+    const future = randomUUID();
+    const expired = randomUUID();
+    const bound = randomUUID();
+    const binding = { windowId: randomUUID(), project: dir };
+    const sessions = {
+        [future]: { futureOnly: true },
+        [expired]: { muteUntil: 1, pinned: false, futureValue: 2 },
+        [bound]: { alias: 'old', binding: { ...binding, futureBinding: 3 }, futureValue: 4 },
+        invalid: { pinned: true, futureOnly: true }
+    };
+    fs.writeFileSync(file, JSON.stringify({ sessions }));
+    const updated = await updateSettings(dir, prefs => { prefs.cardTheme = 'light'; });
+    const visible = { [bound]: { alias: 'old', binding } };
+    assert.deepEqual(updated.sessions, visible);
+    assert.deepEqual(readSettings(dir).sessions, visible);
+    const saved = () => JSON.parse(fs.readFileSync(file, 'utf8')).sessions;
+    assert.deepEqual(saved(), {
+        [future]: sessions[future], [expired]: { futureValue: 2 }, [bound]: sessions[bound]
+    });
+
+    await updateSettings(dir, prefs => {
+        delete prefs.sessions[future];
+        prefs.sessions[bound].binding = { windowId: randomUUID(), project: dir };
+    });
+    assert.equal(saved()[future], undefined);
+    assert.equal(saved()[bound].binding.futureBinding, undefined);
+    await updateSettings(dir, prefs => { delete prefs.sessions[bound].binding; });
+    assert.deepEqual(saved()[bound], { alias: 'old', futureValue: 4 });
+    await updateSettings(dir, prefs => { delete prefs.sessions[bound]; });
+    assert.deepEqual(saved(), { [expired]: { futureValue: 2 } });
 });
 
 test('upgrade keeps existing focus rules and validates new controls', t => {

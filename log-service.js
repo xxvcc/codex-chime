@@ -80,18 +80,20 @@ function digest(key) {
 // named mutex still arbitrates races after this inexpensive lookup.
 function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
     const turn = digest(threadId + '/' + turnId);
-    const file = kind === 'question' ? 'recent-prompts.txt' : 'recent-turns.txt';
-    const key = kind === 'question' ? turn + '/question/' + digest(callId) : turn;
+    const prompt = kind === 'question' || kind === 'approval';
+    const file = prompt ? 'recent-prompts.txt' : 'recent-turns.txt';
+    const key = prompt ? turn + '/' + kind + '/' + digest(callId) : turn;
     try {
         const recent = fs.readFileSync(path.join(directory, file), 'utf8');
         return recent.split(/\r?\n/).some(line => line.split('|', 1)[0] === key);
     } catch { return false; }
 }
 
-async function dispatch(options, event) {
+async function dispatch(options, event, accept) {
     const { directory } = options;
     const { threadId, turnId, callId, cwd } = event;
-    if ((event.terminal || event.kind === 'question' || event.kind === 'complete') && alreadyHandled(directory, event)) return;
+    if ((event.terminal || event.kind === 'question' || event.kind === 'complete' ||
+        event.kind === 'approval' && callId) && alreadyHandled(directory, event)) return;
     const settings = readSettings(directory);
     const prefs = settings.sessions[threadId];
     const owners = registrations(directory);
@@ -134,10 +136,10 @@ async function dispatch(options, event) {
     if (event.card && kind === 'approval') flags.push('-FromCard');
     if (event.remote) flags.push('-FromRemote');
     else if (!event.card) flags.push('-FromLog');
-    return play(options, kind, payload, flags);
+    return play(options, kind, payload, flags, accept);
 }
 
-function play({ directory, powershell, extensionPath }, kind, payload, flags) {
+function play({ directory, powershell, extensionPath }, kind, payload, flags, accept) {
     const args = ['-NoProfile', '-NonInteractive', '-File', path.join(extensionPath, 'codex-sound.ps1'),
         '-Signal', signals[kind], ...flags];
     return new Promise((resolve, reject) => {
@@ -145,7 +147,19 @@ function play({ directory, powershell, extensionPath }, kind, payload, flags) {
             windowsHide: true, timeout: 10000, env: { ...process.env, CODEX_HOME: path.dirname(directory) }
         }, error => error ? reject(error) : resolve());
         child.stdin.on('error', reject);
-        child.stdin.end(JSON.stringify(payload), 'utf8');
+        const text = JSON.stringify(payload);
+        if (!accept) return child.stdin.end(text, 'utf8');
+        // A spawn failure leaves a retryable lease. Once the player can read
+        // the event, even a timeout cannot safely be interpreted as rejection.
+        child.once('spawn', () => {
+            try {
+                accept();
+                child.stdin.end(text, 'utf8');
+            } catch (error) {
+                child.stdin.destroy();
+                reject(error);
+            }
+        });
     });
 }
 
@@ -166,6 +180,9 @@ function logService(options) {
     const pending = new Set();
     const inbox = remoteInbox(directory);
     let remoteTasks = [];
+    let checks = [];
+    let draining;
+    let inboxError;
     const cards = watchCards({
         ...options,
         onProjectApproval(projectCard) {
@@ -185,30 +202,43 @@ function logService(options) {
         };
         const included = events.filter(item => allowed(item) || !['started', 'complete'].includes(item.kind));
         const suppressed = events.filter(item => !allowed(item) && ['started', 'complete'].includes(item.kind));
-        return [...groups.observe(included, [...tasks, ...remoteTasks].filter(allowed), true), ...suppressed];
+        return [...groups.observe(included, [...tasks, ...remoteTasks].filter(allowed), true, draining), ...suppressed];
     }
 
     function poll(approvalDelay) {
         if (!leader) return;
         const result = inbox.scan(enabled);
         remoteTasks = result.tasks;
+        checks = result.checks;
+        draining = result.draining;
+        // An unscanned inbox must not clear a snoozed incident on window reload.
+        const previousError = inboxError;
+        inboxError = enabled ? result.error ?? null : undefined;
         if (enabled) cards.poll(approvalDelay);
-        if (!result.changed && !result.events.length) return;
+        if (!result.changed && !result.events.length && previousError === inboxError) return;
         const planned = plan(result.events);
         changed();
-        for (const event of planned) schedule(event, monitor);
+        for (const event of planned) schedule(event, monitor, true);
     }
 
-    function schedule(event, current) {
+    function schedule(event, current, leased = false) {
         // Give an existing native handler first choice of workspace and summary.
         const delay = !event.remote && !event.card && connection()[event.kind] ? 1300 : 0;
         if (!event.remote) pending.add(event);
         const timer = setTimeout(() => {
             timers.delete(timer);
-            dispatch(options, event).then(() => {
+            let accepted = false;
+            const accept = () => {
+                if (accepted) return;
+                inbox.accept(event);
+                accepted = true;
+            };
+            dispatch(options, event, leased ? accept : undefined).then(() => {
+                // Disabled events and existing player receipts need no new process.
+                if (leased) accept();
                 pending.delete(event);
                 if (!event.remote && current === monitor) publish(current.checkpoint(pending));
-            }, () => {
+            }).catch(() => {
                 pending.delete(event);
                 if (current === monitor) options.onDeliveryError?.();
             });
@@ -282,7 +312,11 @@ function logService(options) {
         groups = completionGroups();
         status = 'off';
         health = {};
+        inboxError = undefined;
         tasks = [];
+        remoteTasks = [];
+        checks = [];
+        draining = undefined;
     }
 
     const release = elect(directory, (resume, send) => {
@@ -299,7 +333,7 @@ function logService(options) {
             summarize = allDone;
             if (enabled) start();
             else if (status !== 'off') stop();
-            return { leader, monitor: { ...health, status, lastEvent },
+            return { leader, monitor: { ...health, status, lastEvent, inboxError }, checks: enabled ? checks : [],
                 approvalProjects: enabled ? cards.projects() : [],
                 tasks: enabled ? [...tasks, ...remoteTasks].map(cards.project) : [], finishes: groups.finishes };
         },

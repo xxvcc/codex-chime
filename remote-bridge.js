@@ -109,13 +109,17 @@ function normalizeBatch(message, channel, at) {
         }
     }
     let tasks;
-    if (message.tasks !== undefined) {
-        check(Array.isArray(message.tasks) && message.tasks.length <= 64);
+    let checks = [];
+    if (message.tasks !== undefined || message.checks !== undefined) {
+        const visible = message.tasks === undefined ? [] : message.tasks;
+        const extra = message.checks === undefined ? [] : message.checks;
+        check(Array.isArray(visible) && visible.length <= 64);
+        check(Array.isArray(extra) && extra.length <= message.events.length);
         const snapshotAt = message.tasksAt ?? message.now;
         check(Number.isSafeInteger(snapshotAt) && snapshotAt >= 0);
         const allowApprovalProbe = message.approval === 'off' || message.approval === 'unavailable' ||
             ['untrusted', 'disabled', 'modified'].includes(message.approvalTrust);
-        tasks = message.tasks.map(task => {
+        const normalized = [...visible, ...extra].map(task => {
             check(states.has(task.status));
             const { logEpoch, logOffset, logModified, suspectedSince, suspectedCount = 0 } = task;
             const { approvalProbeKey } = task;
@@ -136,8 +140,15 @@ function normalizeBatch(message, channel, at) {
                 remaining: Number.isSafeInteger(task.remaining) ? Math.max(0, task.remaining) : 0,
                 questionIds: ids(task.questionIds), approvalIds };
         });
+        if (message.tasks !== undefined) tasks = normalized.slice(0, visible.length);
+        checks = normalized.slice(visible.length);
+        for (const row of checks) {
+            check(batch.some(event => event.threadId === row.threadId && event.cwd === row.cwd));
+            row.snapshotAt = message.now;
+            row.expires = at + 60000;
+        }
     }
-    return { batch, tasks, interactions, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
+    return { batch, tasks, checks, interactions, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
 }
 
 async function timed(request, timeout) {
@@ -171,6 +182,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
     function disconnect() {
         embedded?.dispose();
         embedded = undefined;
+        state.partial = false;
         if (enabled && channel?.snapshotId) {
             // Stop pending claims immediately, even while VS Code itself is still alive.
             try { writeState(Date.now(), false); }
@@ -204,7 +216,10 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
     }
 
     function writeState(at, online) {
-        atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks, snapshotId: channel.snapshotId });
+        const visible = new Set(channel.tasks.map(task => task.threadId));
+        atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks,
+            draining: online && channel.moreEvents ? channel.sourceId : undefined,
+            checks: [...channel.checks.values()].filter(task => !visible.has(task.threadId)), snapshotId: channel.snapshotId });
     }
 
     function receive(message) {
@@ -221,15 +236,42 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
                     const prior = previous.get(task.threadId);
                     return prior && compareSnapshots(prior, task) > 0 ? prior : task;
                 });
-                channel.snapshotId = digest([channel.token, message.seq]);
             }
-            const online = !['error', 'off', 'format'].includes(message.status);
+            // The worker can report a damaged rollout and still supply
+            // verifiable snapshots from the host's other readable sessions.
+            const online = !['error', 'off', 'format'].includes(message.status) ||
+                (message.status === 'error' && message.partial === true);
+            for (const task of data.checks) channel.checks.set(task.threadId, task);
+            // Another snapshot can evict the first wave of completed rows
+            // before Windows has polled its inbox. Retain terminal evidence
+            // only for received events, expiring it with the original batch.
+            for (const task of channel.tasks) {
+                const prior = channel.checks.get(task.threadId);
+                if (!['completed', 'failed', 'cancelled'].includes(task.status) ||
+                    task.questionIds.length || task.approvalIds.length) {
+                    channel.checks.delete(task.threadId);
+                    continue;
+                }
+                const received = data.batch.some(event => event.terminal && event.threadId === task.threadId &&
+                    event.turnId === task.turnId && event.cwd === task.cwd);
+                if (received) channel.checks.set(task.threadId, { ...task, expires: at + 60000 });
+                else if (prior && (prior.turnId !== task.turnId || prior.cwd !== task.cwd || prior.status !== task.status)) {
+                    channel.checks.delete(task.threadId);
+                }
+            }
+            for (const [id, task] of channel.checks) if (task.expires <= at) channel.checks.delete(id);
+            while (channel.checks.size > 2048) channel.checks.delete(channel.checks.keys().next().value);
+            if (data.tasks || data.checks.length) channel.snapshotId = digest([channel.token, message.seq]);
+            // Legacy collectors do not signal the end of a full frame. A
+            // shorter frame or heartbeat clears the conservative hold.
+            channel.moreEvents = message.moreEvents === true ||
+                (message.moreEvents === undefined && message.events.length === 32);
             writeState(at, online);
             if (data.batch.length) {
                 const key = digest([windowId, channel.token, message.seq]);
                 const snapshots = new Map((data.tasks || channel.tasks).map(task => [task.threadId, task]));
                 for (const event of data.batch) {
-                    const task = snapshots.get(event.threadId);
+                    const task = snapshots.get(event.threadId) || channel.checks.get(event.threadId);
                     if (task) {
                         event.snapshotAt = task.snapshotAt;
                         event.logEpoch = task.logEpoch;
@@ -264,6 +306,10 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
 
     function updateHealth(message) {
         state.reason = /^[a-zA-Z]{1,32}$/.test(message.reason || '') ? message.reason : '';
+        state.partial = message.status === 'error' && message.partial === true;
+        state.lastOversizeAt = Number.isSafeInteger(message.lastOversizeAt) && Number.isSafeInteger(message.now) &&
+            message.lastOversizeAt > 0 && message.lastOversizeAt <= message.now
+            ? Date.now() + message.lastOversizeAt - message.now : undefined;
         if (['off', 'installed', 'verified', 'unavailable', 'unknown'].includes(message.approval)) {
             state.approval = message.approval;
             state.approvalManaged = message.approvalManaged === true;
@@ -310,6 +356,8 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
         state.transport = undefined;
         state.fallbackReason = undefined;
         state.reason = '';
+        state.partial = false;
+        state.lastOversizeAt = undefined;
         state.version = '';
         state.status = enabled ? 'starting' : 'off';
         const token = randomUUID();
@@ -357,7 +405,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
                 result.roots.every(key => rootId.test(key)));
             channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
-                worker: embedded, clientId: request.clientId, seenInteractions: new Set(),
+                worker: embedded, clientId: request.clientId, seenInteractions: new Set(), checks: new Map(),
                 supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
             state.supportsConsent = result.supportsConsent === true;
             if (lastSource !== channel.sourceId) state.reloadPending = false;
@@ -451,4 +499,4 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
     };
 }
 
-module.exports = { remoteBridge, normalizeBatch, compareSnapshots, virtualId, digest, atomic, day };
+module.exports = { remoteBridge, compareSnapshots, virtualId, digest, atomic, day };

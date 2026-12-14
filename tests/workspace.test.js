@@ -6,8 +6,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { trackWorkspace, routeFor } = require('../workspace');
-const { sidebarHint } = require('../identity');
+const { trackWorkspace, routeFor, registrations } = require('../workspace');
+const { sidebarHint, titles } = require('../identity');
 const { virtualId } = require('../remote-bridge');
 
 test('sidebar evidence overrides the old cwd and manual bindings require a live window', () => {
@@ -27,6 +27,33 @@ test('sidebar evidence overrides the old cwd and manual bindings require a live 
     assert.equal(concurrent.sidebar, '');
     assert.deepEqual(concurrent.multiple, [session, other].sort());
     assert.equal(sidebarHint(marker + '\n' + marker.replace('true', 'false')).visible, '');
+});
+
+test('a visible sidebar wins over historical evidence, ties keep the original directory', () => {
+    const session = randomUUID();
+    const prior = { roots: ['D:\\Old'], sidebar: session, visibleSidebar: '' };
+    const next = { roots: ['D:\\New'], sidebar: session, visibleSidebar: session };
+    const route = () => routeFor([prior, next], session, 'D:\\Old', randomUUID());
+    assert.equal(route().project, 'D:\\New');
+    prior.visibleSidebar = session;
+    assert.equal(route().ambiguous, true);
+});
+
+test('title index reuses unchanged files and detects replacement or removal', t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-title-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+    const file = path.join(home, 'session_index.jsonl');
+    const directory = path.join(home, 'codex-chime');
+    const id = randomUUID();
+    fs.writeFileSync(file, JSON.stringify({ id, thread_name: 'one' }));
+    const initial = titles(directory);
+    assert.equal(initial.get(id), 'one');
+    assert.equal(titles(directory), initial);
+    fs.writeFileSync(file + '.next', JSON.stringify({ id, thread_name: 'two' }));
+    fs.renameSync(file + '.next', file);
+    assert.equal(titles(directory).get(id), 'two');
+    fs.unlinkSync(file);
+    assert.equal(titles(directory).size, 0);
 });
 
 function setup(t, { initial, remoteName, sidebar } = {}) {
@@ -112,8 +139,9 @@ function setup(t, { initial, remoteName, sidebar } = {}) {
     const route = { ...workspace.current(), project: nested, session: randomUUID(), id: randomUUID() };
     t.after(() => {
         for (const item of context.subscriptions) item.dispose();
-        // Async retries during Windows cleanup can stall on the mocked dwell clock.
-        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+        // Windows may release handles after disposal. Retry on the real clock.
+        t.mock.timers.reset();
+        return fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 });
     });
     return { context, directory, first, nested, callbacks, vscode, commands, workspace, file, legacy, route,
         opened, openedViews, viewed, tab };
@@ -268,6 +296,17 @@ test('a resumed sidebar keeps its workspace through a long turn and a cold start
     assert.deepEqual(viewed, []);
 });
 
+test('cold start can recover an old sidebar marker beyond 4 MiB and reject recycled PIDs', windows, t => {
+    const session = randomUUID();
+    const sidebar = 'thread_stream_view_activity_changed active=true conversationId=' + session + '\n'
+        + 'irrelevant background line\n'.repeat(210000);
+    const { workspace, directory, file } = setup(t, { sidebar });
+    assert.equal(workspace.current().sidebar, session);
+    assert.equal(registrations(directory).length, 1);
+    fs.utimesSync(file, 1, 1);
+    assert.deepEqual(registrations(directory), []);
+});
+
 test('sidebar log splits, replacement and reactivation do not create false visits', windows, t => {
     const a = randomUUID();
     const b = randomUUID();
@@ -302,6 +341,28 @@ test('an equal-length rewrite with a matching log suffix replaces old sidebar ev
     fs.writeFileSync(path.join(directory, 'openai.chatgpt', 'Codex.log'), log(b));
     callbacks.sidebar('');
     assert.equal(workspace.current().visibleSidebar, b);
+});
+
+test('a locked window registration is retried without losing the prior route or restoring a stale one', windows, t => {
+    const { callbacks, vscode, file } = setup(t);
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const block = () => t.mock.method(fs, 'renameSync', () => {
+        throw Object.assign(new Error('busy'), { code: 'EPERM' });
+    }, { times: 1 });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    block();
+    vscode.window.state.focused = true;
+    callbacks.focus();
+    assert.equal(read().focused, false);
+    t.mock.timers.tick(50);
+    assert.equal(read().focused, true);
+    block();
+    vscode.window.state.focused = false;
+    callbacks.focus();
+    vscode.workspace.workspaceFolders.length = 0;
+    callbacks.roots();
+    t.mock.timers.tick(1000);
+    assert.equal(fs.existsSync(file), false);
 });
 
 test('workspace updates track focus and only identify verified Codex editor tabs', windows, t => {

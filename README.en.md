@@ -1,18 +1,20 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.4/codex-chime-1.5.4.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.6.0/codex-chime-1.6.0.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.5.4 · Setup alerts
+## 1.6.0 · Desktop cards, session recovery and remote alerts
 
-When local or remote monitoring fails, click the red status bar item or choose **Open setup** in the notification to go straight to the affected control. Settings shows the cause and the number of issues. Installed hooks awaiting trust get an amber notice.
+**Return to a conversation from a desktop card.** The dark card shows the task, project and remote host. Choose **Open chat** to return to Codex. Choose **Remind later** on a question or approval to see the card again in five minutes if the request is still pending.
 
-**Resume a conversation in another window.** Chime tracks sidebar activity as a conversation grows. Open **Tasks** to see how Chime identified the project.
+**Catch more alerts during startup and reconnection.** Chime checks for tasks that finish during the first scan. If some logs are unavailable, other sessions stay active. Chime can verify queued remote alerts even after the task leaves the recent list.
 
-Open **More (•••)** in the top right to pause alerts and hide conversation details while sharing your screen. Presentation mode stays on until you exit by default. You can also choose 15, 30, or 60 minutes. Click **Presentation mode on** in the status bar to check the end time or exit early.
+**Keep pending requests accurate.** Questions stay open when Codex adds context to a conversation. When a file change starts, a tool returns a large result or a turn fails, Chime checks which approval reminders to stop.
 
-**Return to a conversation to mark its alerts as read.** Chime recognizes conversation visits, replies and alerts you view in Tasks. Unanswered questions and pending approvals stay in Live tasks.
+**Resume a conversation in another window.** Chime gives visible sidebar activity priority when identifying a project. Open **Tasks** to check the project name source. **Next pending** skips offline remote tasks.
+
+**Mark alerts as read automatically.** Follow an alert, answer a question or read an entry in **Tasks**. Visible entries keep their reading time when the list refreshes. Unanswered questions and pending approvals stay in Live tasks.
 
 **Install Chime once on Windows.** When you open a trusted Linux project in VS Code over Remote-SSH, Chime reads session logs on the host and delivers chimes, speech and desktop cards on Windows. Filter **Tasks** by host to distinguish projects with the same name.
 
@@ -24,11 +26,11 @@ Open **More (•••)** in the top right to pause alerts and hide conversation
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.4.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.6.0.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
-**Upgrading from the local build?** If you installed `codex-chime-local.codex-chime`, uninstall it first to avoid command conflicts with `Longlan.codex-chime`. Keep your Chime data directory and existing integrations to reuse your project names, sounds and preferences.
+**Upgrading to 1.6.0?** Update Chime on Windows and reload local and SSH windows when prompted. Open **Setup** to check for runtime updates and review hook trust. You can keep your sounds, project preferences and the remote approval script from 1.5.4. If you installed `codex-chime-local.codex-chime`, uninstall that older build first and keep your Chime data directory.
 
 ### Remote-SSH
 
@@ -132,10 +134,12 @@ Quiet hours use local time and can cross midnight. Clear either time or set both
 - **No recent activity** flags conversations to check in Codex. You can enable an additional alert in Sounds.
 - Expand **Voice, speed and phrases** to select a local voice and adjust speed and volume. Test each event separately. Use `{project}`, `{event}`, `{duration}` and `{time}` in phrases. Leave a phrase blank to restore its default.
 - You can include conversation titles in speech. Cards use the primary monitor by default. You can target the source window’s monitor with a fallback to the primary display. Adjust width (280–520 px) and display time (3–60 seconds) or extend approval and question cards. Optional completion summaries show up to the first 100 characters of the reply.
+- Under **Rules → Card size and behavior → Card appearance**, choose Dark (default), Light or Follow Windows. Hover to pause the dismissal timer. Click × or right-click to dismiss a card and keep the task pending. When Chime can only locate the project window, choose **Go to window**.
+- **Remind later** replaces the automatic timeout alert for that request with one silent card. Chime skips the reminder if the request is resolved, the session is offline, quiet mode is active or cards are disabled. Review and decide approvals in Codex.
 
 ## Tasks and troubleshooting
 
-The status bar separately counts running conversations and pending requests. One conversation can be running with multiple open requests. Under **Tasks → Live tasks**, search, group by project, pin a conversation or dismiss its current turn. Dismissed conversations return on their next turn. On startup, Chime silently restores partial state from logs modified in the last 24 hours. Delayed writes, older records and very long turns can affect detection.
+The status bar separately counts running conversations and pending requests. One conversation can be running with multiple open requests. Under **Tasks → Live tasks**, search, group by project, pin a conversation or dismiss its current turn. Dismissed conversations return on their next turn. Chime silently restores earlier activity from logs modified in the last 24 hours. New events with reliable timestamps can trigger alerts during the first scan. Delayed writes, older records and very long turns can affect detection.
 
 ![Tasks with sample conversations grouped by project and pending requests in the Chinese interface](docs/tasks.png)
 
@@ -153,9 +157,11 @@ The conversation menu can mute completions for this turn or for 30 minutes. **Ta
 - When session monitoring detects a new user message, it marks earlier completion alerts as read. The first answer to an asynchronous question group marks that alert as read. Outstanding questions stay pending. The built-in SSH monitor supports reply events. Older collectors lack this signal.
 - Keep at least 60% of an alert visible in the focused list for two seconds to mark it as read. The Unread filter keeps these rows in place until you switch filters.
 
-If local or remote monitoring fails or required files are missing, the status bar shows **Chime · Setup error** in red. After at least 15 seconds, VS Code shows one notification per host and cause across all windows. Choose **Open setup** to jump to the affected control or **Remind in 30 min** to check back later. When Chime detects recovery, it clears the warning and cancels the reminder. Muting, quiet hours, Do Not Disturb and presentation mode pause these notifications.
+If local or remote monitoring stops, remote alert storage fails or required files are missing, the status bar shows **Chime · Setup error** in red. After at least 15 seconds, VS Code shows one notification per host and cause across all windows. Choose **Open setup** to jump to the affected control or **Remind in 30 min** to check back later. When Chime detects recovery, it clears the warning and cancels the reminder. Muting, quiet hours, Do Not Disturb and presentation mode pause these notifications.
 
-The settings banner shows the highest priority issue. The number beside **Setup** counts items needing attention. An installed hook awaiting trust, a runtime update or a pending window reload gets an amber notice in settings only. You can skip optional hooks on first use.
+The settings banner shows the highest priority issue. The number beside **Setup** counts items needing attention. Amber notices in settings cover partially inaccessible logs, installed hooks awaiting trust, runtime updates and pending window reloads. You can skip optional hooks on first use.
+
+If Chime cannot read its settings, use a trusted workspace with presentation mode off. Choose **Open settings.json** to check the file’s syntax and permissions. For a **Remote alert storage error**, check read and write access to the local `codex-chime/remote/` directory.
 
 Expand **Diagnostic log** to filter the last 100 events by outcome. Check the trigger, project source, duration, suppression reasons and channel results. **Setup** reports log reading and parsing, hook trust and runtime status. Choose **Simulate an event** to check the rules or **Test all channels** to hear an alert and see the card. You can also export a redacted report. Automatic trust checks use the Codex executable bundled with the OpenAI extension. Verify trust in Codex when automatic checks are unavailable.
 

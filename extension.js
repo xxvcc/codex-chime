@@ -114,6 +114,7 @@ function activate(context) {
     let diagnostics;
     const notices = setupNotices(directory, workspace.windowId);
     const errorSince = new Map();
+    const confirmedHealthy = new Set();
     let issues = [];
     let focusIssue;
     let checkingNotice = false;
@@ -199,7 +200,7 @@ function activate(context) {
         });
         // A reconnect attempt is not a recovery. Keep the existing incident until the host answers.
         if (settings.monitor && remote.state?.status === 'starting') {
-            const previous = issues.find(item => item.target === 'remoteMonitor' &&
+            const previous = issues.find(item => item.target === 'remoteMonitor' && item.severity === 'error' &&
                 item.key.startsWith(remote.state.host + '/'));
             if (previous) next.unshift(previous);
         }
@@ -212,6 +213,20 @@ function activate(context) {
         if (errorSince.size < previousCount) notices.sync(dueKeys(), false);
         for (const key of keys) {
             if (!errorSince.has(key)) errorSince.set(key, Date.now());
+        }
+        const healthy = [];
+        if (settings.monitor && ['listening', 'waiting'].includes(snapshot.monitor.status)) {
+            healthy.push('Windows/log/error', 'Windows/log/format');
+        }
+        if (diagnostics?.powershell && !connection.bundledMissing) healthy.push('Windows/player');
+        if (settings.monitor && snapshot.monitor.inboxError === null) healthy.push('Windows/inbox');
+        if (connection.optional || connection.script) healthy.push('Windows/runtime');
+        if (settings.monitor && ['listening', 'waiting'].includes(remote.state?.status) && !remote.state.partial) {
+            healthy.push(remote.state.host);
+        }
+        for (const scope of confirmedHealthy) if (!healthy.includes(scope)) confirmedHealthy.delete(scope);
+        for (const scope of healthy) {
+            if (!confirmedHealthy.has(scope) && notices.recovered(scope)) confirmedHealthy.add(scope);
         }
     }
 
@@ -227,7 +242,7 @@ function activate(context) {
     // Recheck quiet hours and the live incident before claiming the shared notification.
     async function pollNotices() {
         if (checkingNotice || disposed) return;
-        const fileIssue = issues.some(item => item.target === 'environment' ||
+        const fileIssue = issues.some(item => (item.target === 'environment' && item.key !== 'Windows/inbox') ||
             (item.target === 'localHooks' && (item.severity === 'error' || connection.needsUpdate)));
         if (fileIssue && Date.now() >= nextFileCheck) recheckFiles();
         const due = notices.sync(dueKeys(), false);
@@ -276,9 +291,9 @@ function activate(context) {
             status.text = '$(warning) Chime';
             status.command = 'codexChime.check';
             status.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
-            status.tooltip = '请检查 ' + path.join(directory, 'settings.json');
+            status.tooltip = tr('无法读取叮咚设置，请检查 JSON 格式和文件权限。', 'Check the JSON syntax and permissions of Chime settings.');
             status.show();
-            panel?.webview.postMessage({ type: 'fault', message: status.tooltip });
+            panel?.webview.postMessage({ type: 'fault', message: status.tooltip, language: settings?.language });
             return;
         }
         remote.sync(settings.monitor);
@@ -546,12 +561,16 @@ function activate(context) {
             reloadPending = true;
         } else integration.install(home, context.extensionPath, { approvalOnly });
         await diagnose(false);
-        if (!remove && connection.approvalManaged && !connection.needsUpdate &&
+        if (!remove && connection.approvalManaged && !connection.bundledMissing && !connection.needsUpdate &&
             ['untrusted', 'modified'].includes(trust.approval)) await reviewLocal('trust');
     }
 
     async function manageRemote(action) {
-        if (!remote.manage || !['retry', 'test', 'installHook', 'removeHook', 'trustHook', 'revokeHook'].includes(action)) return;
+        if (!remote.manage || !['retry', 'test', 'installHook', 'removeHook', 'trustHook', 'revokeHook'].includes(action)) {
+            panel?.webview.postMessage({ type: 'remoteResult', message: tr(
+                '当前窗口无法执行远程操作。', 'Remote actions are unavailable in this window.') });
+            return;
+        }
         const options = { en: settings.language === 'en', reload: reloadWindow };
         let ok = await remote.manage(action, options).catch(() => false);
         if (ok && action === 'test') {
@@ -610,11 +629,20 @@ function activate(context) {
 
     async function handle(message) {
         if (!message || typeof message.type !== 'string') return;
+        if (message.type === 'openSettingsFile' && panel && vscode.workspace.isTrusted && !settings?.presentation) {
+            return vscode.window.showTextDocument(vscode.Uri.file(path.join(directory, 'settings.json')));
+        }
         if (settings?.presentation && !['ready','tab'].includes(message.type) &&
             !(message.type === 'policy' && message.field === 'presentation')) return refresh();
         if (message.kind !== undefined && !Object.hasOwn(signals, message.kind)) return;
         switch (message.type) {
-            case 'remote': return changeHooks(() => manageRemote(message.action));
+            case 'remote':
+                if (editingHooks || !canEdit()) {
+                    panel?.webview.postMessage({ type: 'remoteResult', message: tr(
+                        '另一个接入操作正在进行，请稍后重试。', 'Another setup action is in progress. Try again shortly.') });
+                    return;
+                }
+                return changeHooks(() => manageRemote(message.action));
             case 'ready':
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'tab':
@@ -759,7 +787,7 @@ function activate(context) {
                 if (!file) return;
                 await diagnose();
                 const report = diagnosticReport({
-                    version: context.extension.packageJSON.version, connection, trust,
+                    version: context.extension.packageJSON.version, connection, trust, remote: remote.state,
                     diagnostics, settings, workspace: workspace.current(), monitor: snapshot.monitor
                 });
                 await vscode.workspace.fs.writeFile(file, Buffer.from(JSON.stringify(report, null, 2) + '\n'));
@@ -865,11 +893,12 @@ function activate(context) {
         if (!live?.leader) return;
         try {
             service.poll(settings.approvalDelay);
-            consumeCards();
             if (snapshot.reviewAt && snapshot.reviewAt <= Date.now()) refresh();
         } catch {
             status.tooltip = tr('请检查 Chime 事件目录', 'Check the Chime event directory');
         }
+        try { consumeCards(); }
+        catch { status.tooltip = tr('请检查卡片操作记录', 'Check Chime card actions'); }
     }, 350);
     const timer = setInterval(() => {
         void pollNotices().catch(() => {});

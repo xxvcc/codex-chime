@@ -34,6 +34,19 @@ test('setup notices respect global switches and quiet hours across midnight', t 
     assert.equal(quiet(overnight), false);
 });
 
+test('setup diagnosis reports only known local and remote fault codes', () => {
+    const report = diagnosticReport({
+        connection: { bundledMissing: true },
+        monitor: { partial: true, inboxError: 'batch' },
+        remote: { host: 'private', status: 'offline', reason: 'private', partial: true, lastOversizeAt: 1 }
+    });
+    assert.equal(report.connection.issue, true);
+    assert.equal(report.connection.bundledMissing, true);
+    assert.equal(report.connection.inboxError, 'batch');
+    assert.deepEqual(report.remote, { status: 'offline', partial: true, reason: null, oversizedHook: true });
+    assert.doesNotMatch(JSON.stringify(report), /private/);
+});
+
 test('local checks count unique missing sounds and waiting jobs and read final delivery receipts', async t => {
     const dir = sandbox(t);
     const settings = readSettings(dir);

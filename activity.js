@@ -7,7 +7,7 @@ function completionGroups() {
     const finishes = [];
     let counts;
 
-    function observe(events, tasks, enabled) {
+    function observe(events, tasks, enabled, draining) {
         if (!enabled) {
             active.clear();
             counts = undefined;
@@ -29,12 +29,12 @@ function completionGroups() {
             const { threadId, turnId, kind } = event;
             if (kind === 'started') {
                 // An async question may resume on a new turn in the same conversation.
-                active.set(threadId, turnId);
+                active.set(threadId, { turnId, sourceId: event.sourceId });
                 if (active.size > 1 && !counts) counts = { total: 0, completed: 0, failed: 0, cancelled: 0 };
             }
             let summary = null;
             if (event.terminal) {
-                if (active.get(threadId) === turnId) {
+                if (active.get(threadId)?.turnId === turnId) {
                     active.delete(threadId);
                     if (counts) {
                         counts.total++;
@@ -55,7 +55,10 @@ function completionGroups() {
             results.push(summary ? { ...event, kind: 'allDone', counts: summary, summary: undefined } : event);
         }
         // A deleted or rotated log cannot hold subsequent groups open.
-        for (const [threadId, turnId] of active) {
+        for (const [threadId, { turnId, sourceId }] of active) {
+            // The snapshot can already show completions that will arrive
+            // in the next 32-event frame. Keep only that host's group open.
+            if (sourceId && draining?.has(sourceId)) continue;
             if (ongoing.get(threadId) !== turnId) {
                 active.delete(threadId);
                 counts = undefined;

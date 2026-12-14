@@ -200,6 +200,10 @@ const text = {
     voiceTokens: ['可用变量为 {project} 项目、{event} 事件、{duration} 耗时、{time} 时间。留空恢复默认，每项最多 200 字。', 'Use {project}, {event}, {duration} and {time}. Leave empty for the default phrase. Limit 200 characters.'],
     tryVoice: ['试读', 'Test'],
     cardOptions: ['卡片大小和显示方式', 'Card size and behavior'],
+    cardTheme: ['卡片外观', 'Card appearance'],
+    dark: ['深色', 'Dark'],
+    light: ['浅色', 'Light'],
+    system: ['跟随 Windows', 'Follow Windows'],
     cardWidth: ['卡片宽度', 'Card width'],
     cardSeconds: ['显示时长', 'Display time'],
     keepWaiting: ['延长审批和回复卡片的显示时间', 'Keep approval and question cards visible for longer'],
@@ -246,7 +250,7 @@ const text = {
     timeoutDisabled: ['请在“声音设置 → 异常提醒”中开启“等待超时”。', 'Turn on “Wait timeout” in Sounds → Issues and recovery.'],
     noRepeat: ['关闭', 'Off'],
     desktop: ['桌面通知', 'Desktop alerts'],
-    desktopHint: ['点击 Windows 通知，返回对应的项目窗口。', 'Click a Windows notification to return to the project window.'],
+    desktopHint: ['从卡片返回会话。提问和审批可选择 5 分钟后再提醒。', 'Open a conversation from a card or snooze a question or approval for 5 minutes.'],
     flash: ['任务栏闪烁', 'Flash the taskbar'],
     flashHint: ['收到提醒时，闪烁对应项目窗口的任务栏图标。', 'Flash the matching project window on the Windows taskbar when an alert arrives.'],
     flashLabel: ['任务栏', 'Taskbar'],
@@ -299,6 +303,8 @@ const text = {
     connection: ['Codex 接入', 'Codex integration'],
     localConnection: ['本机 Codex 接入', 'Local Codex integration'],
     remoteMonitor: ['远程监听', 'Remote monitoring'],
+    partialMonitor: ['部分日志暂时无法读取，其余会话仍在监听。', 'Some logs are unavailable. Other sessions are still monitored.'],
+    lastOversize: ['上次跳过超大审批消息', 'Last oversized approval message skipped'],
     remoteEmbedded: ['内置监听', 'Built-in monitor'],
     remoteLegacy: ['兼容模式 · Codex Chime Remote', 'Compatibility mode · Codex Chime Remote'],
     testRemote: ['测试远程通道', 'Test remote connection'],
@@ -469,6 +475,7 @@ function localize(locale) {
     const grouping = ['settleSeconds', 'batchSeconds'].flatMap(field =>
         [5, 10].map(value => [field + '-' + value, t(field) + ' · ' + seconds(value)]));
     setOptions(byId('completionPolicy'), [['immediate', t('immediate')], ...grouping], 'immediate');
+    setOptions(byId('cardTheme'), ['dark', 'light', 'system'].map(key => [key, t(key)]), 'dark');
     setOptions(byId('cardScreen'), [['primary', t('primary')], ['source', t('sourceScreen')]], 'primary');
     const choices = ['complete', 'question', 'approval', 'pending', 'duplicate', 'failed'];
     setOptions(byId('scenario'), choices.map(key => [key, eventName(key)]), byId('scenario').value || 'complete');
@@ -677,6 +684,7 @@ function updateRules(settings, diagnostics) {
     if (document.activeElement !== byId('minSeconds')) byId('minSeconds').value = settings.minSeconds || 0;
     for (const field of Object.keys(timings)) byId(field).value = settings[field] || 0;
     byId('repeatHint').textContent = t(settings.repeatSeconds && !settings.events.timeout?.enabled ? 'timeoutDisabled' : 'repeatHint');
+    byId('cardTheme').value = settings.cardTheme || 'dark';
     byId('cardScreen').value = settings.cardScreen || 'primary';
     const grouping = settings.settleSeconds ? 'settleSeconds' : settings.batchSeconds ? 'batchSeconds' : '';
     const summarize = settings.monitor !== false && settings.events.allDone?.enabled === true;
@@ -797,7 +805,6 @@ function createTaskRow(id) {
     const row = element('div', 'liveRow', '');
     row.dataset.id = id;
     const open = element('button', 'liveTask', '');
-    open.dataset.id = id;
     open.onclick = () => taskAction('openTask', id);
     const info = element('span', 'taskInfo', '');
     info.append(element('strong', 'projectName', ''), element('small', 'taskSource', ''));
@@ -976,16 +983,17 @@ function reportViewed(changes = viewObserver.takeRecords()) {
     if (!canRead()) return;
     const now = performance.now();
     for (const change of changes) {
-        if (change.intersectionRatio < visibleFraction) viewDeadlines.delete(change.target);
-        else viewDeadlines.set(change.target, now + 2000);
+        const id = change.target.dataset.receipt;
+        if (change.intersectionRatio < visibleFraction) viewDeadlines.delete(id);
+        else if (!viewDeadlines.has(id)) viewDeadlines.set(id, now + 2000);
     }
     const ids = [];
-    for (const [row, deadline] of viewDeadlines) {
+    for (const [id, deadline] of viewDeadlines) {
         if (deadline > now) continue;
-        viewDeadlines.delete(row);
+        viewDeadlines.delete(id);
+        const row = byId('tasks').querySelector('[data-receipt="' + id + '"]');
+        if (!row) continue;
         viewObserver.unobserve(row);
-        if (!row.isConnected) continue;
-        const id = row.dataset.receipt;
         viewedHere.add(id);
         ids.push(id);
     }
@@ -1000,10 +1008,23 @@ function stopReading() {
     viewDeadlines.clear();
 }
 
-function watchUnread() {
-    stopReading();
+function watchUnread(preserve = false) {
+    if (preserve !== true || !canRead()) stopReading();
     if (!canRead()) return;
-    for (const row of byId('tasks').querySelectorAll('[data-receipt]')) viewObserver.observe(row);
+    const rows = byId('tasks').querySelectorAll('[data-receipt]');
+    if (preserve === true) {
+        // Receipt updates rebuild the DOM. Keep elapsed time only for rows
+        // that remain in the filter and are still visible after layout.
+        clearTimeout(viewTimer);
+        viewObserver.disconnect();
+        viewObserver.takeRecords();
+        const present = new Set([...rows].map(row => row.dataset.receipt));
+        for (const id of viewDeadlines.keys()) if (!present.has(id)) viewDeadlines.delete(id);
+    }
+    for (const row of rows) {
+        // A focus change can make the host reject a read. Retry unread rows on return.
+        if (preserve !== true || !viewedHere.has(row.dataset.receipt)) viewObserver.observe(row);
+    }
 }
 window.addEventListener('blur', stopReading);
 window.addEventListener('focus', watchUnread);
@@ -1094,7 +1115,8 @@ function renderHistory() {
         if (entry === entries[0]) byId('lastDelivery').append(historyRow(entry, time, result));
         counts[result]++;
         const retained = viewedHere.has(entry.id);
-        if (entry.event === 'failed' || entry.pending || entry.unread || retained || played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason)) {
+        if (!entry.cancelledBeforeDelivery && (entry.event === 'failed' || entry.pending || entry.unread || retained ||
+            played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason))) {
             taskCounts.all++;
             if (entry.unread) taskCounts.unread++;
             if (entry.pending) taskCounts.pending++;
@@ -1117,7 +1139,7 @@ function renderHistory() {
     }
     byId('clear').disabled = !entries.length;
     if (!log.childElementCount) log.textContent = t('empty');
-    watchUnread();
+    watchUnread(true);
 }
 
 const remoteLabels = {
@@ -1172,7 +1194,7 @@ function renderRemote(remote, issue) {
         transport === 'legacy' ? 'remoteLegacy' : 'remoteMonitor';
     byId('remoteTransport').textContent = issue?.title || t(transportLabel);
     const indicator = byId('remoteStatus');
-    const active = ['listening', 'waiting', 'format', 'unverified'].includes(status);
+    const active = ['listening', 'waiting', 'format', 'unverified'].includes(status) || remote.partial === true;
     const [major, minor] = (remote.version || '').split('.').map(Number);
     indicator.textContent = t(remoteLabels[status] || 'remoteMissing');
     indicator.classList.toggle('success', status === 'listening');
@@ -1181,13 +1203,15 @@ function renderRemote(remote, issue) {
     if (status === 'offline') info.push(t('reconnecting'));
     if (remote.version) info.push('v' + remote.version);
     if (remote.lastHeartbeat) info.push(t('heartbeat') + ' ' + clock(remote.lastHeartbeat));
+    if (remote.lastOversizeAt) info.push(t('lastOversize') + ' ' + new Date(remote.lastOversizeAt).toLocaleString(document.documentElement.lang));
     if (Number.isFinite(remote.rtt)) info.push(t('roundTrip') + ' ' + Math.round(remote.rtt) + ' ms');
     if (Number.isInteger(remote.received)) info.push(t('received') + ' ' + remote.received);
     byId('remoteInfo').textContent = info.join(' · ');
     const hint = Object.hasOwn(remoteReasons, reason) ? remoteReasons[reason] : remoteHints[status];
     const hints = new Set();
     if (transport === 'legacy' && Object.hasOwn(remoteReasons, remote.fallbackReason)) hints.add(remoteReasons[remote.fallbackReason]);
-    if (hint) hints.add(hint);
+    if (remote.partial) hints.add('partialMonitor');
+    else if (hint) hints.add(hint);
     if (active && remote.codex === false) hints.add('remoteCodexMissing');
     byId('remoteHint').textContent = [...hints].map(key => t(key)).join(' ');
     remoteButton('test').hidden = !active;
@@ -1239,7 +1263,7 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
     monitorStatus.classList.toggle('success', status === 'listening');
     monitorStatus.classList.toggle('failed', status === 'error' || status === 'format');
     const details = [];
-    if (status === 'error') details.push(t('monitorHelp'));
+    if (status === 'error') details.push(t(monitor.partial ? 'partialMonitor' : 'monitorHelp'));
     if (Number.isInteger(monitor?.files)) details.push(t('monitorFiles') + ' ' + monitor.files);
     if (monitor?.formatFiles) details.push(t('formatFiles') + ' ' + monitor.formatFiles);
     for (const [field, name] of [['lastRead', 'monitorRead'], ['lastParsed', 'monitorParsed'], ['lastEvent', 'monitorLast']]) {
@@ -1267,7 +1291,7 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
     if (connection.optional) hookHint = t('approvalHint') + ' ' + t('trustLater');
     else if (!managed && needsTrust(approval)) hookHint = t('trustHint');
     renderApprovalHook('local', {
-        label: approval, editable: managed && connection.script && !connection.needsUpdate,
+        label: approval, editable: managed && connection.script && !connection.needsUpdate && !connection.bundledMissing,
         canRevoke: managed && !busy && trust.approval === 'trusted',
         hint: hookHint, lastHookAt: connection.lastHookAt
     });
@@ -1386,10 +1410,12 @@ window.addEventListener('message', ({ data }) => {
         return;
     }
     byId('error').hidden = data.type !== 'fault';
+    byId('openSettingsFile').hidden = data.type !== 'fault';
     if (data.type === 'fault') {
         byId('setupBanner').hidden = true;
         byId('issueCount').hidden = true;
         byId('error').textContent = data.message;
+        byId('openSettingsFile').textContent = data.language === 'en' ? 'Open settings.json' : '打开 settings.json';
         stopReading();
         lastHistory = undefined;
         return;
@@ -1407,6 +1433,7 @@ window.addEventListener('message', ({ data }) => {
         stopReading();
     }
     if (settings.presentation) {
+        for (const button of document.querySelectorAll('[data-remote]')) button.disabled = false;
         if (byId('moreOptions').matches(':popover-open')) byId('moreOptions').hidePopover();
         byId('privateCounts').textContent = summary;
         byId('presentationEnd').textContent = settings.presentationUntil
@@ -1454,7 +1481,7 @@ window.addEventListener('message', ({ data }) => {
         liveTasks = data.tasks || [];
         liveMonitor = data.monitor;
         byId('liveCounts').textContent = summary;
-        byId('nextTask').disabled = !liveTasks.some(task => !task.hidden && requests(task));
+        byId('nextTask').disabled = !liveTasks.some(task => !task.hidden && !task.offline && requests(task));
         renderLive(true);
         entries = (data.entries || []).map(entry => {
             if (entry.event !== 'approval' || !entry.pending) return entry;
@@ -1508,13 +1535,14 @@ for (const button of document.querySelectorAll('[data-filter]')) {
 for (const button of document.querySelectorAll('[data-task]')) {
     button.onclick = () => {
         viewedHere.clear();
+        stopReading();
         taskFilter = button.dataset.task;
         renderHistory();
         scheduleTimers();
     };
 }
 for (const field of [...switches, ...Object.keys(timings), 'language', 'minSeconds', 'mode', 'cardScreen', 'quietStart', 'quietEnd',
-    'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardWidth', 'cardSeconds']) {
+    'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardTheme', 'cardWidth', 'cardSeconds']) {
     const control = byId(field);
     if (control.type === 'range') control.oninput = () => updateVoiceLevel(control);
     control.onchange = () => {
@@ -1538,6 +1566,7 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 onScopedEdit(byId('theme'), scope => send('theme', { scope, value: byId('theme').value }));
 byId('refresh').onclick = () => send('check');
+byId('openSettingsFile').onclick = () => send('openSettingsFile');
 byId('reviewIssue').onclick = () => {
     stopReading();
     send('tab', { tab: 'check' });

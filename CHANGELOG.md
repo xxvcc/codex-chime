@@ -1,5 +1,25 @@
 # Codex Chime 更新日志
 
+## 1.6.0 · 2026-12-14
+
+- 桌面卡片默认使用深色外观，可切换浅色或跟随 Windows。支持打开会话、悬停暂停和一键关闭。对仍在等待的提问或审批，**稍后提醒** 会在 5 分钟后再显示一次静音卡片。
+- 减少启动期间和日志读取中断后的漏报。首次扫描时，时间戳明确的新任务可触发提醒。部分日志暂时无法读取时，其余会话继续监听，接入检查会提示检查权限。
+- 改进 Remote-SSH 提醒。任务移出最近列表后仍可核对排队中的事件。窗口意外退出后，其他窗口可在有效期内接手尚未交给播放器的提醒。投递前再次检查会话状态，跳过已解除的请求。
+- 修复远程任务分批结束时可能漏掉前一批完成提醒或最终汇总的问题。窗口重载后，收件箱检查成功才会清除故障提醒的延后设置。
+- 修复环境上下文被当成答复、超长工具输出后仍催办、文件开始修改或任务失败后审批仍挂起等问题。暂时读不到日志时保留待办供后续核实。
+- 跨窗口继续会话时，项目识别优先采用可见的侧边栏记录。**下一条待处理** 跳过离线会话。列表刷新时保留仍可见记录的阅读计时，送达前已解除的提醒跳过未读计数。
+- **接入检查** 增加远程提醒存储异常提示。设置无法读取时，可直接打开叮咚的 `settings.json`。授予本机审批 Hook 信任前，叮咚会检查运行文件是否完整且版本匹配。已有的 1.5.4 远端审批脚本可继续使用。
+
+### English
+
+- Desktop cards support Dark, Light and Follow Windows. Open a conversation, hover to pause or dismiss the card. **Remind later** shows one silent card after five minutes if the question or approval is still pending.
+- Chime checks for new events during the first scan and retries interrupted reads. **Setup** flags unavailable logs while other sessions continue running.
+- Remote-SSH alerts can be verified after a task leaves the recent list. Another window can recover queued work if the first window exits before handing it to the player. Chime rechecks pending requests before delivery.
+- Remote completions and final summaries now survive split batches. After a window reload, a snoozed inbox warning stays deferred until a successful check confirms recovery.
+- Injected context keeps questions open. Chime stops reminders for resolved approvals after file changes, large tool results or terminal errors. Temporary gaps in the log leave requests open for verification.
+- Visible sidebar activity takes priority when identifying a project. **Next pending** skips offline tasks. Visible alerts keep their reading time across list refreshes. Alerts resolved before delivery stay out of the unread count.
+- **Setup** flags remote alert storage errors. If Chime cannot read its settings, you can open its `settings.json` directly. Chime verifies that all runtime files are present and up to date before granting trust to a local approval hook. Existing 1.5.4 remote approval scripts remain compatible.
+
 ## 1.5.4 · 2026-12-14
 
 - 本机或 Remote-SSH 监听异常、必要运行文件缺失时，状态栏显示红色 **Chime · 接入异常**。故障持续至少 15 秒后，VS Code 右下角会弹出通知。

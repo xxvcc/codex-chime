@@ -165,6 +165,17 @@ test('local grants revalidate the packaged runtime, including auxiliary scripts 
     assert.equal(await revoke.commit(), 'untrusted');
 });
 
+test('missing bundled assets prevent a new grant but never prevent revocation', async t => {
+    const { home, codex, server, hook } = local(t);
+    const incomplete = path.join(home, 'missing-package');
+    assert.equal(inspect(home, incomplete).bundledMissing, true);
+    await assert.rejects(reviewApproval(codex, incomplete, home, 'trust'), { code: 'hookInvalid' });
+    assert.equal(server.writes.length, 0);
+    hook.trustStatus = 'trusted';
+    const revoke = await reviewApproval(codex, incomplete, home, 'revoke');
+    assert.equal(await revoke.commit(), 'untrusted');
+});
+
 test('local grants reject expansion in paths and modified commands', async t => {
     const { home, file, server } = fixture(t, 'chime-%TEMP%-');
     install(home, extension, { approvalOnly: true });

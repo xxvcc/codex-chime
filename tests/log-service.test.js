@@ -8,10 +8,72 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { dispatch, elect, logService } = require('../log-service');
 const { routeFor } = require('../workspace');
 const { history } = require('../settings');
+const { remoteInbox } = require('../remote-inbox');
+const { snapshot } = require('../live');
 
 const windows = { skip: process.platform !== 'win32' };
 const threadId = randomUUID();
 const turnId = randomUUID();
+
+test('an SSH completion outside visible history retries spawn failure and reaches the real player once', windows, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-remote-handoff-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+    const directory = path.join(home, 'codex-chime');
+    const folder = path.join(directory, 'remote');
+    fs.mkdirSync(folder, { recursive: true });
+    const settings = { events: { complete: { volume: 0, ring: false } } };
+    fs.writeFileSync(path.join(directory, 'settings.json'), JSON.stringify(settings));
+    const at = Date.now();
+    const sourceId = randomUUID();
+    const item = { remote: true, sourceId, threadId, turnId, startedAt: at - 5000, updatedAt: at,
+        projectName: 'sample', cwd: 'ssh:' + sourceId + '/' + 'a'.repeat(32), remoteSession: randomUUID() };
+    const check = { ...item, status: 'completed', questionIds: [], approvalIds: [], expires: at + 60000 };
+    const event = { ...item, terminal: true, kind: 'complete', callId: '' };
+    fs.writeFileSync(path.join(folder, randomUUID() + '.state'), JSON.stringify({
+        pid: process.pid, at, online: true, tasks: [], checks: [check]
+    }));
+    fs.writeFileSync(path.join(folder, 'c'.repeat(64) + '.batch'), JSON.stringify({ at, events: [event] }));
+    const inbox = remoteInbox(directory);
+    const pending = inbox.scan(true);
+    const live = snapshot(directory, pending, settings, [], new Map());
+    assert.equal(live.tasks.length, 0);
+    fs.writeFileSync(path.join(directory, 'live.json'), JSON.stringify(live));
+    const options = { directory, powershell: 'not-installed-' + randomUUID() + '.exe', extensionPath: path.join(__dirname, '..') };
+    await assert.rejects(dispatch(options, pending.events[0], () => inbox.accept(event)));
+    const next = remoteInbox(directory);
+    const retry = next.scan(true, at + 5100);
+    assert.equal(retry.events.length, 1);
+    await dispatch({ ...options, powershell: 'powershell.exe' }, retry.events[0], () => next.accept(event));
+    assert.deepEqual(remoteInbox(directory).scan(true, at + 12000).events, []);
+    assert.deepEqual(history(directory).map(item => [item.trigger, item.event, item.reason]), [['remote', 'complete', 'silent']]);
+});
+
+test('inbox recovery requires a successful scan after activation or re-enabling', windows, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-inbox-health-'));
+    const directory = path.join(home, 'codex-chime');
+    const folder = path.join(directory, 'remote');
+    fs.mkdirSync(folder, { recursive: true });
+    const bad = path.join(folder, randomUUID() + '.state');
+    fs.writeFileSync(bad, '{');
+    const service = logService({ directory, changed() {}, connection: () => ({}) });
+    t.after(() => {
+        service.dispose();
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+    });
+    for (let i = 0; i < 40 && !service.sync(true).leader; i++) await delay(25);
+    const read = () => service.sync(true).monitor.inboxError;
+    assert.equal(read(), undefined);
+    service.poll(0);
+    assert.equal(read(), 'state');
+    fs.unlinkSync(bad);
+    service.poll(0);
+    assert.equal(read(), null);
+    service.sync(false);
+    service.poll(0);
+    assert.equal(read(), undefined);
+    service.poll(0);
+    assert.equal(read(), null);
+});
 
 test('only one monitor runs and a remaining window takes over', windows, async t => {
     const leaders = [];

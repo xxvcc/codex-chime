@@ -362,7 +362,7 @@ summary:hover { color: var(--accent); }
     .taskTools { gap: 8px; }
     .rowMenu { margin-right: 9px; }
     #replayResult { padding: 12px 14px; }
-    .rule:has(#completionPolicy, #cardScreen, #scenario) { flex-wrap: wrap; }
+    .rule:has(#completionPolicy, #cardTheme, #cardScreen, #scenario) { flex-wrap: wrap; }
     .integrationStatus { padding: 14px; }
     #remoteEvents .line { grid-template-columns: 1fr; }
     #remoteEvents span:last-child { text-align: left; }

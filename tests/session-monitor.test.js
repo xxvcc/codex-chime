@@ -79,6 +79,32 @@ test('restores without replay and tracks a partial async answer across turns and
     assert.equal(s.tasks()[0].status, 'completed');
 });
 
+test('cold scans distinguish new work from undated, old and future completions', async t => {
+    const interactions = [];
+    const s = setup(t, { onInteraction: event => interactions.push(event) });
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const entries = when => line('event_msg', { type: 'task_complete', turn_id: 'old' }, when);
+    const readdir = fs.promises.readdir;
+    t.mock.method(fs.promises, 'readdir', async (...args) => {
+        t.mock.timers.tick(15);
+        fs.writeFileSync(s.file, meta(s.thread) + start('new') +
+            line('event_msg', { type: 'user_message', message: 'continue' }) + done('new'));
+        for (const at of [null, 'invalid', now, now - 500, now + 120000]) {
+            const id = randomUUID();
+            const stamp = typeof at === 'number' ? new Date(at).toISOString() : at;
+            fs.writeFileSync(s.fileFor(id), meta(id) + entries(stamp));
+        }
+        t.mock.timers.tick(45);
+        return readdir(...args);
+    }, { times: 1 });
+    await s.restart();
+    await s.refresh();
+    assert.deepEqual(s.events.map(event => event.turnId), ['new']);
+    assert.deepEqual(interactions.map(event => event.turnId), ['new']);
+    assert.equal(s.tasks().find(task => task.threadId === s.thread).restored, false);
+});
+
 test('a small writer clock lead is clamped once and distant future interactions are ignored', async t => {
     const interactions = [];
     const s = setup(t, { onInteraction: item => interactions.push(item) });
@@ -346,6 +372,47 @@ test('reports an empty directory separately from recognized activity', async t =
     assert.equal(health.at(-1).files, 1);
 });
 
+for (const failure of ['fingerprint', 'close']) {
+    test('a failed ' + failure + ' rolls back the cursor, event keys and interactions together', async t => {
+        const interactions = [];
+        const errors = [];
+        const s = setup(t, {
+            onError: error => errors.push(error.code),
+            onInteraction: event => interactions.push(event)
+        });
+        fs.writeFileSync(s.file, meta(s.thread) + start('one') + prompt('old'));
+        await s.restart();
+        const open = fs.promises.open;
+        const data = reply('old', 0) + reply('old', 1) + done('one');
+        const end = fs.statSync(s.file).size + Buffer.byteLength(data);
+        t.mock.method(fs.promises, 'open', async (...args) => {
+            const handle = await open(...args);
+            const fail = () => { throw Object.assign(new Error('Transient I/O failure'), { code: 'EIO' }); };
+            const read = handle.read.bind(handle);
+            const close = handle.close.bind(handle);
+            handle.read = async (buffer, offset, length, position) => {
+                if (failure === 'fingerprint' && position + length === end && length === 256) fail();
+                return read(buffer, offset, length, position);
+            };
+            handle.close = async () => {
+                await close();
+                if (failure === 'close') fail();
+            };
+            return handle;
+        }, { times: 1 });
+        await s.append(data);
+        assert.deepEqual(errors, ['EIO']);
+        assert.equal(s.tasks()[0].remaining, 2);
+        assert.deepEqual(s.events, []);
+        assert.deepEqual(interactions, []);
+        await s.refresh();
+        await s.refresh();
+        assert.equal(s.tasks()[0].status, 'completed');
+        assert.deepEqual(s.events.map(event => event.kind), ['complete']);
+        assert.equal(interactions[0].callId, 'old');
+    });
+}
+
 test('a successful sweep restores unchanged health after directory failures', async t => {
     const states = [];
     const s = setup(t, {
@@ -377,8 +444,11 @@ test('unrelated incremental scans cannot clear an unreadable remote log', async 
     let status;
     const s = setup(t, {
         remoteProject: () => true,
-        onHealth: value => { status = value.status; },
-        onError: error => assert.equal(error.code, 'EACCES'),
+        onHealth: value => { status = value; },
+        onError: (error, scope) => {
+            assert.equal(error.code, 'EACCES');
+            assert.equal(scope.partial, true);
+        },
         onEvents: () => resolveScan?.()
     });
     const other = randomUUID();
@@ -391,7 +461,9 @@ test('unrelated incremental scans cannot clear an unreadable remote log', async 
         return lstat(file);
     });
     await s.refresh();
-    assert.equal(status, 'error');
+    assert.equal(status.status, 'error');
+    assert.equal(status.partial, true);
+    assert.deepEqual(s.tasks().map(row => row.threadId), [other]);
     function change(file) {
         const scanned = new Promise(resolve => { resolveScan = resolve; });
         notify('change', path.relative(s.sessionsDir, file));
@@ -399,10 +471,33 @@ test('unrelated incremental scans cannot clear an unreadable remote log', async 
         return scanned;
     }
     await change(s.fileFor(other));
-    assert.equal(status, 'error');
+    assert.equal(status.status, 'error');
     denied.mock.restore();
     await change(s.file);
-    assert.equal(status, 'listening');
+    assert.equal(status.status, 'listening');
+    assert.equal(status.partial, undefined);
+    assert.equal(s.tasks().length, 2);
+});
+
+test('a remote delivery snapshot includes terminal tasks beyond the 20 recent UI rows', async t => {
+    let visible;
+    let all;
+    const s = setup(t, {
+        remoteProject: () => true,
+        onChange: (rows, delivery) => { visible = rows; all = delivery; }
+    });
+    await s.restart();
+    for (let i = 0; i < 33; i++) {
+        const id = randomUUID();
+        fs.writeFileSync(s.fileFor(id), meta(id) + start('one') + done('one'));
+    }
+    await s.refresh();
+    assert.equal(visible.length, 20);
+    assert.equal(all.length, 33);
+    assert.deepEqual(new Set(all.map(row => row.threadId)), new Set(s.events.map(event => event.threadId)));
+    fs.unlinkSync(all.at(-1).file);
+    await s.refresh();
+    assert.equal(all.length, 32);
 });
 
 test('incomplete and malformed logs leave healthy conversations available', async t => {
@@ -488,6 +583,20 @@ test('finds the active turn beyond an oversized result and expires old task snap
     assert.deepEqual(s.events, []);
 });
 
+test('a bounded restart skips injected context when searching for the last real user prompt', async t => {
+    const s = setup(t);
+    const filler = output('tool', 'x'.repeat(300 * 1024));
+    const context = line('event_msg', { type: 'user_message', message: '<environment_context>context</environment_context>' });
+    const instructions = line('response_item', { type: 'message', role: 'user',
+        content: [{ text: '# AGENTS.md instructions for synthetic project' }] });
+    fs.writeFileSync(s.file, meta(s.thread) + start('before') + prompt('older') + done('before') +
+        filler + start('answer') + filler + context + instructions);
+    await s.restart();
+    assert.deepEqual(s.tasks()[0].questionIds, ['older']);
+    await s.append(done('answer'));
+    assert.deepEqual(s.events, []);
+});
+
 test('a bounded restart cannot declare completion when a previous prompt may be outside the snapshot', async t => {
     const s = setup(t);
     fs.writeFileSync(s.file, meta(s.thread) + start('before') + prompt('older'));
@@ -535,6 +644,46 @@ const escalated = { sandbox_permissions: 'require_escalated', cmd: 'private-comm
 const access = { file_system: { entries: [
     { path: { type: 'special', value: { kind: 'project_roots', subpath: 'private-path' } }, access: 'write' }
 ] } };
+
+test('oversized outputs close only the matching tool after a complete line across polls', async t => {
+    const s = setup(t);
+    await s.restart();
+    const task = () => s.tasks()[0];
+    const large = 'x'.repeat(3 * 1024 * 1024) + ' near the end "call_id":"second"';
+    await s.append(meta(s.thread) + start('one') + context('one') + command('first', escalated));
+    const bytes = output('first', large);
+    await s.append(bytes.slice(0, -1000));
+    await s.append(bytes.slice(-1000, -1));
+    assert.equal(task().suspectedCount, 1);
+    await s.append('\n' + command('second', escalated));
+    assert.deepEqual(task().suspectedIds, ['second']);
+    assert.ok(task().approvalProbeKey);
+    await s.append(line('response_item', { type: 'custom_tool_call_output', output: large, call_id: 'second' }));
+    assert.equal(task().suspectedCount, 0);
+    assert.equal(task().longCommand, false);
+    assert.equal(task().approvalProbeKey, undefined);
+    await s.append(command('third', escalated) + output('unknown', large));
+    assert.deepEqual(task().suspectedIds, ['third']);
+    await s.append(output('third', [{ type: 'input_text', text: large }]));
+    assert.equal(task().suspectedCount, 0);
+    assert.deepEqual(s.events, []);
+});
+
+test('evicted remote tool completions retain only matching metadata for the current turn', async t => {
+    const s = setup(t, { remoteProject: () => true });
+    await s.restart();
+    const task = () => s.tasks()[0];
+    const other = Array.from({ length: 100 }, (_, index) => command('next-' + index, {})).join('');
+    await s.append(meta(s.thread) + start('one') + context('one') + command('original-id', escalated) +
+        output('original-id', 'private-result') + other);
+    assert.equal(task().tools.length, 64);
+    assert.equal(task().resolvedTools.length, 1);
+    assert.match(task().resolvedTools[0].callHash, /^[a-f0-9]{32}$/);
+    assert.equal(task().resolvedTools[0].shell, true);
+    assert.doesNotMatch(JSON.stringify(task().resolvedTools), /private|original-id|exec_command/);
+    await s.append(done('one'));
+    assert.equal(task().resolvedTools, undefined);
+});
 
 test('literal and symbolic permission entries require a recognized path and grant', async t => {
     const s = setup(t);

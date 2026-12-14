@@ -142,11 +142,6 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
     return $route
 }
 
-function Get-ChimeWorkspace([string]$Directory) {
-    $route = Resolve-ChimeRoute $Directory
-    if ($route.source -ne 'session') { return $route.project }
-}
-
 function Refresh-ChimeRouteFocus($Route) {
     if (-not $Route -or -not (Test-ChimeRouteId $Route.windowId)) { return }
     # The reminder worker has a different parent. Recheck only the original

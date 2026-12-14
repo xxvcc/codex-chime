@@ -69,8 +69,9 @@ function Wait-ChimeAway($Job) {
             if (-not $away) { $away = [Diagnostics.Stopwatch]::StartNew() }
             if ($away.Elapsed.TotalSeconds -ge $Job.awaySeconds) {
                 if ($notice.route.remote -and (Get-ChimeRemotePrompt $notice $notice.kind) -eq 'offline') { return 'expired' }
-                if (-not (Test-ChimePending $notice $notice.kind)) { return 'resolved' }
-                return
+                if (Test-ChimePending $notice $notice.kind) { return }
+                if (Test-ChimeResolved $notice) { return 'resolved' }
+                return 'expired'
             }
         }
         Start-Sleep -Milliseconds 750

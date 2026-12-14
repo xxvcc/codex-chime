@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('chime-delivery-' + [guid]::NewGuid())
 $previousHome = $env:CODEX_HOME
@@ -308,6 +308,39 @@ try {
         }
     }
     & {
+        # The session directory can be unavailable or still being flushed.
+        # A temporary lack of evidence cannot finalize either kind of receipt.
+        Clear-ChimeHistory
+        $pendingScript = Join-Path $root 'chime-pending.ps1'
+        $missingSession = [guid]::NewGuid().ToString()
+        $pendingId = [guid]::NewGuid().ToString()
+        $base = Join-Path $chimeDirectory "receipts\$pendingId"
+        $rollout = Join-Path $sessions "rollout-test-$missingSession.jsonl"
+        $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 33000
+        $ref = @{at=$at;waiting=$true;kind='approval';session_id=$missingSession;turn_id='missing';tool_use_id='call'}
+        $entry = @{id=$pendingId;event='approval';at=$at}
+        [IO.File]::WriteAllText($history, (ConvertTo-Json $entry -Compress))
+        [IO.File]::WriteAllText("$base.ref", (ConvertTo-Json $ref -Compress))
+        [IO.File]::WriteAllText("$base.pending", (ConvertTo-Json $ref -Compress))
+        & $pendingScript
+        if ([IO.File]::Exists("$base.done") -or -not [IO.File]::Exists("$base.pending") -or
+            (Test-ChimePending $ref 'approval')) { throw 'Missing log finalized or repeated an unknown approval' }
+        $lines = @(
+            '{"type":"event_msg","payload":{"type":"task_started","turn_id":"missing"}}',
+            '{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call"}}'
+        )
+        [IO.File]::WriteAllLines($rollout, [string[]]$lines)
+        & $pendingScript
+        if ([IO.File]::Exists("$base.done") -or -not (Test-ChimePending $ref 'approval')) {
+            throw 'Recovered approval was not preserved'
+        }
+        [IO.File]::AppendAllText($rollout, '{"type":"event_msg","payload":{"type":"error","willRetry":false}}' + [Environment]::NewLine)
+        & $pendingScript
+        if (-not [IO.File]::Exists("$base.done") -or [IO.File]::Exists("$base.pending")) {
+            throw 'Terminal failure left a stale receipt'
+        }
+    }
+    & {
         Clear-ChimeHistory
         $sourceId = [guid]::NewGuid().ToString()
         $remoteId = [guid]::NewGuid().ToString()
@@ -403,6 +436,94 @@ try {
         [IO.File]::WriteAllText($retry.path + '.result', 'ok')
         [IO.File]::Delete($retry.path + '.json')
         if ((Get-ChimeActionResult $retry) -ne 'ok') { throw 'Successful retry was not acknowledged' }
+    }
+    & {
+        # Use the real delivery gates and receipts. Only the clock, audio queue
+        # and visible channels are simulated while the prompt is snoozed.
+        function Get-Date { return $probe.now }
+        function Enter-ChimePlayback { $probe.queued++; return @{status='ready';count=1} }
+        function Exit-ChimePlayback { $probe.released++ }
+        function Play-ChimeSound { $probe.sounds++ }
+        function Start-ChimeSpeech {
+            $probe.voices++
+            return @{prompt=@{IsCompleted=$false};synth=[IO.MemoryStream]::new()}
+        }
+        function Show-ChimeCard($Directory, $Title, $Project, [switch]$Reminder) {
+            if ($Reminder) {
+                $probe.reminders++
+                $probe.sameCard = $Directory -eq $sandbox -and $Project -eq 'Example' -and $Title -eq $probe.title
+                return 'dismissed'
+            }
+            $channels.desktop = 'ok'
+            $probe.cards++
+            $probe.title = $Title
+            return 'snoozed'
+        }
+        function Start-Sleep($Seconds, $Milliseconds) {
+            if ($Milliseconds -eq 180) { $speech.prompt.IsCompleted = $true; return }
+            if ($Seconds -ne 300 -or $probe.released -ne 1 -or -not $speech.finished) {
+                throw 'Snooze must release playback and finish speech before waiting five minutes'
+            }
+            $probe.waits++
+            $probe.now = $probe.now.AddSeconds($Seconds)
+            $probe.receipt = [IO.File]::ReadAllText("$base.json")
+            switch ($scenario) {
+                'expired' { $probe.now = $probe.now.AddMinutes(2) }
+                'done' { [IO.File]::WriteAllText("$base.done", '') }
+                'resolved' {
+                    $result = '{"type":"response_item","payload":{"type":"function_call_output","call_id":"prompt","output":"ok"}}'
+                    [IO.File]::AppendAllText($rollout, $result + [Environment]::NewLine)
+                }
+                'unknown' { [IO.File]::Delete($rollout) }
+                'offline' {
+                    $remoteTask.online = $false
+                    [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 5))
+                }
+                'muted' { $policy.mode = 'silent' }
+                'presentation' { $policy.presentation = $true }
+                'disabled' { $policy.enabled = $false }
+                'desktopOff' { $policy.desktop = $false }
+                'settingsGone' { [IO.File]::Delete($settingsPath); return }
+            }
+            [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy))
+        }
+        $originalHistory = [IO.File]::ReadAllText($history)
+        $showAgain = @('approval','question','remote','noRepeat')
+        $skip = @('offline','unknown','resolved','done','muted','presentation','disabled','desktopOff','settingsGone','expired')
+        foreach ($scenario in ($showAgain + $skip)) {
+            $probe = @{now=[DateTime]::UtcNow;cards=0;reminders=0;waits=0;queued=0;released=0;sounds=0;voices=0}
+            $repeat = if ($scenario -eq 'noRepeat') { 0 } else { 30 }
+            $policy = @{enabled=$true;desktop=$true;voice=$true;repeatSeconds=$repeat}
+            [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy))
+            $id = [guid]::NewGuid().ToString()
+            $base = Join-Path $chimeDirectory "receipts\$id"
+            $rollout = Join-Path $sessions "rollout-snooze-$id.jsonl"
+            $kind = if ($scenario -eq 'question') { 'question' } else { 'approval' }
+            $tool = if ($kind -eq 'question') { 'request_user_input_async' } else { 'exec_command' }
+            $route = @{session=$id;remote=($scenario -in @('remote','offline'))}
+            if ($route.remote) {
+                $remoteTask = @{online=$true;turnId='turn';approvalIds=@('prompt');questionIds=@()}
+                $snapshot = @{owner=$PID;remoteState=@{$id=$remoteTask}}
+                [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 5))
+            } else {
+                $lines = @(
+                    '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}',
+                    (ConvertTo-Json @{type='response_item';payload=@{type='function_call';name=$tool;call_id='prompt'}} -Compress)
+                )
+                [IO.File]::WriteAllLines($rollout, [string[]]$lines)
+            }
+            $queued = @{
+                id=$id;notice=@{kind=$kind;chimeProject=$sandbox;route=$route;session_id=$id;turn_id='turn';tool_use_id='prompt'}
+                ruleDirectory=$sandbox;label='Example';desktop=$true;voice=$true;ring=$true;voiceVolume=100;volume=100
+                delay=$repeat;repeatSeconds=$repeat
+            }
+            Invoke-ChimeWorker $queued
+            $expected = [int]($scenario -in $showAgain)
+            if ($probe.waits -ne 1 -or $probe.cards -ne 1 -or $probe.reminders -ne $expected -or
+                ($expected -and -not $probe.sameCard) -or $queued.delay -ne 0 -or $probe.queued -ne 1 -or
+                $probe.sounds -ne 1 -or $probe.voices -ne 1 -or $probe.receipt -cne [IO.File]::ReadAllText("$base.json") -or
+                $originalHistory -cne [IO.File]::ReadAllText($history)) { throw "Unexpected snooze delivery for $scenario" }
+        }
     }
     Write-Output 'Codex Chime delivery checks passed'
 } finally {

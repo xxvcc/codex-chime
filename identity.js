@@ -12,14 +12,21 @@ function tail(file, limit) {
         const chunk = Buffer.alloc(Math.min(size, limit));
         const length = fs.readSync(fd, chunk, 0, chunk.length, size - chunk.length);
         return chunk.toString('utf8', 0, length);
-    } catch { return ''; }
+    } catch { return undefined; }
     finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
+let titleIndex;
 function titles(directory) {
-    const names = new Map();
     const file = path.join(path.dirname(directory), 'session_index.jsonl');
-    for (const line of tail(file, 1024 * 1024).split('\n')) {
+    let stat;
+    try { stat = fs.statSync(file); } catch { return new Map(); }
+    const stamp = [file, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('|');
+    if (titleIndex?.stamp === stamp) return titleIndex.names;
+    const names = new Map();
+    const text = tail(file, 1024 * 1024);
+    if (text === undefined) return names;
+    for (const line of text.split('\n')) {
         if (!line.includes('thread_name')) continue;
         try {
             const { id, thread_name } = JSON.parse(line);
@@ -28,6 +35,7 @@ function titles(directory) {
             }
         } catch { /* Skip incomplete or truncated index lines. */ }
     }
+    titleIndex = { stamp, names };
     return names;
 }
 
@@ -64,6 +72,26 @@ function sidebarHint(text, state = { active: new Set(), selected: '' }) {
 // Follow complete lines so ordinary log traffic cannot displace that marker.
 const sidebarScanLimit = 4 * 1024 * 1024;
 
+// On cold start, find the last activation or the oldest activity in a bounded
+// lookback. Skip runs of ordinary log lines without parsing them into strings.
+function sidebarStart(fd, size) {
+    if (size <= sidebarScanLimit) return 0;
+    const floor = Math.max(0, size - 32 * 1024 * 1024);
+    let start = size - sidebarScanLimit;
+    const buffer = Buffer.alloc(512 * 1024);
+    for (let end = size; end > floor;) {
+        const offset = Math.max(floor, end - buffer.length);
+        const count = fs.readSync(fd, buffer, 0, end - offset, offset);
+        const block = buffer.subarray(0, count);
+        const reset = block.lastIndexOf('Activating Codex extension');
+        if (reset !== -1) return offset + reset;
+        if (block.includes('thread_stream_view_activity_changed')) start = Math.max(floor, offset - 1);
+        if (offset === floor) break;
+        end = offset + 64;
+    }
+    return start;
+}
+
 function sidebarBoundary(fd, end) {
     const length = Math.min(256, end);
     const bytes = Buffer.alloc(length);
@@ -80,7 +108,7 @@ function readSidebar(file, previous) {
         const append = previous && previous.ino === ino && previous.birthtimeMs === birthtimeMs &&
             size > previous.size && sidebarBoundary(fd, previous.offset) === previous.boundary;
         const state = append ? previous.state : { active: new Set(), selected: '' };
-        let offset = append ? previous.offset : Math.max(0, size - sidebarScanLimit);
+        let offset = append ? previous.offset : sidebarStart(fd, size);
         let skipPartial = append ? previous.skipPartial : offset > 0;
         let reset = !append;
         let hint = append ? previous.hint : { sidebar: '', visible: '' };

@@ -5,18 +5,30 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { remoteBridge, virtualId } = require('../remote-bridge');
-const { remoteInbox } = require('../remote-inbox');
+const { remoteInbox, cardActions } = require('../remote-inbox');
+const { createCollector } = require('../remote/collector');
+const { source } = require('../remote/storage');
+const { setTimeout: delay } = require('node:timers/promises');
 const { readSettings } = require('../settings');
 const { snapshot } = require('../live');
 const { remoteRoute } = require('../workspace');
+const { logService } = require('../log-service');
+const { EventEmitter } = require('node:events');
 
 function setup(t) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-ui-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-ui-'));
+    const dir = path.join(home, 'codex-chime');
+    fs.mkdirSync(dir);
     const projectKey = 'a'.repeat(32);
     const threadId = randomUUID();
     const turnId = randomUUID();
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-    async function connect(sourceId, host, checkTrust, consent, onInteraction) {
+    const resources = [];
+    t.after(async () => {
+        // Stop timers and release watched directories before removing them on Windows.
+        for (const resource of resources.reverse()) resource.dispose();
+        await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5 });
+    });
+    async function connect(sourceId, host, checkTrust, consent, onInteraction, key = projectKey) {
         const windowId = randomUUID();
         const noop = { dispose() {} };
         let token;
@@ -39,7 +51,7 @@ function setup(t) {
                     }
                     assert.equal(name, 'codexChimeRemote.connect');
                     token = request.token;
-                    return { sourceId, roots: [projectKey], protocol: 1, version: '1.2.0', status: 'waiting',
+                    return { sourceId, roots: [key], protocol: 1, version: '1.2.0', status: 'waiting',
                         approval: 'installed', supportsHookTrust: !!checkTrust, supportsConsent: !!consent };
                 }
             }
@@ -47,7 +59,7 @@ function setup(t) {
         const client = remoteBridge(api, dir, windowId, value => {
             owner = value && { ...value, windowId, host: process.pid };
         }, () => {}, onInteraction);
-        t.after(() => client.dispose());
+        resources.push(client);
         client.sync(true);
         await new Promise(resolve => setImmediate(resolve));
         const now = Date.now();
@@ -57,8 +69,204 @@ function setup(t) {
             events: [{ ...row, kind: 'complete', summary: 'hidden' }], tasks: [row] };
         return { message, receive, owner, row, client };
     }
-    return { dir, connect, threadId };
+    return { dir, connect, threadId, resources };
 }
+
+test('an SSH summary spans 32 + 1 terminal frames and accepts its final lease once', { skip: process.platform !== 'win32' }, async t => {
+    const { dir, connect, resources } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'host');
+    const played = [];
+    t.mock.method(require('node:child_process'), 'execFile', (program, args, options, done) => {
+        const child = new EventEmitter();
+        child.stdin = {
+            on() {}, destroy() {},
+            end(text) {
+                played.push({ signal: args[args.indexOf('-Signal') + 1], counts: JSON.parse(text).counts });
+                done();
+            }
+        };
+        process.nextTick(() => child.emit('spawn'));
+        return child;
+    });
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ events: { allDone: { enabled: true } } }));
+    const service = logService({ directory: dir, changed() {}, connection: () => ({}), extensionPath: __dirname });
+    resources.push(service);
+    for (let i = 0; i < 100 && !service.sync(true, true).leader; i++) await delay(10);
+    assert.equal(service.sync(true, true).leader, true);
+    let seq = 0;
+    function send(events, tasks, moreEvents, checks) {
+        const reply = receive({ ...message, seq: ++seq, tasks, events, checks, moreEvents });
+        assert.equal(reply.accepted, true);
+        service.poll();
+    }
+    const running = Array.from({ length: 33 }, () => ({
+        ...row, threadId: randomUUID(), status: 'running', running: true, kind: 'started'
+    }));
+    send(running.slice(0, 32), running, true);
+    send(running.slice(32), undefined, false);
+    const finished = running.map(task => ({ ...task, status: 'completed', running: false, kind: 'complete' }));
+    send(finished.slice(0, 32), finished.slice(0, 20), true, finished.slice(20, 32));
+    send(finished.slice(32), undefined, false, finished.slice(32));
+    for (let i = 0; i < 100 && played.length < 33; i++) await delay(10);
+    assert.equal(played.filter(entry => entry.signal === 'TurnComplete').length, 32);
+    assert.deepEqual(played.at(-1), { signal: 'AllDone', counts: { total: 33, completed: 33, failed: 0, cancelled: 0 } });
+    assert.equal(played.length, 33);
+    service.poll();
+    assert.equal(fs.readdirSync(path.join(dir, 'remote')).filter(name => name.endsWith('.lease')).length, 0);
+    assert.equal(receive({ ...message, seq: ++seq, tasks: undefined, events: finished.slice(32),
+        checks: finished.slice(32) }).accepted, true);
+    assert.deepEqual(remoteInbox(dir).scan(true, Date.now() + 6000).events, []);
+});
+
+test('two SSH waves remain deliverable when the next snapshot evicts the first twenty', async t => {
+    const { dir, connect } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'host');
+    for (let seq = 1; seq <= 2; seq++) {
+        const tasks = Array.from({ length: 20 }, () => ({ ...row, threadId: randomUUID() }));
+        const events = tasks.map(task => ({ ...task, kind: 'complete' }));
+        assert.equal(receive({ ...message, seq, tasks, events }).accepted, true);
+    }
+    const result = remoteInbox(dir).scan(true);
+    assert.equal(result.tasks.length, 20);
+    assert.equal(result.checks.length, 20);
+    assert.equal(result.events.length, 40);
+    assert.equal(remoteInbox(dir).scan(true, Date.now() + 61000).checks.length, 0);
+});
+
+test('a denied rollout cannot suppress other SSH events or truncate simultaneous completions', async t => {
+    const { dir, connect, resources } = setup(t);
+    const home = path.join(dir, 'vps');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(sessions, { recursive: true });
+    const folders = ['/srv/app'];
+    const { id, roots } = source(home, folders);
+    const { receive, message, client } = await connect(id, 'host', null, null, null, roots[0]);
+    const service = createCollector({ home, folders, token: message.token, clientId: randomUUID(), enabled: true,
+        codex: true, send: receive });
+    resources.push(service);
+    await service.ready;
+    function rollout(cwd, question = false) {
+        const id = randomUUID();
+        const turn_id = randomUUID();
+        const name = path.join(sessions, 'rollout-test-' + id + '.jsonl');
+        const row = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload });
+        fs.writeFileSync(name, [
+            row('session_meta', { id, cwd, source: 'vscode' }),
+            row('event_msg', { type: 'task_started', turn_id }),
+            question ? row('response_item', { type: 'function_call', name: 'request_user_input_async', call_id: 'q' })
+                : row('event_msg', { type: 'task_complete', turn_id }), ''
+        ].join('\n'));
+        return name;
+    }
+    const blocked = rollout('/srv/unrelated');
+    const lstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', async name => {
+        if (name === blocked) throw Object.assign(new Error('Denied'), { code: 'EACCES' });
+        return lstat(name);
+    });
+    for (let i = 0; i < 33; i++) rollout('/srv/app');
+    rollout('/srv/app', true);
+    await service.refresh();
+    for (let i = 0; i < 100 && client.state.received < 68; i++) await delay(25);
+    assert.equal(client.state.status, 'error');
+    assert.equal(client.state.partial, true);
+    const inbox = remoteInbox(dir);
+    const first = inbox.scan(true);
+    assert.equal(first.tasks.length, 21);
+    assert.equal(first.checks.length, 13);
+    const completions = first.events.filter(event => event.kind === 'complete');
+    assert.equal(completions.length, 33);
+    assert.equal(first.events.filter(event => event.kind === 'question').length, 1);
+    const live = snapshot(dir, first, readSettings(dir), [], new Map());
+    assert.equal(live.tasks.length, 21);
+    for (const event of completions) assert.equal(live.remoteState[event.threadId]?.online, true);
+    for (const event of first.events) inbox.accept(event);
+    assert.deepEqual(inbox.scan(true).events, []);
+});
+
+test('a leader recovers abandoned reservations and never repeats handed-off events', async t => {
+    const { dir, connect } = setup(t);
+    const { receive, message } = await connect(randomUUID(), 'host');
+    receive(message);
+    const start = Date.now();
+    const old = remoteInbox(dir);
+    const first = old.scan(true, start);
+    assert.equal(first.events.length, 1);
+    const next = remoteInbox(dir);
+    assert.deepEqual(next.scan(true, start + 1000).events, []);
+    const takeover = next.scan(true, start + 5100);
+    assert.equal(takeover.events.length, 1);
+    assert.throws(() => old.accept(first.events[0]), /expired/);
+    next.accept(takeover.events[0]);
+    assert.deepEqual(remoteInbox(dir).scan(true, start + 12000).events, []);
+    receive({ ...message, seq: 2 });
+    assert.deepEqual(remoteInbox(dir).scan(true, start + 13000).events, []);
+});
+
+test('broken files are isolated, valid mirrored claims recover, and unknown claims stay deferred', async t => {
+    const { dir, connect } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'host');
+    const folder = path.join(dir, 'remote');
+    const inbox = remoteInbox(dir);
+    receive(message);
+    fs.writeFileSync(path.join(folder, randomUUID() + '.state'), '{');
+    fs.writeFileSync(path.join(folder, 'a'.repeat(64) + '.batch'), '{');
+    const first = inbox.scan(true);
+    assert.ok(first.error);
+    assert.equal(first.events.length, 1);
+    inbox.accept(first.events[0]);
+    inbox.scan(true);
+    const ledger = path.join(folder, 'claimed.json');
+    const backup = path.join(folder, 'claimed.backup.json');
+    const safe = fs.readFileSync(backup);
+    fs.writeFileSync(ledger, '{');
+    receive({ ...message, seq: 2 });
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    assert.deepEqual(fs.readFileSync(ledger), safe);
+    fs.writeFileSync(ledger, '{');
+    fs.writeFileSync(backup, '{}');
+    const next = { ...row, turnId: randomUUID() };
+    receive({ ...message, seq: 3, tasks: [next], events: [{ ...next, kind: 'complete' }] });
+    const blocked = remoteInbox(dir).scan(true);
+    assert.equal(blocked.error, 'ledger');
+    assert.equal(blocked.tasks.length, 1);
+    assert.deepEqual(blocked.events, []);
+    fs.writeFileSync(backup, safe);
+    assert.equal(remoteInbox(dir).scan(true).events.length, 1);
+});
+
+test('an unreadable action file cannot block unrelated notification clicks', async t => {
+    const { dir } = setup(t);
+    const folder = path.join(dir, 'actions');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, randomUUID() + '.json'), '{');
+    const id = randomUUID();
+    fs.writeFileSync(path.join(folder, id + '.json'), JSON.stringify({ kind: 'open', id }));
+    const clicked = [];
+    const poll = cardActions(dir, item => {
+        clicked.push(item);
+        return true;
+    });
+    poll();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(clicked, [{ kind: 'open', id }]);
+    assert.equal(fs.readFileSync(path.join(folder, id + '.result'), 'utf8'), 'ok');
+});
+
+test('overflow checks must belong to the batch and an oversized hook reports only a timestamp', async t => {
+    const { connect, dir } = setup(t);
+    const { receive, message, row, client } = await connect(randomUUID(), 'host');
+    const frame = { ...message, tasks: [], lastOversizeAt: message.now - 2000 };
+    assert.equal(receive({ ...frame, checks: [{ ...row, threadId: randomUUID() }] }).accepted, false);
+    assert.equal(receive({ ...frame, checks: [row, row] }).accepted, false);
+    const start = Date.now();
+    assert.equal(receive({ ...frame, checks: [row] }).accepted, true);
+    assert.ok(client.state.lastOversizeAt >= start - 2000 && client.state.lastOversizeAt <= Date.now() - 2000);
+    const data = remoteInbox(dir).scan(true);
+    assert.equal(data.tasks.length, 0);
+    assert.equal(data.checks.length, 1);
+    assert.doesNotMatch(JSON.stringify(data), /hidden/);
+});
 
 test('remote consent requires a live channel and an explicit matching trust result', async t => {
     const { connect } = setup(t);
@@ -320,7 +528,10 @@ test('an equivalent peer can take over an offline snapshot without another alert
     t.mock.method(Date, 'now', () => now);
     peer.receive({ ...pending, token: peer.message.token, tasksAt: now - 1 });
     latest.receive(pending);
-    assert.equal(remoteInbox(dir).scan(true).events.length, 1);
+    const inbox = remoteInbox(dir);
+    const first = inbox.scan(true);
+    assert.equal(first.events.length, 1);
+    inbox.accept(first.events[0]);
     now += 46000;
     peer.receive({ ...peer.message, now, seq: 2, tasks: undefined, events: [] });
     const result = remoteInbox(dir).scan(true);

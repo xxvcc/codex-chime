@@ -75,6 +75,28 @@ test('recovery cancels a reminder and stale callbacks cannot reschedule a later 
     assert.equal(first.sync([remote], true), undefined);
 });
 
+test('a confirmed healthy reload clears only its own closed host incident', t => {
+    const { first, peer, open } = setup(t);
+    const ticket = first.sync([remote], true);
+    first.snooze(ticket);
+    first.dispose();
+    const other = peer.sync(['other/offline'], true);
+    const fresh = open();
+    assert.equal(fresh.recovered('other'), true);
+    assert.equal(fresh.sync(['other/offline'], true), undefined);
+    assert.equal(fresh.recovered('dev-server'), true);
+    const next = fresh.sync([remote, other.key], true);
+    assert.equal(next.key, remote);
+    assert.notEqual(next.token, ticket.token);
+});
+
+test('invalid notification state can be rebuilt under the same claim lock', t => {
+    const { dir, first, peer } = setup(t);
+    fs.writeFileSync(path.join(dir, 'setup-notices.json'), '{');
+    assert.equal(first.sync([remote], true).key, remote);
+    assert.equal(peer.sync([remote], true), undefined);
+});
+
 test('a short restart gap preserves claims and abandoned windows expire', t => {
     const { first, peer, open, tick } = setup(t);
     first.sync([remote], true);

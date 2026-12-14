@@ -58,6 +58,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
     const windowId = randomUUID();
     const file = path.join(hosts, process.pid + '.json');
     let previous = '';
+    let retryRegistration;
     let previousRoute;
     let disposed = false;
     const visiting = new Set();
@@ -91,7 +92,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
         if (remote) {
             return {
                 ...remote, name: vscode.workspace.name || '', host: process.pid, windowId,
-                focused: vscode.window.state.focused, originals,
+                focused: vscode.window.state.focused,
                 sessions: originals.map(id => virtualId(remote.sourceId, id)),
                 visibleSessions: [...visible].map(id => virtualId(remote.sourceId, id)),
                 activeSession: active ? virtualId(remote.sourceId, active) : ''
@@ -118,6 +119,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
     }
 
     function clear() {
+        clearTimeout(retryRegistration);
         previous = '';
         try { fs.rmSync(file, { force: true }); } catch { /* Lifetime checks reject stale hosts. */ }
     }
@@ -194,16 +196,24 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
         registration.editorPid = Number(process.env.VSCODE_PID || process.ppid);
         if (!registration.roots.length) return clear();
         const contents = JSON.stringify(registration);
-        if (contents === previous) return;
+        clearTimeout(retryRegistration);
+        if (contents !== previous) publishRegistration(contents);
+    }
+
+    function publishRegistration(contents, attempt = 0) {
         const temporary = file + '.tmp';
         try {
             fs.mkdirSync(hosts, { recursive: true });
             fs.writeFileSync(temporary, contents);
             fs.renameSync(temporary, file);
             previous = contents;
-        } catch {
-            clear();
+        } catch (error) {
             try { fs.rmSync(temporary, { force: true }); } catch { /* Read-only profile. */ }
+            // A Windows reader can briefly block the rename. Keep the last
+            // complete registration until the latest snapshot can replace it.
+            if (attempt < 5 && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+                retryRegistration = setTimeout(() => publishRegistration(contents, attempt + 1), 50 * (attempt + 1));
+            } else clear();
         }
     }
 
@@ -377,9 +387,14 @@ function registrations(directory) {
     for (const name of names) {
         if (!/^[1-9]\d*\.json$/.test(name)) continue;
         try {
-            const owner = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+            const file = path.join(folder, name);
+            const owner = JSON.parse(fs.readFileSync(file, 'utf8'));
             if (owner.host !== parseInt(name, 10) || !validId(owner.windowId) || !Array.isArray(owner.roots)) continue;
             process.kill(owner.host, 0);
+            // A live PID can belong to a different incarnation of the extension host.
+            if (owner.host === process.pid) {
+                if (fs.statSync(file).mtimeMs + 2000 < performance.timeOrigin) continue;
+            } else if (process.platform === 'win32' && !fs.existsSync(pipeName(owner))) continue;
             result.push(owner);
         } catch { /* Window closed, or registration still being written. */ }
     }
@@ -412,7 +427,8 @@ function routeFor(owners, session, cwd, id, binding) {
     if (binding && !manual) return { ...fallback, project: binding.project, ambiguous: true };
     const local = owners.filter(owner => !owner.visiting?.includes(session));
     const tabs = local.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
-    const sidebars = local.filter(owner => owner.sidebar === session);
+    const visible = local.filter(owner => owner.visibleSidebar === session);
+    const sidebars = visible.length ? visible : local.filter(owner => owner.sidebar === session);
     const editors = manual ? [manual] : tabs.length ? tabs : sidebars;
     const candidates = [];
     for (const owner of editors.length ? editors : owners) {

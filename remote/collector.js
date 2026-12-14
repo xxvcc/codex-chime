@@ -100,6 +100,9 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     let lastAck = Date.now();
     let allowApprovalProbe = false;
     let rows = [];
+    let latestRows = [];
+    let lastOversizeAt;
+    const checks = new Map();
     let records = [];
     let tasks;
     let tasksAt;
@@ -120,8 +123,8 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     function status() {
         const missing = active && !fs.existsSync(sessionsDir);
         const reason = !roots.length ? 'noWorkspace' : issue || (missing ? 'missing' : health.polling ? 'polling' : undefined);
-        return { status: health.status, reason, approval, approvalTrust, approvalManaged,
-            lastHookAt: records.at(-1)?.at, protocol: 1, sourceId: id, now: Date.now() };
+        return { status: health.status, partial: health.partial, reason, approval, approvalTrust, approvalManaged,
+            lastHookAt: records.at(-1)?.at, lastOversizeAt, protocol: 1, sourceId: id, now: Date.now() };
     }
 
     function notify(delay = 0) {
@@ -140,15 +143,23 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         dirty = false;
         // Filesystem enumeration can return a terminal event before its start
         // after a restart even when both records have the same timestamp.
-        const events = [...queue.pending.values()]
+        const ready = [...queue.pending.values()]
             .filter(item => item.updatedAt >= Date.now() - minute)
             .sort((a, b) => a.updatedAt - b.updatedAt || Number(b.kind === 'started') - Number(a.kind === 'started') ||
-                Number(!!a.terminal) - Number(!!b.terminal))
-            .slice(0, 32);
+                Number(!!a.terminal) - Number(!!b.terminal));
+        const events = ready.slice(0, 32);
         const next = JSON.stringify(tasks);
         const include = tasks && next !== lastSnapshot;
-        const frame = { ...status(), seq: ++seq, token, events,
+        const frame = { ...status(), seq: ++seq, token, events, moreEvents: ready.length > events.length,
             lastRead: health.lastRead, lastParsed: health.lastParsed };
+        // Only send overflow rows needed to recheck this frame's events.
+        const extra = new Set();
+        for (const event of events) {
+            const row = checks.get(event.threadId);
+            // A queued event can predate a move to another workspace root.
+            if (row?.projectKey === event.projectKey) extra.add(row);
+        }
+        if (extra.size) frame.checks = [...extra];
         if (interactions.size) {
             for (const item of interactions) if (item.at < frame.now - minute) interactions.delete(item);
             frame.interactions = [...interactions].slice(0, 32);
@@ -218,6 +229,24 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         }
         latest.sort((a, b) => Number(!!b.waitingSince) - Number(!!a.waitingSince) || Number(b.running) - Number(a.running));
         const snapshot = latest.slice(0, 64);
+        // The monitor limits completed rows for display. Never use that limit
+        // to decide which turns can be delivered to the Windows player.
+        checks.clear();
+        const needed = new Set([...queue.pending.values(), ...events].map(event => event.threadId));
+        for (const task of snapshot) needed.delete(task.threadId);
+        for (const row of latestRows) {
+            if (!needed.size) break;
+            if (!needed.has(row.threadId)) continue;
+            const root = project(row.cwd);
+            if (!root) continue;
+            checks.set(row.threadId, {
+                ...identity(row, root), status: row.status, logEpoch: row.logEpoch,
+                logOffset: row.logOffset, logModified: row.logModified,
+                questionIds: row.questionIds.slice(-32).map(digest),
+                approvalIds: pendingApprovals(row, records).slice(-32).map(item => item.id)
+            });
+            needed.delete(row.threadId);
+        }
         const serialized = JSON.stringify(snapshot);
         if (serialized !== JSON.stringify(tasks)) {
             tasks = snapshot;
@@ -226,7 +255,7 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         // A request can be answered while the SSH link is down.
         for (const [key, event] of queue.pending) {
             if (event.kind !== 'question' && event.kind !== 'approval') continue;
-            const task = tasks.find(item => item.threadId === event.threadId);
+            const task = tasks.find(item => item.threadId === event.threadId) || checks.get(event.threadId);
             const ids = event.kind === 'question' ? task?.questionIds : task?.approvalIds;
             if (ids && !ids.includes(event.callId)) {
                 try { queue.remove(key); } catch { issue = 'storage'; }
@@ -267,9 +296,14 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             try {
                 save(path.join(directory, 'listening'), '');
                 records = requests(inbox);
+                const marker = fs.lstatSync(path.join(directory, 'oversized'), { throwIfNoEntry: false });
+                lastOversizeAt = marker?.isFile() ? Math.floor(marker.mtimeMs) : undefined;
                 if (records.length && approval === 'installed') approval = 'verified';
             } catch { issue = 'storage'; }
-        } else records = [];
+        } else {
+            records = [];
+            lastOversizeAt = undefined;
+        }
     }
 
     function heartbeat() {
@@ -284,7 +318,10 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     if (active) {
         monitor = createMonitor({
             sessionsDir, remoteProject: project, includeLifecycle: true, includeFailures: true,
-            onChange(value) { rows = value; },
+            onChange(value, all = value) {
+                rows = value;
+                latestRows = all;
+            },
             onInteraction({ kind, threadId, turnId, callId, at, projectKey }) {
                 if (stopped || !roots.includes(projectKey) || !uuid.test(threadId)) return;
                 if (interactions.size >= maxQueued) interactions.delete(interactions.values().next().value);
@@ -294,11 +331,13 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             },
             onHealth(value) {
                 health = value;
-                if (issue === 'permission' && value.status !== 'error') issue = undefined;
+                if (value.status === 'error') issue = 'permission';
+                else if (issue === 'permission') issue = undefined;
             },
-            onError() {
+            onError(error, details) {
+                if (details?.partial) return;
                 issue = 'permission';
-                health = { ...health, status: 'error' };
+                health = { ...health, status: 'error', partial: false };
                 notify();
             },
             onEvents: refresh

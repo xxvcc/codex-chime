@@ -207,23 +207,176 @@ function Format-ChimeSpeech($Job, $Name, $Title) {
     })
 }
 
+function Get-ChimeCardTheme([string]$Theme) {
+    if ($Theme -eq 'system') {
+        try {
+            $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            if ((Get-ItemPropertyValue -LiteralPath $key -Name AppsUseLightTheme -ErrorAction Stop) -eq 1) {
+                return 'light'
+            }
+        } catch { }
+    }
+    if ($Theme -eq 'light') { return 'light' }
+    return 'dark'
+}
+
+function New-ChimeCardView {
+    param($Job, [string]$Title, [string]$Project, [bool]$CanOpen, [bool]$CanSnooze)
+    # Keep the template static. Project names, hosts and summaries are plain text.
+    $card = [Windows.Markup.XamlReader]::Parse(@'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        CornerRadius="13" BorderThickness="1" Padding="16,11,15,13"
+        TextElement.FontFamily="Segoe UI, Microsoft YaHei UI"
+        UseLayoutRounding="True">
+    <Border.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <Grid>
+                                <Border Name="Highlight" Background="White" Opacity="0" CornerRadius="6"/>
+                                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Highlight" Property="Opacity" Value="0.10"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Highlight" Property="Opacity" Value="0.22"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.65"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Border.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="22"/>
+            <RowDefinition/>
+            <RowDefinition Height="32"/>
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <Button Name="Dismiss" DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                    Content="&#xE711;" Background="Transparent" BorderBrush="Transparent" Width="24" Margin="8,0,-4,0"/>
+            <TextBlock Name="Clock" DockPanel.Dock="Right" FontSize="12" VerticalAlignment="Center"/>
+            <Border DockPanel.Dock="Left" Width="16" Height="16" Background="#64E0BD" CornerRadius="5" Margin="0,0,7,0">
+                <Path Stroke="#073432" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Data="M3.5,7.4 V8.6 M5.75,5.5 V10.5 M8,4 V12 M10.25,6 V10 M12.5,7.4 V8.6"/>
+            </Border>
+            <TextBlock FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" Text="Codex Chime"/>
+        </DockPanel>
+        <StackPanel Name="Info" Grid.Row="1" Background="Transparent" Margin="0,6,0,0">
+            <TextBlock Name="Heading" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Height="25"/>
+            <DockPanel Height="20">
+                <TextBlock Name="Duration" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0"/>
+                <DockPanel HorizontalAlignment="Left">
+                    <StackPanel Name="Server" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="  ·  "/>
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE839;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Name="HostName" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <TextBlock Name="Project" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </DockPanel>
+            </DockPanel>
+            <TextBlock Name="Summary" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                       LineHeight="18" LineStackingStrategy="BlockLineHeight" MaxHeight="36" Margin="0,4,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <Button Name="Open" Margin="0,0,4,0" FontWeight="SemiBold" Background="#2865D7" BorderBrush="#3878EF" Foreground="White"/>
+            <Button Name="Later" Grid.Column="1" Margin="4,0,0,0"/>
+        </Grid>
+    </Grid>
+</Border>
+'@)
+    $view = @{ Card = $card }
+    foreach ($name in 'Info','Clock','Dismiss','Heading','Project','Duration','Server','HostName','Summary','Open','Later') {
+        $view[$name] = $card.FindName($name)
+    }
+    $light = (Get-ChimeCardTheme $Job.cardTheme) -eq 'light'
+    $card.Background = if ($light) { '#FCFDFF' } else { '#222831' }
+    $card.BorderBrush = if ($light) { '#D9E1EB' } else { '#414A58' }
+    $foreground = if ($light) { '#111A29' } else { '#F6F8FB' }
+    $detail = if ($light) { '#445165' } else { '#C9D3E3' }
+    $muted = if ($light) { '#57667C' } else { '#AEB9CA' }
+    $card.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$foreground)
+    $view.Server.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$muted)
+    $view.Clock.Foreground = $view.Dismiss.Foreground = $view.Duration.Foreground = $muted
+    $view.Project.Foreground = $view.Summary.Foreground = $detail
+    $view.Later.Background = if ($light) { '#F0F3F7' } else { '#333C49' }
+    $view.Later.BorderBrush = if ($light) { '#DDE3EB' } else { '#46505E' }
+    $view.Later.Foreground = $foreground
+
+    $card.Width = if ($Job.width -ge 280 -and $Job.width -le 520) { $Job.width } else { 340 }
+    $card.Height = if ($Job.summary) { 188 } else { 148 }
+    $view.Heading.Text = $Title
+    $view.Clock.Text = (Get-Date).ToString('HH:mm')
+    if ($Job.notice.kind -notin @('question','approval','timeout')) {
+        $view.Duration.Text = Format-ChimeDuration $Job.durationMs $Job.language
+    }
+    if (-not $view.Duration.Text) { $view.Duration.Visibility = 'Collapsed' }
+    $view.Summary.Text = $Job.summary
+    $hostLabel = [string]$Job.notice.route.hostLabel
+    if ($hostLabel) {
+        $suffix = ' · ' + $hostLabel
+        if ($Project.EndsWith($suffix, [StringComparison]::Ordinal)) {
+            $Project = $Project.Substring(0, $Project.Length - $suffix.Length)
+        }
+        $view.HostName.Text = $hostLabel
+        $view.HostName.MaxWidth = [Math]::Floor(($card.Width - 78) * 0.44)
+    } else { $view.Server.Visibility = 'Collapsed' }
+    $view.Project.Text = $Project
+    foreach ($label in $view.Heading, $view.Project, $view.HostName) {
+        if ($label.Text) { $label.ToolTip = $label.Text }
+    }
+    $english = $Job.language -eq 'en'
+    $close = if ($english) { 'Close' } else { '关闭' }
+    $view.Dismiss.ToolTip = $close
+    [Windows.Automation.AutomationProperties]::SetName($view.Dismiss, $close)
+    if ($CanOpen) {
+        $view.Info.Cursor = 'Hand'
+        $view.Open.Content = if ($Job.notice.route.session) {
+            if ($english) { 'Open chat' } else { '打开会话' }
+        } else {
+            if ($english) { 'Go to window' } else { '返回窗口' }
+        }
+    } else {
+        $view.Open.Visibility = 'Collapsed'
+        [Windows.Controls.Grid]::SetColumn($view.Later, 0)
+        [Windows.Controls.Grid]::SetColumnSpan($view.Later, 2)
+        $view.Later.Margin = '0'
+    }
+    if ($CanSnooze) {
+        $view.Later.Content = if ($english) { 'Remind later' } else { '稍后提醒' }
+        $view.Later.ToolTip = if ($english) { 'Show this card once in 5 minutes if still waiting' } else { '若仍在等待，5 分钟后再次显示这张卡片' }
+    } else { $view.Later.Content = $close }
+    return $view
+}
+
 function Show-ChimeCard {
-    param([string]$Directory, [string]$Title, [string]$Project, [string]$UnavailableHint)
+    param([string]$Directory, [string]$Title, [string]$Project, [string]$UnavailableHint, [switch]$Reminder)
 
     Add-Type -AssemblyName PresentationFramework
-    $window = [Windows.Window]::new()
-    $window.Title = 'Codex Chime'
-    $window.WindowStyle = 'None'
-    $window.ResizeMode = 'NoResize'
-    $window.ShowInTaskbar = $false
-    $window.ShowActivated = $false
-    $window.Topmost = $true
-    $window.Width = if ($Job.width -ge 280 -and $Job.width -le 520) { $Job.width } else { 340 }
-    $window.Height = if ($Job.summary) { 154 } else { 116 }
     $area = Get-ChimeCardArea $Job
-    $slots = [Math]::Max(1, [int][Math]::Floor(($area.Height - 18) / 166))
+    # Reserve enough space for a two-line summary even when adjacent cards have none.
+    $pitch = 200
+    $slots = [Math]::Max(1, [int][Math]::Floor(($area.Height - 18) / $pitch))
     $position = Set-ChimeCardSlot $Job $slots
     if (-not $position) {
+        if ($Reminder) { return }
         if (-not $Job.id) { throw 'No free notification space.' }
         $request = Start-ChimeCardAction $Job 'fallback'
         do {
@@ -239,55 +392,6 @@ function Show-ChimeCard {
         return
     }
     try {
-        $window.Left = $area.Right - $window.Width - 18
-        $window.Top = $area.Bottom - $window.Height - 18 - 166 * $position.index
-        $window.Background = '#172226'
-        $window.BorderThickness = 1
-        $window.BorderBrush = '#41605D'
-        $panel = [Windows.Controls.StackPanel]::new()
-        $panel.Margin = '18,12'
-        $window.Content = $panel
-        $duration = Format-ChimeDuration $Job.durationMs $Job.language
-        $heading = 'Codex Chime    ' + (Get-Date).ToString('HH:mm')
-        if ($duration) { $heading += "    $duration" }
-        foreach ($text in @($heading, $Title, $Project)) {
-            $label = [Windows.Controls.TextBlock]::new()
-            $label.Text = $text
-            $label.TextTrimming = 'CharacterEllipsis'
-            $label.Foreground = '#CEE1DF'
-            $label.FontSize = 14
-            $label.Margin = '0,0,0,4'
-            [void]$panel.Children.Add($label)
-        }
-        $panel.Children[0].Foreground = '#64E0BB'
-        if ($Job.notice.kind -eq 'approval') { $panel.Children[0].Foreground = '#FFBF69' }
-        if ($Job.notice.kind -eq 'question') { $panel.Children[0].Foreground = '#85C9FF' }
-        if ($Job.notice.kind -in @('failed','disconnected','quota','stalled')) { $panel.Children[0].Foreground = '#FF9999' }
-        if ($Job.notice.kind -eq 'timeout') { $panel.Children[0].Foreground = '#FFBF69' }
-        $window.BorderBrush = $panel.Children[0].Foreground
-        $symbol = switch ($Job.notice.kind) {
-            'approval' { '◇' }
-            'question' { '?' }
-            { $_ -in @('complete','allDone','recovered') } { '✓' }
-            { $_ -in @('failed','disconnected','quota','stalled','timeout') } { '!' }
-            'started' { '▶' }
-            'cancelled' { '■' }
-        }
-        if ($symbol) { $panel.Children[0].Text = "$symbol  $heading" }
-        $panel.Children[1].FontSize = 18
-        $panel.Children[1].FontWeight = 'SemiBold'
-        $panel.Children[1].Foreground = 'White'
-        if ($Job.summary) {
-            $summary = [Windows.Controls.TextBlock]::new()
-            $summary.Text = $Job.summary
-            $summary.TextWrapping = 'Wrap'
-            $summary.TextTrimming = 'CharacterEllipsis'
-            $summary.Foreground = '#CEE1DF'
-            $summary.FontSize = 13
-            $summary.MaxHeight = 38
-            [void]$panel.Children.Add($summary)
-        }
-
         $route = $Job.notice.route
         $canRoute = Test-ChimeRouteId $route.session
         $useHost = $canRoute -and ($route.remote -or (Read-ChimeLive -Remote))
@@ -300,56 +404,75 @@ function Show-ChimeCard {
                 # A restricted host can still display a passive card.
             }
         }
-        $window.Tag = 'unavailable'
+        $canOpen = $canRoute -or $null -ne $target
+        $waiting = $Job.notice.kind -in @('approval','question')
+        $canSnooze = $waiting -and -not $Reminder -and -not $route.approvalProject -and $Job.notice.session_id
+        if (-not $canOpen -and $UnavailableHint) { $Project = $UnavailableHint }
+        $view = New-ChimeCardView $Job $Title $Project $canOpen $canSnooze
+        $window = [Windows.Window]::new()
+        $window.Title = 'Codex Chime'
+        $window.WindowStyle = 'None'
+        $window.ResizeMode = 'NoResize'
+        $window.ShowInTaskbar = $false
+        $window.ShowActivated = $false
+        $window.Topmost = $true
+        $window.AllowsTransparency = $true
+        $window.Background = 'Transparent'
+        $window.Width = $view.Card.Width + 20
+        $window.Height = $view.Card.Height + 20
+        $window.Left = $area.Right - $window.Width - 8
+        $window.Top = $area.Bottom - $window.Height - 8 - $pitch * $position.index
+        $window.Content = $view.Card
+        $shadow = [Windows.Media.Effects.DropShadowEffect]::new()
+        $shadow.BlurRadius = 10
+        $shadow.ShadowDepth = 3
+        $shadow.Direction = 270
+        $shadow.Opacity = 0.3
+        $view.Card.Effect = $shadow
+        $window.Tag = if ($canOpen) { 'dismissed' } else { 'unavailable' }
         $action = @{ request = $null }
-        $retry = if ($Job.language -eq 'en') { 'Could not open · Click to retry' } else { '未能打开会话 · 点击重试' }
-        if ($canRoute -or $null -ne $target) {
-            $window.Tag = 'dismissed'
-            $window.Cursor = 'Hand'
-        } elseif ($UnavailableHint) {
-            $panel.Children[2].Text = $UnavailableHint
-        }
-        $window.Add_MouseLeftButtonUp({
+        $retry = if ($Job.language -eq 'en') { 'Retry' } else { '点击重试' }
+        $open = {
             if ($action.request) { return }
             try {
                 if ($useHost) {
-                    $timer.Stop()
                     $action.request = Start-ChimeCardAction $Job 'open'
-                    $panel.Children[0].Text = if ($Job.language -eq 'en') { 'Opening conversation…' } else { '正在打开会话…' }
-                } elseif ($canRoute -and $route.windowId -and (Request-ChimeOpen $route)) {
+                    $view.Open.IsEnabled = $false
+                    $view.Later.IsEnabled = $false
+                    $view.Open.Content = if ($Job.language -eq 'en') { 'Opening…' } else { '正在打开…' }
+                    return
+                }
+                $opened = $canRoute -and $route.windowId -and (Request-ChimeOpen $route)
+                if ($opened -or ($target -and $target.Activate($Directory))) {
                     $window.Tag = 'activated'
                     $window.Close()
-                } elseif ($target -and $target.Activate($Directory)) {
-                    $window.Tag = 'activated'
-                    $window.Close()
-                } elseif ($canRoute) {
-                    $panel.Children[0].Text = $retry
-                } else { $window.Close() }
-            } catch {
-                $panel.Children[0].Text = $retry
-                $timer.Start()
-            }
+                    return
+                }
+            } catch { $action.request = $null }
+            $view.Open.Content = $retry
+            $elapsed.Reset()
+            if (-not $view.Card.IsMouseOver) { $elapsed.Start() }
+        }
+        if ($canOpen) {
+            $view.Open.Add_Click($open)
+            $view.Info.Add_MouseLeftButtonUp($open)
+        }
+        $view.Later.Add_Click({
+            if ($canSnooze) { $window.Tag = 'snoozed' }
+            $window.Close()
         })
+        $view.Dismiss.Add_Click({ $window.Close() })
         $window.Add_MouseRightButtonUp({ $window.Close() })
+        $window.Add_KeyDown({ if ($_.Key -eq 'Escape') { $window.Close() } })
         $frame = [Windows.Threading.DispatcherFrame]::new()
         $window.Add_Closed({ $frame.Continue = $false })
-        $timer = [Windows.Threading.DispatcherTimer]::new()
         $seconds = if ($Job.seconds -ge 3 -and $Job.seconds -le 60) { $Job.seconds } else { 7 }
-        $persistent = $Job.keepWaiting -and $Job.notice.kind -in @('approval','question')
-        $elapsed = [Diagnostics.Stopwatch]::StartNew()
-        if ($persistent) {
-            $timer.Interval = [TimeSpan]::FromSeconds(4)
-            $timer.Add_Tick({
-                $done = Join-Path $chimeDirectory "receipts\$($Job.id).done"
-                if (($Job.delay -gt 0 -and $elapsed.Elapsed.TotalSeconds -ge $Job.delay) -or
-                    $elapsed.Elapsed.TotalHours -gt 24 -or [IO.File]::Exists($done) -or
-                    (Test-ChimeResolved $Job.notice)) { $window.Close() }
-            })
-        } else {
-            if ($Job.delay -gt 0) { $seconds = [Math]::Min([int]$seconds, [int]$Job.delay) }
-            $timer.Interval = [TimeSpan]::FromSeconds($seconds)
-            $timer.Add_Tick({ $window.Close() })
-        }
+        $persistent = $Job.keepWaiting -and $waiting
+        $elapsed = [Diagnostics.Stopwatch]::new()
+        $lifetime = [Diagnostics.Stopwatch]::new()
+        $check = @{ next = 4 }
+        $view.Card.Add_MouseEnter({ $elapsed.Stop() })
+        $view.Card.Add_MouseLeave({ $elapsed.Start() })
         $poll = [Windows.Threading.DispatcherTimer]::new()
         $poll.Interval = [TimeSpan]::FromMilliseconds(350)
         $poll.Add_Tick({
@@ -362,33 +485,46 @@ function Show-ChimeCard {
                 $window.Close()
                 return
             }
+            [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
             if ($action.request) {
                 $result = Get-ChimeActionResult $action.request
                 if ($result -eq 'ok') {
                     $window.Tag = 'activated'
                     $window.Close()
-                    return
-                }
-                if ($result -eq 'failed') {
+                } elseif ($result -eq 'failed') {
                     $action.request = $null
-                    $panel.Children[0].Text = $retry
-                    $timer.Start()
+                    $view.Open.IsEnabled = $view.Later.IsEnabled = $true
+                    $view.Open.Content = $retry
+                    $elapsed.Reset()
+                    if (-not $view.Card.IsMouseOver) { $elapsed.Start() }
                 }
+                return
             }
-            [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
+            if ((-not $persistent -and $elapsed.Elapsed.TotalSeconds -ge $seconds) -or
+                ($Job.delay -gt 0 -and $lifetime.Elapsed.TotalSeconds -ge $Job.delay) -or
+                $lifetime.Elapsed.TotalHours -ge 24) {
+                $window.Close()
+                return
+            }
+            if ($waiting -and $lifetime.Elapsed.TotalSeconds -ge $check.next) {
+                $check.next = $lifetime.Elapsed.TotalSeconds + 4
+                $done = Join-Path $chimeDirectory "receipts\$($Job.id).done"
+                if ([IO.File]::Exists($done) -or (Test-ChimeResolved $Job.notice)) { $window.Close() }
+            }
         })
         try {
             $window.Show()
-            if ($Job.id) {
+            if ($Job.id -and -not $Reminder) {
                 $channels.desktop = 'ok'
                 Save-ChimeReceipt $Job $channels
             }
-            $timer.Start()
+            $lifetime.Start()
+            if (-not $view.Card.IsMouseOver) { $elapsed.Start() }
             $poll.Start()
             [Windows.Threading.Dispatcher]::PushFrame($frame)
         } finally {
-            $timer.Stop()
             $poll.Stop()
+            if ($window.IsVisible) { $window.Close() }
         }
         return $window.Tag
     } finally {
@@ -611,10 +747,11 @@ function Invoke-ChimeWorker {
     }
     if (-not $speech) { Exit-ChimePlayback $ticket }
     Save-ChimeReceipt $Job $channels
+    $cardResult = $null
     if ($Job.desktop) {
         if (Test-ChimePresentation) { $channels.desktop = 'off' }
         else {
-            try { [void](Show-ChimeCard $directory $title $projectName) }
+            try { $cardResult = Show-ChimeCard $directory $title $projectName }
             catch { $channels.desktop = 'error' }
         }
     }
@@ -625,6 +762,28 @@ function Invoke-ChimeWorker {
         Start-Sleep -Milliseconds 180
     }
     Save-ChimeReceipt $Job $channels
+    if ($cardResult -eq 'snoozed' -and $notice.kind -in @('question', 'approval') -and
+        -not $notice.route.approvalProject) {
+        # Snoozing replaces this prompt's automatic repeat. The first delivery
+        # is final. Recheck only the card without re-entering the audio queue.
+        $Job.delay = 0
+        $channels = @{}
+        $expires = (Get-Date).ToUniversalTime().AddMinutes(6)
+        Start-Sleep -Seconds 300
+        try {
+            if ((Get-Date).ToUniversalTime() -gt $expires) { return }
+            if ([IO.File]::Exists((Join-Path $chimeDirectory "receipts\$($Job.id).done"))) { return }
+            if (-not (Test-ChimePending $notice $notice.kind)) { return }
+            if (Get-ChimeDeliveryBlock $Job $channels) { return }
+            $policy = Read-ChimePolicy
+            if (-not $policy -or -not $Job.desktop -or (Test-ChimePresentationActive $policy)) { return }
+            [void](Show-ChimeCard $directory $title $projectName -Reminder)
+        } catch {
+            # A lost session or unreadable policy cannot confirm a pending reminder.
+            return
+        }
+        return
+    }
     if ($Job.delay -gt 0) {
         $remaining = $notice.at + 1000 * $Job.delay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
@@ -667,6 +826,7 @@ function Start-ChimeNotification {
         batchSeconds = if ($batch) { $Settings.batchSeconds } else { 0 }
         batchCount = 1
         cardScreen = $Settings.cardScreen
+        cardTheme = $Settings.cardTheme
         speakTitle = $Settings.speakTitle -eq $true
         label = $delivery.label
         spoken = $delivery.spoken
@@ -744,6 +904,7 @@ if ($TestChannel) {
     if (-not $name) { $name = 'Codex Chime' }
     $job = @{
         width = $settings.cardWidth
+        cardTheme = $settings.cardTheme
         seconds = $settings.cardSeconds
         durationMs = 86000
         language = $TestLanguage

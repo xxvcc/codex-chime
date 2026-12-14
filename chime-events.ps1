@@ -74,66 +74,107 @@ function Get-ChimeSessionPath {
     return $entry.FullName
 }
 
-function Get-ChimeTurnRecords {
-    param([string]$Path, [string]$Turn, [ref]$Truncated)
-    # A structured answer can span many turns. Seek back to an ordinary
-    # user message instead of stopping after a fixed number of turn starts.
-    $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
-    $reader = [IO.StreamReader]::new($file, [Text.Encoding]::UTF8)
-    try {
-        $size = 256KB
-        do {
-            $position = [Math]::Max(0L, $file.Length - $size)
-            [void]$file.Seek($position, 'Begin')
-            $reader.DiscardBufferedData()
-            if ($position -gt 0) { [void]$reader.ReadLine() }
-            $text = $reader.ReadToEnd()
-            $size *= 2
-            $boundary = [regex]::Match($text, '(?m)^(?![^\n]*send_user_message_question_reply)[^\n]*"(?:type"\s*:\s*"user_message|role"\s*:\s*"user)"')
-            $complete = $boundary.Success -and $text.Substring(0, $boundary.Index) -match '"type"\s*:\s*"task_started"'
-        } while ($position -gt 0 -and $size -le 32MB -and -not $complete)
+function Test-ChimeNewMessage([string]$Text) {
+    # Keep the reply boundary consistent with session-monitor.js. Codex also
+    # records injected context under the user role when resuming a thread.
+    return $Text.Trim() -and $Text -notmatch '<send_user_message_question_reply>' -and
+        $Text -notmatch '^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)'
+}
 
-        $lines = $text.Split([char]10)
+function Get-ChimeLargeOutput([string]$Head, [string]$Tail) {
+    # Keep the JSON envelope, including a possible turn_id or trailing call_id.
+    # A partial line or an unfamiliar output format cannot confirm resolution.
+    $start = [regex]::Match($Head, '(?<!\\)"output"\s*:\s*(["\[])')
+    if (-not $start.Success) { return }
+    $end = if ($start.Groups[1].Value -eq '"') {
+        [regex]::Match($Tail, '(?<!\\)(?:\\\\)*"\s*(?=,|})')
+    } else {
+        [regex]::Match($Tail, '\]\s*(?=,|})')
+    }
+    if (-not $end.Success) { return }
+    $json = $Head.Substring(0, $start.Groups[1].Index) + 'null' + $Tail.Substring($end.Index + $end.Length)
+    try { $record = ConvertFrom-Json -InputObject $json } catch { return }
+    if ($record.type -eq 'response_item' -and $record.payload.call_id -is [string] -and
+        $record.payload.type -in @('function_call_output','custom_tool_call_output')) {
+        return @{ type = 'response_item'; payload = $record.payload; omittedOutput = $true }
+    }
+}
+
+function Get-ChimeTurnRecords {
+    param([string]$Path, [ref]$Truncated)
+    # Scan complete lines backwards to the last ordinary user message. Leave
+    # a split line for the next window, preserving UTF-8 and a fixed read cap.
+    $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $end = $file.Length
+        $limit = [Math]::Max(0L, $end - 32MB)
+        $size = 256KB
         $records = [Collections.Generic.List[object]]::new()
         $resumed = $false
-        for ($index = $lines.Count - 1; $index -ge 0; $index--) {
-            $line = $lines[$index]
-            if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_cancelled|turn_cancelled|task_failed|turn_failed|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end)"') { continue }
-            if ($Matches[1] -eq 'message' -and $line -notmatch '"role"\s*:\s*"user"') { continue }
-            if ($line.Length -gt 2MB) { continue }
-            if ($line -match '"type"\s*:\s*"(custom_tool_call_output|function_call_output)"' -and
-                $line -notmatch 'accepted|pending') {
-                # Tool results can be very large. Only the call id is needed for resolution.
-                if ($line -match '"call_id"\s*:\s*"([a-z0-9_-]+)"') {
-                    $records.Add(@{ payload = @{ type = 'function_call_output'; call_id = $Matches[1] } })
+        :scan while ($end -gt $limit) {
+            $position = [Math]::Max($limit, $end - $size)
+            $length = [int]($end - $position)
+            $bytes = [byte[]]::new($length)
+            [void]$file.Seek($position, 'Begin')
+            if ($file.Read($bytes, 0, $length) -ne $length) { throw 'Session changed during read.' }
+            $first = 0
+            if ($position -gt 0) {
+                $first = [Array]::IndexOf($bytes, [byte]10, 0, $length - 1) + 1
+                if (-not $first) {
+                    if ($position -eq $limit) { break }
+                    $size *= 2
                     continue
                 }
             }
-            try { $record = ConvertFrom-Json -InputObject $line } catch { continue }
-            if ($record.type -notin @('event_msg','response_item','turn_context')) { continue }
-            $item = $record.payload
-            $records.Add($record)
-            if ($item.type -eq 'user_message' -or ($item.type -eq 'message' -and $item.role -eq 'user')) {
-                $content = if ($item.type -eq 'user_message') { $item.message } else { $item.content }
-                foreach ($part in $content) {
-                    $value = if ($part -is [string]) { $part } else { $part.text }
-                    if ($value -match '\S' -and $value -notmatch '<send_user_message_question_reply>') { $resumed = $true }
+            $end = $position + $first
+            $last = $length
+            while ($last -gt $first) {
+                $start = [Array]::LastIndexOf($bytes, [byte]10, $last - 1) + 1
+                $count = $last - $start
+                $last = $start - 1
+                if ($count -gt 2MB) {
+                    $head = [Text.Encoding]::UTF8.GetString($bytes, $start, 4096)
+                    $tail = [Text.Encoding]::UTF8.GetString($bytes, $start + $count - 4096, 4096)
+                    $record = Get-ChimeLargeOutput $head $tail
+                    if ($record) { $records.Add($record) }
+                    elseif (($head + $tail) -match '"type"\s*:\s*"(function_call_output|custom_tool_call_output)"') {
+                        $records.Add(@{ uncertainOutput = $true })
+                    }
+                    continue
                 }
+                $line = [Text.Encoding]::UTF8.GetString($bytes, $start, $count)
+                if ($line -notmatch '"type"\s*:\s*"(task_started|turn_context|task_complete|turn_complete|turn_aborted|task_aborted|task_cancelled|turn_cancelled|task_failed|turn_failed|error|function_call|function_call_output|custom_tool_call|custom_tool_call_output|user_message|message|exec_command_begin|exec_command_end|patch_apply_begin|patch_apply_end)"') { continue }
+                if ($Matches[1] -eq 'message' -and $line -notmatch '"role"\s*:\s*"user"') { continue }
+                try { $record = ConvertFrom-Json -InputObject $line } catch {
+                    if ($Matches[1] -in @('function_call_output','custom_tool_call_output')) {
+                        $records.Add(@{ uncertainOutput = $true })
+                    }
+                    continue
+                }
+                if ($record.type -notin @('event_msg','response_item','turn_context')) { continue }
+                $item = $record.payload
+                $records.Add($record)
+                if ($item.type -eq 'user_message' -or ($item.type -eq 'message' -and $item.role -eq 'user')) {
+                    $content = if ($item.type -eq 'user_message') { $item.message } else { $item.content }
+                    foreach ($part in $content) {
+                        $value = if ($part -is [string]) { $part } else { $part.text }
+                        if (Test-ChimeNewMessage $value) { $resumed = $true }
+                    }
+                }
+                if ($resumed -and $item.type -eq 'task_started') { break scan }
             }
-            if ($resumed -and $item.type -eq 'task_started') { break }
         }
-        # A reply can cover only one of several questions asked before the read limit.
-        if ($Truncated) { $Truncated.Value = $position -gt 0 -and -not $resumed }
+        if ($Truncated) { $Truncated.Value = $end -gt 0 -and -not $resumed }
         $records.Reverse()
         return $records
-    } finally { $reader.Dispose() }
+    } finally { $file.Dispose() }
 }
 
 function Resolve-ChimeQuestions {
     param([hashtable]$Waiting, [string]$Text, [hashtable]$Seen)
     if ($Text -notmatch '(?s)^\s*<send_user_message_question_reply>\s*(.+?)\s*</send_user_message_question_reply>\s*$') {
         # A regular user message can also resume a waiting turn.
-        if ($Text.Trim() -and $Text -notmatch '<send_user_message_question_reply>') { $Waiting.Clear() }
+        if (Test-ChimeNewMessage $Text) { $Waiting.Clear() }
         return
     }
     try {
@@ -150,7 +191,7 @@ function Resolve-ChimeQuestions {
                 $parts[1] -isnot [string]) { continue }
             $call = $Waiting[$parts[1]]
             $index = $parts[2]
-            if ($call -and ($index -is [int] -or $index -is [long]) -and $index -ge 0 -and $index -lt $call.count) {
+            if ($call.async -and ($index -is [int] -or $index -is [long]) -and $index -ge 0 -and $index -lt $call.count) {
                 $call.answered[[int]$index] = $true
                 if ($call.answered.Count -ge $call.count) {
                     $Waiting.Remove($parts[1])
@@ -180,13 +221,19 @@ function Get-ChimeTurnState {
     $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; stale = $false; done = $false; asked = $false; resolved = $false }
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $tools = @{}
-    $matchingCalls = @{}
-    $seenCalls = @{}
+    $tools = [hashtable]::new([StringComparer]::Ordinal)
+    $matchingCalls = [hashtable]::new([StringComparer]::Ordinal)
+    $seenCalls = [hashtable]::new([StringComparer]::Ordinal)
     $current = $Turn
     $hasUserInput = $false
     $truncated = $false
-    foreach ($record in (Get-ChimeTurnRecords $Path $Turn ([ref]$truncated))) {
+    foreach ($record in (Get-ChimeTurnRecords $Path ([ref]$truncated))) {
+        if ($record.uncertainOutput) {
+            # A partial result may belong to any open tool. Pause its reminder
+            # without removing the call until the complete output is readable.
+            foreach ($key in @($tools.Keys)) { $tools[$key] = $false }
+            continue
+        }
         $item = $record.payload
         $id = $item.call_id
         $recordTurn = if ($item.turn_id) { $item.turn_id } else { $item.turnId }
@@ -212,12 +259,18 @@ function Get-ChimeTurnState {
                 }
             }
             { $_ -in @('task_complete','turn_complete') } {
+                $failed = $item.error -or $item.status -in @('failed','cancelled','interrupted')
+                if ($failed) { $state.questions.Clear() }
                 if ($current -ne $Turn) { continue }
                 $state.done = $true
-                if ($item.error -or $item.status -in @('failed','cancelled','interrupted')) { $state.aborted = $true }
+                if ($failed) { $state.aborted = $true }
                 if ($null -ne $item.duration_ms) { $state.duration = $item.duration_ms }
             }
-            { $_ -in @('turn_aborted','task_aborted','task_cancelled','turn_cancelled','task_failed','turn_failed') } {
+            { $_ -in @('turn_aborted','task_aborted','task_cancelled','turn_cancelled','task_failed','turn_failed','error') } {
+                if ($item.type -eq 'error') {
+                    $retry = @($item.will_retry, $item.willRetry) | Where-Object { $_ -is [bool] }
+                    if ($retry -contains $true -or $retry -notcontains $false) { continue }
+                }
                 if ($current -eq $Turn) {
                     $state.done = $true
                     $state.aborted = $true
@@ -230,7 +283,7 @@ function Get-ChimeTurnState {
                 $seenCalls[$id] = $true
                 if ($item.name -notmatch '(^|[._])request_user_input(_async)?$') {
                     if ($current -ne $Turn) { continue }
-                    $tools[$id] = $item.name
+                    $tools[$id] = $true
                     if ($ApprovalNameHash -and (Get-ChimeDigest $item.name) -ceq $ApprovalNameHash) {
                         $matchingCalls[$id] = $true
                     }
@@ -248,29 +301,29 @@ function Get-ChimeTurnState {
                 if ($count -eq 0) { continue }
                 $state.questions[$id] = @{ turn = $current; async = $item.name.EndsWith('_async'); count = $count; answered = @{} }
             }
-            { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end') } {
+            { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end','patch_apply_begin','patch_apply_end') } {
                 if (-not $id) { continue }
                 $seenCalls[$id] = $true
                 $tools.Remove($id)
                 if ($state.questions[$id]) {
                     # An async acknowledgement only confirms delivery of the question.
-                    if ($state.questions[$id].async -and (Test-ChimeQuestionAcknowledged $item.output)) { continue }
+                    if ($state.questions[$id].async -and
+                        ($record.omittedOutput -or (Test-ChimeQuestionAcknowledged $item.output))) { continue }
                     $state.questions.Remove($id)
                 }
-                if ($ApprovalId -and $id -eq $ApprovalId) { $state.resolved = $true }
+                if ($current -eq $Turn -and $ApprovalId -and $id -ceq $ApprovalId) { $state.resolved = $true }
             }
             'message' {
                 if ($item.role -eq 'user') {
-                    $hasUserInput = $true
-                    if (-not $state.questions.Count) { continue }
                     foreach ($part in $item.content) {
-                        if ($part -is [string]) { Resolve-ChimeQuestions $state.questions $part $seenCalls }
-                        elseif ($part.text) { Resolve-ChimeQuestions $state.questions $part.text $seenCalls }
+                        $value = if ($part -is [string]) { $part } else { $part.text }
+                        if (Test-ChimeNewMessage $value) { $hasUserInput = $true }
+                        if ($state.questions.Count) { Resolve-ChimeQuestions $state.questions $value $seenCalls }
                     }
                 }
             }
             'user_message' {
-                $hasUserInput = $true
+                if (Test-ChimeNewMessage $item.message) { $hasUserInput = $true }
                 if ($state.questions.Count) { Resolve-ChimeQuestions $state.questions $item.message $seenCalls }
             }
         }
@@ -292,7 +345,7 @@ function Get-ChimeTurnState {
         $state.resolved = -not $tools.ContainsKey($ApprovalId)
     }
     $state.approval = $state.started -and -not $state.stale -and -not $state.done -and
-        $ApprovalId -and $tools.ContainsKey($ApprovalId)
+        $ApprovalId -and $tools[$ApprovalId]
     return $state
 }
 

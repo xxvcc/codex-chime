@@ -14,13 +14,13 @@ $root, $nested = $registration.roots
 $route = Resolve-ChimeRoute "$nested\src".ToUpperInvariant().Replace('\', '/') $Session $Id
 if ($route.source -ne 'multi' -or $route.project -cne $nested -or $route.name -ne 'Demo' -or
     $route.focused -ne $false -or $route.host -ne $OwnerId) { throw 'Wrong multi-root workspace' }
-if ((Get-ChimeWorkspace "$nested-sibling") -ne $root) { throw 'Prefix boundary ignored' }
+if ((Resolve-ChimeRoute "$nested-sibling").project -ne $root) { throw 'Prefix boundary ignored' }
 $external = Resolve-ChimeRoute "$root-sibling" $Session $Id
 if ($external.source -ne 'session' -or $external.windowId -or $null -ne $external.focused) {
     throw 'A thread outside a multi-root workspace must keep its own directory'
 }
 $started = [DateTime]::Now.AddMinutes(1)
-if (Get-ChimeWorkspace $nested) { throw 'Reused PID accepted a stale registration' }
+if ((Resolve-ChimeRoute $nested).source -ne 'session') { throw 'Reused PID accepted a stale registration' }
 $invalid = $route.Clone()
 $invalid.session = 'untrusted'
 if (Request-ChimeOpen $invalid) { throw 'Invalid session accepted' }

@@ -20,6 +20,30 @@ try {
     . (Join-Path $root 'chime-flash.ps1')
     Initialize-ChimeWindows
     Initialize-ChimeFlash
+    Add-Type -AssemblyName PresentationFramework
+    $cardJob = @{
+        language = 'zh'; notice = @{ kind = 'question'; route = @{ session = 'chat'; hostLabel = 'web-01' } }
+    }
+    $view = New-ChimeCardView $cardJob '等待你回复' 'A <B> · web-01' $true $true
+    if ($view.Card.Width -ne 340 -or $view.Card.Height -ne 148 -or
+        $view.Card.Background.Color.ToString() -ne '#FF222831' -or
+        $view.Project.Text -ne 'A <B>' -or $view.HostName.Text -ne 'web-01' -or
+        $view.Open.Content -ne '打开会话' -or $view.Later.Content -ne '稍后提醒') {
+        throw 'Unexpected default remote notification card'
+    }
+    $cardJob.cardTheme = 'light'
+    $cardJob.language = 'en'
+    $cardJob.width = 280
+    $cardJob.notice = @{ kind = 'complete' }
+    $cardJob.summary = 'A long summary. ' * 6
+    $view = New-ChimeCardView $cardJob 'Task complete' 'Project' $false $false
+    $view.Card.Measure([Windows.Size]::new(280, 188))
+    $view.Card.Arrange([Windows.Rect]::new(0, 0, 280, 188))
+    if ($view.Card.Background.Color.ToString() -ne '#FFFCFDFF' -or
+        $view.Open.Visibility -ne 'Collapsed' -or $view.Server.Visibility -ne 'Collapsed' -or
+        $view.Later.Content -ne 'Close' -or $view.Later.ActualWidth -lt 240 -or $view.Summary.ActualHeight -gt 36) {
+        throw 'Passive light cards must fit the narrowest size without offering navigation'
+    }
     $route = @{ project = $sandbox; host = $PID; windowId = [guid]::NewGuid().ToString() }
     if ((Invoke-ChimeFlash $route) -ne 'skipped') { throw 'Missing window should be skipped' }
     $registration = @{ host = $PID; roots = @($sandbox); windowId = $route.windowId; focused = $false }

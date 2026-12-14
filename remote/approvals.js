@@ -10,6 +10,8 @@ const { queryHooks, reviewHook, assertRemovable, assertUntrustedSlot, hasManaged
     require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
 
 const observer = fs.readFileSync(path.join(__dirname, 'approval.py'), 'utf8');
+// A previously installed 1.5.4 observer still emits the same approval records.
+const legacyObserverDigest = 'b566f47292047f5f12656b6abb7ece88';
 const marker = '# Codex Chime Remote · PermissionRequest';
 const separator = '# Codex Chime Remote added a newline';
 
@@ -50,7 +52,9 @@ function hookState(directory, python = pythonPath()) {
     const file = inline ? tomlFile : jsonFile;
     const original = inline ? toml : json;
     const content = readFile(script);
-    const current = installed && content === observer;
+    const recognized = content === observer || (content !== undefined &&
+        digest(content.replaceAll('\r\n', '\n')) === legacyObserverDigest);
+    const current = installed && recognized;
     const expected = { hooks: [{ type: 'command', command, async: true, timeout: 3 }] };
     const nl = toml?.includes('\r\n') ? '\r\n' : '\n';
     const block = [marker, '[[hooks.PermissionRequest]]', '[[hooks.PermissionRequest.hooks]]',
@@ -93,7 +97,7 @@ function hookState(directory, python = pythonPath()) {
     function change(remove) {
         if (!remove && !python) return { ok: false, reason: 'python' };
         if (remove && !installed) return { ok: true };
-        if ((installed && !managed) || (!remove && content !== undefined && content !== observer)) {
+        if ((installed && !managed) || (!remove && content !== undefined && !recognized)) {
             return { ok: false, reason: 'hookInvalid' };
         }
         if (remove) {
@@ -117,7 +121,7 @@ function hookState(directory, python = pythonPath()) {
             if (changeConfig && original !== undefined) save(file + '.chime-' + randomUUID() + '.bak', original, true);
             if (!remove && !current) save(script, observer);
             if (changeConfig) save(file, next, original === undefined);
-            if (remove && !(tomlGroup && jsonGroup) && readFile(script) === observer) fs.unlinkSync(script);
+            if (remove && !(tomlGroup && jsonGroup) && recognized && readFile(script) === content) fs.unlinkSync(script);
             return { ok: true };
         } finally {
             fs.closeSync(fd);
@@ -149,10 +153,10 @@ function hookState(directory, python = pythonPath()) {
 }
 
 function matches(request, tool) {
-    if (request.callHash) return digest(tool.id) === request.callHash;
-    if (digest(tool.name) === request.toolHash) return true;
+    if (request.callHash) return (tool.callHash ?? digest(tool.id)) === request.callHash;
+    if ((tool.toolHash ?? digest(tool.name)) === request.toolHash) return true;
     return request.toolHash === digest('Bash') &&
-        ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(tool.name);
+        (tool.toolHash ? tool.shell : ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(tool.name));
 }
 
 // A hook can precede the rollout entry. Exclude earlier completed tools and
@@ -165,10 +169,13 @@ function pendingApprovals(task, records) {
     for (const record of records) {
         if (record.threadId !== task.threadId || record.turnHash !== turn) continue;
         const matching = task.tools.filter(tool => matches(record, tool));
-        const candidates = matching.filter(tool => record.callHash || !tool.doneAt || tool.doneAt >= record.at);
-        const firstEnd = Math.min(...candidates.map(tool => tool.doneAt || Infinity));
+        const archived = task.resolvedTools?.filter(tool => matches(record, tool)) || [];
+        const possible = tool => record.callHash || !tool.doneAt || tool.doneAt >= record.at;
+        const candidates = matching.filter(possible);
+        const firstEnd = Math.min(...candidates.map(tool => tool.doneAt || Infinity),
+            ...archived.filter(possible).map(tool => tool.doneAt || Infinity));
         const unresolved = candidates.some(tool => !tool.done && (!tool.at || tool.at <= firstEnd));
-        if (matching.length && !unresolved) continue;
+        if ((matching.length || archived.length) && !unresolved) continue;
         const id = record.callHash ? digest(JSON.stringify([task.threadId, turn, record.callHash])) : record.id;
         if (!pending.has(id)) pending.set(id, record.callHash ? { ...record, id } : record);
     }

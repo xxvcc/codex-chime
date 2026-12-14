@@ -10,7 +10,7 @@ const { execFileSync } = require('node:child_process');
 
 function fixture(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-state-'));
-    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 }));
     const task = { threadId: randomUUID(), turnId: randomUUID(), cwd: 'F:\\Example\\api', file: 'private.jsonl',
         status: 'running', startedAt: 50, updatedAt: 100 };
     const live = { leader: true, monitor: { status: 'listening', lastEvent: 90 }, tasks: [task] };

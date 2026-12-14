@@ -18,7 +18,7 @@ const defaults = {
     language: 'zh', desktop: false, voice: false, focusQuiet: false, minSeconds: 0, repeatSeconds: 0,
     mode: 'normal', mergeComplete: false, focusWait: false, followDnd: false, quietStart: '', quietEnd: '',
     voiceRate: 0, voiceName: '', voiceVolume: 100, voiceComplete: '', voiceApproval: '', voiceQuestion: '',
-    cardSeconds: 7, cardWidth: 340, keepWaiting: false, showSummary: false
+    cardTheme: 'dark', cardSeconds: 7, cardWidth: 340, keepWaiting: false, showSummary: false
 };
 const ranges = { voiceRate: [-10, 10], voiceVolume: [0, 100], cardSeconds: [3, 60], cardWidth: [280, 520] };
 
@@ -27,6 +27,7 @@ function validPolicy(name, value) {
     if (name === 'settleSeconds' || name === 'batchSeconds') return [0, 5, 10].includes(value);
     if (name === 'idleMinutes') return [0, 3, 5, 10, 15, 30].includes(value);
     if (name === 'cardScreen') return ['primary', 'source'].includes(value);
+    if (name === 'cardTheme') return ['dark', 'light', 'system'].includes(value);
     if (name === 'approvalDelay') return [0, 1, 2, 3].includes(value);
     if (name === 'language') return ['zh', 'en'].includes(value);
     if (name === 'minSeconds') return Number.isInteger(value) && value >= 0 && value <= 300;
@@ -146,7 +147,42 @@ function loadSettings(directory) {
         invalidProjectCount: Array.isArray(original) ? original.length - projects.length : 1,
         projects
     };
-    return { settings, original };
+    return { settings, original, source };
+}
+
+// Preserve fields written by newer extensions on disk without exposing them to the panel.
+function keepUnknown(source, current, known) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return current;
+    const extra = Object.entries(source).filter(([name]) => !known.includes(name));
+    return { ...Object.fromEntries(extra), ...current };
+}
+
+function storedProfile(source, profile, known) {
+    const stored = keepUnknown(source, profile, known);
+    if (!profile.events) return stored;
+    stored.events = keepUnknown(source?.events, profile.events, Object.keys(signals));
+    for (const [key, event] of Object.entries(profile.events)) {
+        stored.events[key] = keepUnknown(source?.events?.[key], event,
+            ['sound', 'volume', 'ring', 'voice', 'desktop', 'enabled']);
+    }
+    return stored;
+}
+
+const sessionFields = ['alias', 'pinned', 'muteUntil', 'mutedTurn', 'dismissed', 'binding'];
+
+function storedSessions(source, sessions) {
+    const stored = {};
+    for (const [id, pref] of Object.entries(sessions)) {
+        const prior = source?.[id];
+        const saved = keepUnknown(prior, pref, sessionFields);
+        // Binding metadata belongs to a specific window and project.
+        if (pref.binding && prior?.binding?.windowId === pref.binding.windowId &&
+            prior.binding.project === pref.binding.project) {
+            saved.binding = keepUnknown(prior.binding, pref.binding, ['windowId', 'project']);
+        }
+        if (Object.keys(saved).length) stored[id] = saved;
+    }
+    return stored;
 }
 
 // Keep unrecognized entries on disk, outside the editable settings sent to the webview.
@@ -184,11 +220,22 @@ async function updateSettings(directory, edit) {
         }
     }
     try {
-        const { settings: next, original } = loadSettings(directory);
+        const { settings: next, original, source } = loadSettings(directory);
         if (!next.presentation) next.presentationUntil = 0;
+        // A newer version may have stored only unknown options for a session.
+        // Give edits an empty slot so explicit deletion still removes the entry.
+        for (const [id, pref] of Object.entries(source.sessions || {})) {
+            if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || next.sessions[id]) continue;
+            if (Object.keys(keepUnknown(pref, {}, sessionFields)).length) next.sessions[id] = {};
+        }
         edit(next);
-        const { invalidProjectCount, ...stored } = next;
-        if (invalidProjectCount) stored.projects = mergeProjects(original, next.projects);
+        const { invalidProjectCount, ...current } = next;
+        const stored = storedProfile(source, current, ['inheritTimeout', 'failureSound', 'invalidProjectCount']);
+        stored.sessions = storedSessions(source.sessions, current.sessions);
+        next.sessions = sessionPreferences(current.sessions);
+        const projects = new Map(Array.isArray(original) ? original.filter(validProject).map(p => [p.path, p]) : []);
+        stored.projects = current.projects.map(project => storedProfile(projects.get(project.path), project, ['inheritTimeout']));
+        if (invalidProjectCount) stored.projects = mergeProjects(original, stored.projects);
         fs.writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { flag: 'wx' });
         fs.renameSync(temporary, destination);
         return next;
@@ -198,23 +245,44 @@ async function updateSettings(directory, edit) {
     }
 }
 
+// Only retain metadata for files referenced by the latest history. Read and done
+// flags are re-evaluated from the current directory listing on every refresh.
+let receiptCache = new Map();
+function cachedReceipt(file, next) {
+    try {
+        const stat = fs.statSync(file);
+        const prior = receiptCache.get(file);
+        if (prior && prior.ino === stat.ino && prior.size === stat.size &&
+            prior.mtimeMs === stat.mtimeMs && prior.ctimeMs === stat.ctimeMs) {
+            next.set(file, prior);
+            return prior.data;
+        }
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        next.set(file, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, data });
+        return data;
+    } catch { /* A worker may still be writing a receipt or rotating history. */ }
+}
+
 function history(directory, references) {
     const file = path.join(directory, 'history.jsonl');
     if (!fs.existsSync(file)) return [];
     const entries = [];
+    const folder = path.join(directory, 'receipts');
+    const next = new Map();
+    let names;
+    try { names = new Set(fs.readdirSync(folder)); }
+    catch { names = new Set(); }
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
             const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
-            if (Object.hasOwn(signals, event) && Number.isFinite(at)) {
+            if (Object.hasOwn(signals, event) && Number.isFinite(at) && Math.abs(at) <= 8640000000000000) {
                 const item = { at, event, project, reason, durationMs, source };
                 if (['log', 'hook', 'notify', 'repeat', 'remote', 'card'].includes(trigger)) item.trigger = trigger;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };
-                    const file = path.join(directory, 'receipts', id + '.json');
-                    if (fs.existsSync(file)) {
-                        try { Object.assign(item.channels, JSON.parse(fs.readFileSync(file, 'utf8'))); }
-                        catch { /* A worker may still be reporting delivery. */ }
+                    if (names.has(id + '.json')) {
+                        Object.assign(item.channels, cachedReceipt(path.join(folder, id + '.json'), next));
                     }
                     if (item.channels.outcome) {
                         item.reason = item.channels.outcome;
@@ -230,17 +298,20 @@ function history(directory, references) {
                     if (states.includes('error') || states.includes('unknown')) {
                         item.reason = states.includes('ok') ? 'partial' : 'error';
                     }
-                    const ref = reference(directory, id);
+                    const ref = names.has(id + '.ref') && cachedReceipt(path.join(folder, id + '.ref'), next);
                     if (ref) references?.set(id, ref);
                     item.canOpen = !!ref?.route?.session;
                     item.pending = !!ref?.waiting && item.reason !== 'resolved' && Date.now() - at < 86400000 &&
-                        !fs.existsSync(path.join(directory, 'receipts', id + '.done'));
-                    item.unread = !!ref && !fs.existsSync(path.join(directory, 'receipts', id + '.read'));
+                        !names.has(id + '.done');
+                    item.cancelledBeforeDelivery = item.reason === 'resolved' &&
+                        states.every(state => state === 'off' || state === 'skipped');
+                    item.unread = !!ref && !item.cancelledBeforeDelivery && !names.has(id + '.read');
                 }
                 entries.push(item);
             }
         } catch { /* A concurrent write can leave a partial last line. */ }
     }
+    receiptCache = next;
     return entries.sort((a, b) => b.at - a.at);
 }
 

@@ -100,7 +100,7 @@ async function inspectAudio(settings, directory, powershell) {
 
 // Build a new object from known status codes and counts. Paths, IDs, voice names,
 // project labels, timestamps and free-form error messages stay in the local panel.
-function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, settings = {}, workspace = {}, monitor }) {
+function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, settings = {}, workspace = {}, monitor, remote }) {
     const event = diagnostics?.lastEvent?.event;
     const failure = diagnostics?.lastError?.reason;
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -110,13 +110,24 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
         connection: {
             monitor: ['starting', 'listening', 'off', 'error', 'format', 'waiting', 'unverified'].includes(monitor?.status) ? monitor.status : 'unknown',
             formatFiles: count(monitor?.formatFiles),
+            partial: monitor?.partial === true,
+            inboxError: ['state', 'batch', 'ledger'].includes(monitor?.inboxError) ? monitor.inboxError : null,
+            bundledMissing: connection.bundledMissing === true,
             complete: connection.complete === true,
             approval: connection.approval === true,
             question: connection.question === true,
             managed: connection.managed === true,
             needsUpdate: connection.needsUpdate === true,
-            issue: Boolean(connection.issue)
+            issue: Boolean(connection.issue || connection.bundledMissing)
         },
+        remote: remote ? {
+            status: ['listening', 'starting', 'waiting', 'unverified', 'error', 'offline', 'missing', 'off',
+                'incompatible', 'unsupported', 'format'].includes(remote.status) ? remote.status : 'unknown',
+            reason: ['runtime', 'bootstrap', 'timeout', 'missing', 'noWorkspace', 'permission', 'polling', 'invalidConfig',
+                'storage', 'python', 'overload', 'unsupported'].includes(remote.reason) ? remote.reason : null,
+            partial: remote.partial === true,
+            oversizedHook: Number.isSafeInteger(remote.lastOversizeAt)
+        } : null,
         trust: {
             approval: trustStates.includes(trust.approval) ? trust.approval : 'unknown',
             question: trustStates.includes(trust.question) ? trust.question : 'unknown'

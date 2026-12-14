@@ -46,6 +46,15 @@ test('only an active monitoring fault generates an error and its key survives a 
     assert.notEqual(fault('runtime').key, fault('permission').key);
 });
 
+test('file-level failures do not report the whole host as offline', () => {
+    const degraded = { status: 'error', partial: true };
+    const issues = check({ monitor: degraded, remote: degraded });
+    assert.deepEqual(issues.map(issue => issue.severity), ['warning', 'warning']);
+    const [inbox] = check({ monitor: { status: 'listening', inboxError: 'batch' } });
+    assert.equal(inbox.severity, 'error');
+    assert.equal(inbox.target, 'environment');
+});
+
 test('pending hook trust is a warning on the configured host only', () => {
     const connection = { approval: true, script: 'player' };
     for (const approval of ['untrusted', 'modified']) {

@@ -135,6 +135,74 @@ try {
     Write-Record 'event_msg' @{type='turn_aborted';turn_id='multi-3'}
     Assert-Event 'TurnComplete' $complete 'invalid'
 
+    # Injected user-role context is neither a new prompt nor an answer, even
+    # when the original async call lies outside the newest 256 KiB window.
+    Write-Record 'event_msg' @{type='task_started';turn_id='ask'}
+    Write-Record 'event_msg' @{type='user_message';message='Start'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call';arguments='{"questions":[{},{}]}'}
+    Write-Record 'response_item' @{type='function_call_output';call_id='test-call';output='{"accepted":true}'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='ask'}
+    Write-Record 'ignored' @{padding='x' * 300KB}
+    Write-Record 'event_msg' @{type='task_started';turn_id='context'}
+    Write-Record 'response_item' @{type='message';role='user';content=@(@{text='<environment_context>vars</environment_context>'})}
+    Write-Record 'event_msg' @{type='user_message';message='# AGENTS.md instructions for example'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='context'}
+    $prompt.turn_id = 'ask'
+    $complete.'turn-id' = 'context'
+    Assert-Event 'TurnComplete' $complete 'pending'
+    if (Test-ChimeResolved $prompt) { throw 'Injected context closed the question' }
+    Send-Answer 0
+    Assert-Event 'TurnComplete' $complete 'pending'
+    Send-Answer 1
+    Assert-Event 'TurnComplete' $complete 'disabled'
+
+    Write-Record 'event_msg' @{type='task_started';turn_id='ask-again'}
+    Write-Record 'response_item' @{type='function_call';name='request_user_input_async';call_id='test-call'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='ask-again'}
+    Write-Record 'event_msg' @{type='task_started';turn_id='cancel'}
+    Write-Record 'event_msg' @{type='task_complete';turn_id='cancel';status='cancelled'}
+    $prompt.turn_id = 'ask-again'
+    if (-not (Test-ChimeResolved $prompt)) { throw 'Cancellation left an earlier async question open' }
+
+    Write-Record 'event_msg' @{type='task_started';turn_id='patch'}
+    Write-Record 'event_msg' @{type='user_message';message='Apply changes'}
+    $patch = @{session_id=$session;turn_id='patch';kind='approval';tool_use_id='change'}
+    $other = @{session_id=$session;turn_id='patch';kind='approval';tool_use_id='command'}
+    Write-Record 'response_item' @{type='custom_tool_call';name='apply_patch';call_id='change'}
+    Write-Record 'response_item' @{type='function_call';name='exec_command';call_id='command'}
+    Write-Record 'event_msg' @{type='patch_apply_begin';turn_id='old';call_id='change'}
+    if (-not (Test-ChimePending $patch 'approval')) { throw 'Wrong turn cleared a pending patch' }
+    Write-Record 'event_msg' @{type='patch_apply_begin';turn_id='patch';call_id='change'}
+    if (-not (Test-ChimeResolved $patch)) { throw 'Started patch still asks for approval' }
+    Write-Record 'event_msg' @{type='error';will_retry=$true}
+    if (-not (Test-ChimePending $other 'approval')) { throw 'Other call or retry cleared a pending tool' }
+    Write-Record 'event_msg' @{type='error';will_retry=$false}
+    if ((Test-ChimePending $other 'approval') -or -not (Test-ChimeResolved $other)) { throw 'Terminal failure kept approval open' }
+    $complete.'turn-id' = 'patch'
+    Assert-Event 'TurnComplete' $complete 'invalid'
+
+    # A large result can contain escaped metadata or precede its call ID.
+    Write-Record 'event_msg' @{type='task_started';turn_id='large-result'}
+    Write-Record 'event_msg' @{type='user_message';message='Work'}
+    $patch.turn_id = $other.turn_id = 'large-result'
+    Write-Record 'response_item' @{type='custom_tool_call';name='apply_patch';call_id='change'}
+    Write-Record 'response_item' @{type='function_call';name='exec_command';call_id='command'}
+    $partial = '{"type":"response_item","payload":{"type":"function_call_output","output":"'
+    [IO.File]::AppendAllText($sessionPath, $partial, $encoding)
+    foreach ($size in @(100, 2MB)) {
+        [IO.File]::AppendAllText($sessionPath, ('x' * $size), $encoding)
+        if ((Test-ChimePending $other 'approval') -or (Test-ChimeResolved $other)) {
+            throw 'Incomplete output allowed repeat or marked the approval resolved'
+        }
+    }
+    $tail = ' \"call_id\":\"change\" ","call_id":"command"}}' + [Environment]::NewLine
+    [IO.File]::AppendAllText($sessionPath, $tail, $encoding)
+    if (-not (Test-ChimeResolved $other) -or -not (Test-ChimePending $patch 'approval')) {
+        throw 'Large output resolved the wrong call'
+    }
+    Write-Record 'event_msg' @{type='patch_apply_end';call_id='change'}
+    if (-not (Test-ChimeResolved $patch)) { throw 'Patch end without begin left approval open' }
+
     # A new ordinary message can put the previous turn outside the read boundary.
     Write-Record 'event_msg' @{type='task_started';turn_id='short-turn'}
     Write-Record 'event_msg' @{type='user_message';message='First'}

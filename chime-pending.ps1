@@ -7,11 +7,10 @@ $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
 . (Join-Path $PSScriptRoot 'chime-history.ps1')
 . (Join-Path $PSScriptRoot 'chime-delivery.ps1')
 
-function Test-ChimeFinished($Notice, $Age, $Kind) {
+function Test-ChimeFinished($Notice, $Age) {
     if ($Age -lt 5000) { return $false }
-    return $Age -gt 86400000 -or (Test-ChimeResolved $Notice) -or
-        (-not $Notice.route.remote -and $Age -gt 30000 -and $Notice.turn_id -and $Notice.session_id -and
-            -not (Test-ChimePending $Notice $Kind))
+    # Missing or incomplete local logs cannot prove a prompt was answered.
+    return $Age -gt 86400000 -or (Test-ChimeResolved $Notice)
 }
 
 # All windows share this check. Reading a card is independent of resolving a prompt.
@@ -32,7 +31,7 @@ try {
         foreach ($file in [IO.Directory]::GetFiles($folder, '*.pending')) {
             try {
                 $notice = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
-                if (Test-ChimeFinished $notice ($now - $notice.at) $notice.kind) { [IO.File]::Delete($file) }
+                if (Test-ChimeFinished $notice ($now - $notice.at)) { [IO.File]::Delete($file) }
             } catch { continue }
         }
     }
@@ -46,7 +45,7 @@ try {
             if ([IO.File]::Exists("$file.done") -or -not [IO.File]::Exists("$file.ref")) { continue }
             $notice = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText("$file.ref"))
             if (-not $notice.waiting) { continue }
-            if (Test-ChimeFinished $notice ($now - $item.at) $item.event) {
+            if (Test-ChimeFinished $notice ($now - $item.at)) {
                 [IO.File]::WriteAllText("$file.done", '')
             }
         } catch { continue }

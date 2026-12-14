@@ -173,7 +173,8 @@ async function reviewApproval(codex, extensionPath, home, action) {
         if (!connection.approvalManaged) return false;
         // Users can always withdraw trust from a stale or missing runtime.
         if (action === 'revoke') return true;
-        if (connection.script !== runtime || connection.needsUpdate || connection.runtimeScript !== runtime) return false;
+        if (connection.bundledMissing || connection.needsUpdate ||
+            connection.script !== runtime || connection.runtimeScript !== runtime) return false;
         // Windows may expand shell metacharacters even inside a quoted argument.
         if (![powerShell, runtime].every(file => /^[\p{L}\p{M}\p{N} ._\-:/\\]+$/u.test(file))) return false;
         const folder = path.dirname(runtime);
