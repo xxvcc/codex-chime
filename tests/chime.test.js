@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { inspect, install, uninstall } = require('../integration');
 const { packSounds, unpackSounds } = require('../soundpack');
-const { readSettings, updateSettings, checkWave, builtins, history, markRead, validPolicy } = require('../settings');
+const { readSettings, updateSettings, setPresentation, checkWave, builtins, history, markRead, validPolicy } = require('../settings');
 
 function temp(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-test-'));
@@ -113,6 +113,62 @@ test('older settings gain quiet defaults and survive edits from different window
     assert.equal(settings.repeatSeconds, 60);
     assert.equal(settings.language, 'en');
     assert.equal(settings.desktop || settings.voice || settings.focusQuiet, false);
+});
+
+test('presentation is opt-in and old or invalid deadlines keep manual sessions private', t => {
+    const home = temp(t);
+    const file = path.join(home, 'settings.json');
+    assert.equal(readSettings(home).presentation, false);
+    for (const presentationUntil of [undefined, 0, -1, '1', 1.5, true, Number.MAX_SAFE_INTEGER]) {
+        fs.writeFileSync(file, JSON.stringify({ presentation: true, presentationUntil }));
+        const settings = readSettings(home);
+        assert.equal(settings.presentation, true);
+        assert.equal(settings.presentationUntil, 0);
+    }
+    assert.equal(validPolicy('presentationUntil', Date.now()), false);
+    for (const minutes of ['15', 1, -30, 120, null]) {
+        assert.throws(() => setPresentation({}, true, minutes));
+    }
+});
+
+test('timed presentation survives reload and ends independently of snooze and other rules', async t => {
+    const home = temp(t);
+    const file = path.join(home, 'settings.json');
+    const muteUntil = Date.now() + 3600000;
+    for (const minutes of [15, 30, 60]) {
+        const start = Date.now();
+        await updateSettings(home, next => {
+            next.mode = 'office';
+            next.muteUntil = muteUntil;
+            setPresentation(next, true, minutes);
+        });
+        const active = readSettings(home);
+        assert.equal(active.presentation, true);
+        assert.ok(active.presentationUntil >= start + minutes * 60000);
+        assert.ok(active.presentationUntil <= Date.now() + minutes * 60000);
+    }
+    const stored = JSON.parse(fs.readFileSync(file));
+    stored.presentationUntil = Date.now() - 1;
+    fs.writeFileSync(file, JSON.stringify(stored));
+    assert.equal(readSettings(home).presentation, false);
+    await updateSettings(home, next => { next.language = 'en'; });
+    const expired = JSON.parse(fs.readFileSync(file));
+    assert.equal(expired.presentation, false);
+    assert.equal(expired.presentationUntil, 0);
+    assert.equal(expired.mode, 'office');
+    assert.equal(expired.muteUntil, muteUntil);
+});
+
+test('manual exit and shortcut re-entry clear the old presentation deadline', async t => {
+    const home = temp(t);
+    await updateSettings(home, next => setPresentation(next, true, 15));
+    const toggle = () => updateSettings(home, next => setPresentation(next, !next.presentation));
+    const stopped = await toggle();
+    assert.equal(stopped.presentation, false);
+    assert.equal(stopped.presentationUntil, 0);
+    const manual = await toggle();
+    assert.equal(manual.presentation, true);
+    assert.equal(manual.presentationUntil, 0);
 });
 
 test('themes are portable and custom files are validated before importing', t => {

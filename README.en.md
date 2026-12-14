@@ -1,10 +1,12 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.1/codex-chime-1.5.1.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.2/codex-chime-1.5.2.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.5.1 · Auto-read
+## 1.5.2 · Timed presentation mode
+
+Open **More (•••)** in the top right to pause alerts and hide conversation details while sharing your screen. Presentation mode stays on until you exit by default. You can also choose 15, 30, or 60 minutes. Click **Presentation mode on** in the status bar to check the end time or exit early.
 
 **Return to a conversation to mark its alerts as read.** Chime recognizes conversation visits, replies and alerts you view in Tasks. Unanswered questions and pending approvals stay in Live tasks.
 
@@ -18,7 +20,7 @@
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.1.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.2.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
@@ -76,7 +78,9 @@ Existing `notify`, `PermissionRequest` and local `PreToolUse` integrations conti
 | `Ctrl+Alt+Shift+M` | Snooze or resume alerts |
 | `Ctrl+Alt+Shift+J` | Toggle the floating panel |
 
-Search for `Codex Chime` in VS Code Keyboard Shortcuts to change these bindings. Before sharing your screen, turn on **Presentation mode** from the Command Palette or Chime panel. It pauses alerts and hides the floating panel and conversation details while keeping counts visible. Exit to restore your preferences.
+Search for `Codex Chime` in VS Code Keyboard Shortcuts to change these bindings.
+
+**Toggle presentation mode** in the Command Palette starts an untimed session or ends the current one. Chime hides the floating panel and conversation details while keeping task counts visible. Exiting manually or on a timer restores your alert preferences and makes conversation details visible again.
 
 ## Project names and sounds
 

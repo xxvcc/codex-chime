@@ -21,7 +21,14 @@ const themes = {
     glass: ['glass', 'glass-pair']
 };
 const text = {
+    more: ['更多', 'More'],
     presentation: ['演示模式', 'Presentation mode'],
+    presentationHint: ['暂停提醒，隐藏悬浮窗和会话详情。退出后恢复原有设置。', 'Pause alerts and hide the floating panel and conversation details until you exit.'],
+    presentationDuration: ['演示时长', 'Duration'],
+    manualExit: ['手动退出', 'Until I exit'],
+    startPresentation: ['开启演示模式', 'Start presentation mode'],
+    presenting: ['演示模式中', 'Presentation mode on'],
+    presentationEnd: ['将于 {time} 自动退出', 'Ends automatically at {time}'],
     exitPresentation: ['退出演示模式', 'Exit presentation mode'],
     color: ['项目颜色', 'Project color'],
     sourceEditor: ['会话标签', 'Editor tab'],
@@ -444,10 +451,11 @@ function localize(locale) {
     byId('language').value = language;
     for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
     for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
+    byId('more').title = t('more');
     const minute = value => value + (language === 'en' ? ' min' : ' 分钟');
-    setOptions(byId('mute'), [
-        ['', t('mute')], ['15', minute(15)], ['30', minute(30)], ['60', minute(60)], ['0', t('resume')]
-    ], '');
+    const durations = [15, 30, 60].map(value => [String(value), minute(value)]);
+    setOptions(byId('mute'), [['', t('mute')], ...durations, ['0', t('resume')]], '');
+    setOptions(byId('presentationMinutes'), [['0', t('manualExit')], ...durations], '0');
     const seconds = value => value >= 60 ? minute(value / 60) : value + ' ' + t('seconds');
     for (const [field, values] of Object.entries(timings)) {
         const format = field === 'idleMinutes' ? minute : seconds;
@@ -1338,6 +1346,7 @@ window.addEventListener('message', ({ data }) => {
     const { settings, tab, scope } = data;
     localize(settings.language || 'zh');
     const summary = liveSummary(data.tasks || [], data.counts);
+    const wasPresenting = !byId('presenter').hidden;
     byId('app').hidden = !!settings.presentation;
     byId('presenter').hidden = !settings.presentation;
     if (tab !== 'history' || settings.presentation) {
@@ -1346,12 +1355,17 @@ window.addEventListener('message', ({ data }) => {
         stopReading();
     }
     if (settings.presentation) {
+        if (byId('moreOptions').matches(':popover-open')) byId('moreOptions').hidePopover();
         byId('privateCounts').textContent = summary;
+        byId('presentationEnd').textContent = settings.presentationUntil
+            ? t('presentationEnd').replace('{time}', clock(settings.presentationUntil)) : '';
+        if (!wasPresenting) byId('exitPresentation').focus();
         clearInterval(taskTimer);
         pendingTest = undefined;
         for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
         return;
     }
+    if (wasPresenting) byId('more').focus();
     if (testStatus) byId(testOutput).textContent = t(testStatus);
     for (const button of document.querySelectorAll('[data-tab]')) {
         const active = button.dataset.tab === tab;
@@ -1478,9 +1492,12 @@ for (const button of document.querySelectorAll('[data-remote]')) {
     };
 }
 onScopedEdit(byId('color'), scope => send('project', { scope, field: 'color', value: byId('color').value }));
+byId('moreOptions').onbeforetoggle = event => {
+    if (event.newState === 'open') byId('presentationMinutes').value = '0';
+};
 byId('presentation').onclick = () => {
     stopReading();
-    send('policy', { field: 'presentation', value: true });
+    send('policy', { field: 'presentation', value: true, minutes: Number(byId('presentationMinutes').value) });
 };
 byId('exitPresentation').onclick = () => send('policy', { field: 'presentation', value: false });
 byId('scenario').onchange = () => { byId('replayResult').textContent = t('replayHint'); };

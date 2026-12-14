@@ -9,9 +9,12 @@
 </head>
 <body>
 <main id="presenter" class="card" hidden>
-  <h1 data-text="presentation"></h1>
-  <p id="privateCounts" role="status"></p>
-  <button id="exitPresentation" data-text="exitPresentation"></button>
+  <div>
+    <h1 data-text="presenting"></h1>
+    <p id="privateCounts" role="status"></p>
+    <p id="presentationEnd" class="note"></p>
+  </div>
+  <button id="exitPresentation" class="primary" data-text="exitPresentation"></button>
 </main>
 <main id="app">
   <header>
@@ -22,13 +25,22 @@
       <button id="host" class="link" hidden></button>
     </div>
     <div class="controls">
-      <button id="presentation" data-text="presentation"></button>
       <select id="language" aria-label="语言 / Language">
         <option value="zh">中文</option>
         <option value="en">English</option>
       </select>
       <select id="mute" data-label="mute"></select>
       <label class="toggle"><input type="checkbox" id="enabled" data-label="master"><span></span></label>
+      <button id="more" popovertarget="moreOptions" data-label="more">•••</button>
+      <div id="moreOptions" popover aria-labelledby="presentationTitle">
+        <h2 id="presentationTitle" data-text="presentation"></h2>
+        <p class="note" data-text="presentationHint"></p>
+        <label for="presentationMinutes">
+          <span data-text="presentationDuration"></span>
+          <select id="presentationMinutes"></select>
+        </label>
+        <button id="presentation" class="primary" data-text="startPresentation"></button>
+      </div>
     </div>
   </header>
   <nav data-label="nav">

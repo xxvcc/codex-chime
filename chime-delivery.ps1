@@ -37,7 +37,7 @@ function Test-ChimeStalled($Notice, $Settings) {
 }
 
 function Test-ChimePresentation {
-    try { return (Read-ChimePolicy).presentation -eq $true }
+    try { return Test-ChimePresentationActive (Read-ChimePolicy) }
     catch { return $true }
 }
 

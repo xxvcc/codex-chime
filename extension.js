@@ -8,7 +8,7 @@ const { createHash } = require('node:crypto');
 const integration = require('./integration');
 const { confirmHook, consentMessage } = require('./consent');
 const { replay } = require('./replay');
-const { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave,
+const { readSettings, updateSettings, setPresentation, history, pendingEntries, reference, markRead, checkWave,
     signals, validPolicy, themes, builtins } = require('./settings');
 const { packSounds, unpackSounds } = require('./soundpack');
 
@@ -207,12 +207,15 @@ function activate(context) {
         status.command = waiting || running ? 'codexChime.history' : issue ? 'codexChime.check' : 'codexChime.open';
         const icon = !settings.enabled || muted ? 'bell-slash' : issue ? 'warning' : 'bell';
         status.text = '$(' + icon + ') Chime';
+        const presenting = tr('演示模式中', 'Presentation mode on');
+        if (settings.presentation) status.text += ' · ' + presenting;
         if (running) status.text += ' · ' + running + tr(' 个运行中', ' running');
         if (waiting) status.text += ' · ' + waiting + tr(' 条待处理', ' pending');
         if (suspected && !settings.presentation) status.text += ' · ' + suspected + tr(' 个疑似待审批', ' possible approvals');
-        const label = !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
+        const label = settings.presentation ? presenting : !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
             : issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
-        const hint = waiting || running ? tr('打开任务中心', 'Open tasks') :
+        const hint = settings.presentation ? tr('点击查看演示状态或退出', 'View or exit presentation mode') :
+            waiting || running ? tr('打开任务中心', 'Open tasks') :
             issue ? tr('打开接入检查', 'Open setup') : tr('点击调整声音和提醒', 'Open sounds and notifications');
         status.tooltip = 'Codex Chime · ' + label + '\n' + hint;
         status.show();
@@ -226,7 +229,8 @@ function activate(context) {
         }
         if (!panel) return;
         if (settings.presentation) {
-            panel.webview.postMessage({ type: 'state', settings: { presentation: true, language: settings.language },
+            const { language, presentationUntil } = settings;
+            panel.webview.postMessage({ type: 'state', settings: { presentation: true, language, presentationUntil },
                 counts: { running, pending: waiting }, tasks: [] });
             return;
         }
@@ -548,6 +552,9 @@ function activate(context) {
                 });
             case 'policy':
                 if (!validPolicy(message.field, message.value)) return rejectEdit(message);
+                if (message.field === 'presentation') {
+                    return edit(next => setPresentation(next, message.value, message.minutes));
+                }
                 await edit(next => {
                     if (message.field === 'repeatSeconds' && message.value && !next.repeatSeconds) {
                         next.events.timeout.enabled = true;
@@ -776,7 +783,9 @@ function activate(context) {
                 });
         }
         if (snapshot?.tasks.some(task => task.muted && !settings.sessions[snapshot.routes[task.id]?.session]?.mutedTurn)) refresh();
-        if (settings?.muteUntil && settings.muteUntil <= Date.now()) {
+        if ((settings?.muteUntil && settings.muteUntil <= Date.now()) ||
+            (settings?.presentationUntil && settings.presentationUntil <= Date.now())) {
+            // updateSettings rechecks the latest presentation deadline under the shared lock.
             edit(next => {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
             }).catch(() => refresh());
@@ -798,7 +807,7 @@ function activate(context) {
         vscode.commands.registerCommand('codexChime.nextTask', () => safeHandle({ type: 'nextTask' })),
         vscode.commands.registerCommand('codexChime.backTask', () => safeHandle({ type: 'backTask' })),
         vscode.commands.registerCommand('codexChime.floating', () => edit(next => { next.floating = !next.floating; })),
-        vscode.commands.registerCommand('codexChime.presentation', () => edit(next => { next.presentation = !next.presentation; })),
+        vscode.commands.registerCommand('codexChime.presentation', () => edit(next => setPresentation(next, !next.presentation))),
         vscode.commands.registerCommand('codexChime.mute', async () => {
             const minutes = await pickMute(settings?.language === 'en');
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });

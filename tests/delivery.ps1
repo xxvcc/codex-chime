@@ -60,6 +60,17 @@ try {
     $job.notice.kind = 'complete'
     if ((Get-ChimeDeliveryBlock $job @{}) -ne 'quiet') { throw 'Presentation should mute queued notices' }
     if ((Wait-ChimeAway $job) -ne 'quiet') { throw 'Presentation should cancel scheduled prompts' }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $timed = @{presentation=$true; presentationUntil=$now + 60000}
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $timed))
+    if (-not (Test-ChimePresentation) -or (Get-ChimeDeliveryBlock $job @{}) -ne 'quiet') {
+        throw 'Active presentation timer must silence queued alerts, cards and speech'
+    }
+    $timed.presentationUntil = $now - 1
+    [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $timed))
+    if ((Test-ChimePresentation) -or (Get-ChimeDeliveryBlock $job @{})) {
+        throw 'Expired timer must restore alert channels even with the presentation flag still set'
+    }
     [IO.File]::WriteAllText($settingsPath, '{"awaySeconds":15}')
     $job.awaySeconds = 15
     $done = Join-Path $chimeDirectory "receipts\$($job.id).done"

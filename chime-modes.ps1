@@ -95,10 +95,18 @@ function Test-ChimeQuietHours {
     return $Time -ge $Start -and $Time -lt $End
 }
 
+function Test-ChimePresentationActive($Settings) {
+    if (-not $Settings.presentation) { return $false }
+    # A manual session, including older profiles, stays private until explicitly ended.
+    $until = $Settings.presentationUntil
+    if ($until -isnot [long] -and $until -isnot [int]) { return $true }
+    return $until -le 0 -or $until -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
 function Get-ChimeMode {
     param($Settings, $Profile, [string]$Kind)
 
-    if ($Settings.presentation -or $Settings.mode -eq 'silent') { return 'silent' }
+    if ($Settings.mode -eq 'silent' -or (Test-ChimePresentationActive $Settings)) { return 'silent' }
     $now = [DateTimeOffset]::Now
     $until = 0L
     if ($Kind -eq 'complete' -and [long]::TryParse([string]$Profile.muteUntil, [ref]$until) -and

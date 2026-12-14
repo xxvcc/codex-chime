@@ -15,6 +15,15 @@ Assert-ChimeMode @{mode='focus'} $null 'complete' 'meeting'
 Assert-ChimeMode @{mode='focus'} $null 'approval' 'normal'
 Assert-ChimeMode @{mode='focus'} $null 'question' 'normal'
 
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+Assert-ChimeMode @{presentation=$true} $null 'complete' 'silent'
+foreach ($until in @(0, -1, '1', 1.5, $true, ($now + 60000))) {
+    Assert-ChimeMode @{presentation=$true; presentationUntil=$until} $null 'approval' 'silent'
+}
+Assert-ChimeMode @{presentation=$false; presentationUntil=$now + 60000} $null 'complete' 'normal'
+Assert-ChimeMode @{presentation=$true; presentationUntil=$now; mode='office'} $null 'complete' 'office'
+Assert-ChimeMode @{presentation=$true; presentationUntil=$now; mode='silent'} $null 'question' 'silent'
+
 $project = @{muteUntil=[DateTimeOffset]::UtcNow.AddMinutes(15).ToUnixTimeMilliseconds()}
 Assert-ChimeMode @{mode='office'} $project 'complete' 'quiet'
 Assert-ChimeMode @{mode='office'} $project 'approval' 'office'

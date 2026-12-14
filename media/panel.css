@@ -33,8 +33,26 @@
 [hidden], p:empty { display: none !important; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.55 var(--vscode-font-family, "Segoe UI"), "Microsoft YaHei", sans-serif; padding: 0 4%; margin: 0; }
 main { max-width: 880px; margin: clamp(20px, 6vh, 68px) auto; }
-#presenter { max-width: 480px; text-align: center; padding: 32px 18px; }
-#privateCounts { font-size: 17px; color: var(--accent); font-variant-numeric: tabular-nums; }
+#presenter {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 20px 22px; border-left: 4px solid var(--accent);
+}
+#presenter h1 { color: var(--accent); font-size: 20px; letter-spacing: 0; }
+#privateCounts { margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+#more { anchor-name: --more; font-weight: 600; letter-spacing: 1px; }
+#moreOptions {
+    width: min(300px, 92vw); max-height: calc(100vh - 16px); padding: 16px;
+    color: var(--fg); background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; box-shadow: 0 8px 26px #0003;
+}
+@supports (position-anchor: --more) {
+    #moreOptions {
+        position-anchor: --more; margin: 0; inset: auto; right: anchor(right);
+        top: clamp(8px, anchor(bottom) + 8px, 100vh - 230px);
+    }
+}
+#moreOptions label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 16px 0; }
+#presentation { width: 100%; }
 header, .controls, nav, .toolbar, .identity, .actions, .level, .play, .rule, .duration, .strip { display: flex; align-items: center; gap: 12px; }
 .brand { margin-right: auto; min-width: 0; }
 #host { display: block; max-width: 100%; margin: 3px 0 0; padding: 0; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
@@ -160,7 +178,8 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 .indicator::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; }
 .channelTests { margin-top: 18px; flex-wrap: wrap; }
 #testResult { margin-top: 10px; }
-.actions .primary { background: var(--accent); color: var(--bg); font-weight: 600; }
+button.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
 #diagnostics h2 { margin: 24px 0 14px; }
 .rule { padding: 18px 22px; justify-content: space-between; }
 .rule label { font-weight: 600; }
@@ -277,12 +296,15 @@ summary:hover { color: var(--accent); }
     body { font-size: 13px; }
     .brand h1 { font-size: 20px; }
     header img { width: 38px; height: 38px; }
-    header { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 8px; }
+    header { display: grid; grid-template-columns: 38px auto minmax(0,1fr) auto; gap: 8px; }
+    .brand { grid-area: 1/2/2/4; }
     .controls { display: contents; }
-    .controls .toggle { grid-area: 1/3; }
-    #language { grid-area: 2/1; }
-    #mute { grid-area: 2/2/3/4; }
-    #presentation { grid-area: 3/1/4/4; }
+    .controls .toggle { grid-area: 1/4; }
+    #language { grid-area: 2/1/3/3; }
+    #mute { grid-area: 2/3; }
+    #more { grid-area: 2/4; }
+    #presenter { padding: 16px; }
+    #exitPresentation { width: 100%; }
     nav { justify-content: space-between; gap: 6px; margin-top: 14px; }
     nav button { font-size: 13px; }
     .toolbar, .event, .identity { gap: 8px; }

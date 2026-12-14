@@ -101,6 +101,14 @@ function readSettings(directory) {
     return loadSettings(directory).settings;
 }
 
+function setPresentation(settings, enabled, minutes = 0) {
+    if (typeof enabled !== 'boolean' || ![0, 15, 30, 60].includes(minutes)) {
+        throw new Error('请选择有效的演示时长。');
+    }
+    settings.presentation = enabled;
+    settings.presentationUntil = enabled && minutes ? Date.now() + minutes * 60000 : 0;
+}
+
 function loadSettings(directory) {
     const file = path.join(directory, 'settings.json');
     let source = {};
@@ -112,6 +120,11 @@ function loadSettings(directory) {
     for (const key of Object.keys(defaults)) {
         if (validPolicy(key, source[key])) policies[key] = source[key];
     }
+    // Keep the elapsed deadline until the next write so a restarted host can clean up older players' settings.
+    const until = source.presentationUntil;
+    policies.presentationUntil = policies.presentation && Number.isSafeInteger(until) &&
+        until > 0 && until <= 8640000000000000 ? until : 0;
+    if (policies.presentationUntil && policies.presentationUntil <= Date.now()) policies.presentation = false;
     if (policies.settleSeconds) policies.batchSeconds = 0;
     const original = source.projects === undefined ? [] : source.projects;
     const entries = Array.isArray(original) ? original : [];
@@ -172,6 +185,7 @@ async function updateSettings(directory, edit) {
     }
     try {
         const { settings: next, original } = loadSettings(directory);
+        if (!next.presentation) next.presentationUntil = 0;
         edit(next);
         const { invalidProjectCount, ...stored } = next;
         if (invalidProjectCount) stored.projects = mergeProjects(original, next.projects);
@@ -297,5 +311,5 @@ function markRead(directory, id) {
     if (reference(directory, id)) fs.writeFileSync(path.join(directory, 'receipts', id + '.read'), '');
 }
 
-module.exports = { readSettings, updateSettings, history, pendingEntries, reference, markRead, checkWave, validateWave,
+module.exports = { readSettings, updateSettings, setPresentation, history, pendingEntries, reference, markRead, checkWave, validateWave,
     signals, coreSignals, extraSignals, themes, builtins, validPolicy, eventVolume };

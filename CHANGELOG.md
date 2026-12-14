@@ -1,5 +1,16 @@
 # Codex Chime 更新日志
 
+## 1.5.2 · 2026-12-14
+
+- 演示模式入口移至右上角 **更多（•••）**。默认手动退出，可选 15、30 或 60 分钟后自动退出。
+- 演示期间，状态栏和面板顶部显示 **演示模式中**。面板保留任务计数，定时演示会显示结束时间，可随时提前退出。
+- 同一台电脑上使用相同配置的窗口共享演示状态。重载窗口后按原定时间退出，恢复原有提醒规则。
+- 已在 Windows 接入可选 Hook 的用户，若 **接入检查** 提示运行文件有更新，请点击 **更新运行文件**，让独立运行的提醒脚本也能识别结束时间。
+
+### English
+
+Open **More (•••)** to start presentation mode. Choose **Until I exit** (the default) or set a timer for 15, 30, or 60 minutes. Click **Presentation mode on** in the status bar to see task counts, check the end time or exit early. VS Code windows that share settings keep the same end time across reloads. If you use the optional Windows hook and **Setup** offers **Update runtime**, use it so the standalone scripts also honor the timer.
+
 ## 1.5.1 · 2026-12-14
 
 - 智能已读默认开启。成功跳转到会话或切回会话并停留 1.5 秒，自动标记该主机、该会话的已有提醒。
