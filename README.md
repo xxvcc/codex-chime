@@ -1,10 +1,12 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.2/codex-chime-1.5.2.vsix) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.3/codex-chime-1.5.3.vsix) · [隐私说明](PRIVACY.md)
 
 **Codex 主任务完成响一声，等你回复响两声。** 多个项目同时运行时，在 VS Code 的任务中心查看哪个会话需要你，点击任务名称就能返回。还可以按项目设置铃声、语音播报和桌面卡片。
 
-## 1.5.2 · 演示模式支持定时退出
+## 1.5.3 · 修复长会话的项目名识别
+
+在另一个项目窗口继续原来的 Codex 会话时，叮咚会持续跟踪该窗口的侧边栏会话标记。修复了日志增长后，实时任务和新提醒可能再次显示会话最初所在项目的问题。可在 **任务中心** 查看项目名称来源。
 
 在右上角 **更多（•••）** 开启演示模式，屏幕共享期间暂停提醒并隐藏会话详情。默认手动退出，也可选择 15、30 或 60 分钟后自动退出。点击状态栏的 **演示模式中** 可查看结束时间或提前退出。
 
@@ -20,7 +22,7 @@
 
 适用于 Windows 10 或 11、Windows PowerShell 5.1、VS Code 1.95 及以上版本。语音播报使用 Windows 本地语音包。
 
-1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.5.2.vsix`。按 VS Code 提示重新加载窗口。
+1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.5.3.vsix`。按 VS Code 提示重新加载窗口。
 2. 打开受信任的项目，点击状态栏 **Chime → 接入检查**。确认 **自动监听会话日志** 已开启，Codex 正在写入会话日志。
 3. 用 **运行环境 → 完整测试** 检查铃声、语音和卡片，再让 Codex 执行一次任务，确认实际提醒。
 

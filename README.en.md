@@ -1,10 +1,12 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.2/codex-chime-1.5.2.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.3/codex-chime-1.5.3.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.5.2 · Timed presentation mode
+## 1.5.3 · Project names in long conversations
+
+When you resume a Codex conversation in another project, Chime tracks the sidebar activity in that window as the log grows. This fixes an issue where live tasks and new alerts could revert to the original project name. Open **Tasks** to see how Chime identified the project.
 
 Open **More (•••)** in the top right to pause alerts and hide conversation details while sharing your screen. Presentation mode stays on until you exit by default. You can also choose 15, 30, or 60 minutes. Click **Presentation mode on** in the status bar to check the end time or exit early.
 
@@ -20,7 +22,7 @@ Open **More (•••)** in the top right to pause alerts and hide conversation
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.2.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.3.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 

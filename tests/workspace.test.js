@@ -243,6 +243,67 @@ test('only an unambiguous live sidebar switch can establish a sidebar visit', wi
     assert.equal(workspace.notice(a, undefined, randomUUID()), false);
 });
 
+test('a resumed sidebar keeps its workspace through a long turn and a cold start', windows, t => {
+    const session = randomUUID();
+    const marker = 'thread_stream_view_activity_changed active=true conversationId=' + session + '\n';
+    const noise = 'background activity\n'.repeat(20000);
+    const { callbacks, workspace, first, viewed } = setup(t, { sidebar: marker + noise });
+    const locate = () => {
+        const owner = { ...workspace.current(), roots: [first] };
+        const old = { windowId: randomUUID(), roots: ['D:\\Old'], focused: true };
+        return routeFor([old, owner], session, 'D:\\Old', randomUUID());
+    };
+    assert.equal(locate().project, first);
+    // The original marker eventually falls outside even the initial scan limit.
+    for (let i = 0; i < 12; i++) callbacks.sidebar(noise);
+    assert.equal(locate().project, first);
+    callbacks.sidebar(noise.repeat(12));
+    assert.equal(locate().source, 'sidebar');
+    assert.equal(locate().project, first);
+    callbacks.sidebar(marker.replace('true', 'false'));
+    assert.equal(workspace.current().visibleSidebar, '');
+    assert.equal(locate().project, first);
+    callbacks.sidebar('Activating Codex extension\n');
+    assert.equal(locate().project, 'D:\\Old');
+    assert.deepEqual(viewed, []);
+});
+
+test('sidebar log splits, replacement and reactivation do not create false visits', windows, t => {
+    const a = randomUUID();
+    const b = randomUUID();
+    const marker = id => 'thread_stream_view_activity_changed active=true conversationId=' + id + '\n';
+    const { directory, workspace, viewed, callbacks } = setup(t, { sidebar: marker(a) });
+    const file = path.join(directory, 'openai.chatgpt', 'Codex.log');
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    callbacks.sidebar(marker(b).slice(0, -10));
+    assert.equal(workspace.current().sidebar, a);
+    callbacks.sidebar(marker(b).slice(-10));
+    assert.equal(workspace.current().sidebar, '');
+    assert.deepEqual(workspace.current().visibleConversations, [a, b].sort());
+    fs.writeFileSync(file, marker(a));
+    callbacks.sidebar('other records\n'.repeat(20));
+    assert.equal(workspace.current().visibleSidebar, a);
+    callbacks.sidebar('Activating Codex extension\n' + marker(b));
+    assert.equal(workspace.current().visibleSidebar, b);
+    t.mock.timers.tick(1600);
+    assert.deepEqual(viewed, []);
+    fs.renameSync(file, file + '.old');
+    callbacks.sidebar('new log\n');
+    assert.equal(workspace.current().sidebar, '');
+});
+
+test('an equal-length rewrite with a matching log suffix replaces old sidebar evidence', windows, t => {
+    const a = randomUUID();
+    const b = randomUUID();
+    const log = id => 'thread_stream_view_activity_changed active=true conversationId=' + id +
+        '\n' + 'same background records\n'.repeat(20);
+    const { directory, workspace, callbacks } = setup(t, { sidebar: log(a) });
+    assert.equal(workspace.current().visibleSidebar, a);
+    fs.writeFileSync(path.join(directory, 'openai.chatgpt', 'Codex.log'), log(b));
+    callbacks.sidebar('');
+    assert.equal(workspace.current().visibleSidebar, b);
+});
+
 test('workspace updates track focus and only identify verified Codex editor tabs', windows, t => {
     const { first, nested, callbacks, vscode, workspace, file, legacy, route } = setup(t);
     const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));

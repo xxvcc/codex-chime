@@ -61,7 +61,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
     let previousRoute;
     let disposed = false;
     const visiting = new Set();
-    const hint = observeSidebar(context, () => update('sidebar'));
+    const hint = observeSidebar(context, reset => update(reset ? 'sidebarReset' : 'sidebar'));
     let remote;
     let lastView;
     const dwell = new Map();
@@ -173,6 +173,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
         const before = lastView;
         const next = view(owner);
         lastView = next;
+        if (cause === 'sidebarReset' && !before?.editor) return cancelViewing();
         if (before && sameView(before, next)) return;
         cancelViewing();
         // Initial registration, SSH handshakes and heartbeats cannot establish a visit.

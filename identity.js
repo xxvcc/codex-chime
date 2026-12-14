@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -32,45 +33,97 @@ function titles(directory) {
 
 // Only use activity markers from this extension host's own log directory.
 // A window losing focus can emit active=false even though the tab stays open.
-function sidebarHint(text) {
-    const active = new Set();
-    let selected = '';
+function sidebarHint(text, state = { active: new Set(), selected: '' }) {
+    const { active } = state;
     for (const line of text.split('\n')) {
         if (line.includes('Activating Codex extension')) {
             active.clear();
-            selected = '';
+            state.selected = '';
         }
         if (!line.includes('thread_stream_view_activity_changed')) continue;
         const id = line.match(/\bconversationId=([a-f0-9-]{36})\b/i)?.[1]?.toLowerCase();
-        const state = line.match(/\bactive=(true|false)\b/)?.[1];
-        if (!state) continue;
-        if (state === 'false') {
+        const activity = line.match(/\bactive=(true|false)\b/)?.[1];
+        if (!activity) continue;
+        if (activity === 'false') {
             active.delete(id);
         } else if (uuid.test(id)) {
             active.add(id);
-            selected = id;
+            state.selected = id;
         } else {
-            selected = '';
+            state.selected = '';
             active.clear();
         }
     }
     // Preserve the conflict for card matching without choosing a sidebar route.
     if (active.size > 1) return { sidebar: '', visible: '', multiple: [...active].sort() };
     const visible = [...active][0] || '';
-    return { sidebar: visible || selected, visible };
+    return { sidebar: visible || state.selected, visible };
+}
+
+// A quiet sidebar may emit a single marker for the entire lifetime of a window.
+// Follow complete lines so ordinary log traffic cannot displace that marker.
+const sidebarScanLimit = 4 * 1024 * 1024;
+
+function sidebarBoundary(fd, end) {
+    const length = Math.min(256, end);
+    const bytes = Buffer.alloc(length);
+    const count = fs.readSync(fd, bytes, 0, length, end - length);
+    return createHash('sha256').update(bytes.subarray(0, count)).digest('hex');
+}
+
+function readSidebar(file, previous) {
+    let fd;
+    try {
+        fd = fs.openSync(file, 'r');
+        const { ino, birthtimeMs, size } = fs.fstatSync(fd);
+        // A truncate followed by a fast rewrite can keep both the inode and size.
+        const append = previous && previous.ino === ino && previous.birthtimeMs === birthtimeMs &&
+            size > previous.size && sidebarBoundary(fd, previous.offset) === previous.boundary;
+        const state = append ? previous.state : { active: new Set(), selected: '' };
+        let offset = append ? previous.offset : Math.max(0, size - sidebarScanLimit);
+        let skipPartial = append ? previous.skipPartial : offset > 0;
+        let reset = !append;
+        let hint = append ? previous.hint : { sidebar: '', visible: '' };
+        // Limit the initial lookback, but process every complete line in a burst of new records.
+        const buffer = Buffer.alloc(Math.min(size - offset, sidebarScanLimit));
+        while (offset < size) {
+            const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+            if (!count) return undefined;
+            const reachedEnd = offset + count === size;
+            const chunk = buffer.subarray(0, count);
+            const end = chunk.lastIndexOf(10) + 1;
+            if (!end) {
+                // Retry a split line on the next poll. Skip a single oversized line in chunks.
+                if (count < sidebarScanLimit) break;
+                skipPartial = true;
+                offset += count;
+                continue;
+            }
+            const first = skipPartial ? chunk.indexOf(10) + 1 : 0;
+            const text = chunk.toString('utf8', first, end);
+            hint = sidebarHint(text, state);
+            reset ||= text.includes('Activating Codex extension');
+            skipPartial = false;
+            offset += end;
+            if (reachedEnd) break;
+        }
+        return { ino, birthtimeMs, size, offset, skipPartial, boundary: sidebarBoundary(fd, offset), state, hint, reset };
+    } catch { return undefined; }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 function observeSidebar(context, changed) {
     if (!context.logUri?.fsPath) return () => ({});
     const file = path.join(path.dirname(context.logUri.fsPath), 'openai.chatgpt', 'Codex.log');
-    const read = () => sidebarHint(tail(file, 256 * 1024));
-    let current = read();
+    let cursor = readSidebar(file);
+    let current = cursor?.hint || {};
     const refresh = () => {
-        const next = read();
+        cursor = readSidebar(file, cursor);
+        const next = cursor?.hint || {};
         if (current.sidebar !== next.sidebar || current.visible !== next.visible ||
-            current.multiple?.join() !== next.multiple?.join()) {
+            current.multiple?.join() !== next.multiple?.join() || cursor?.reset) {
             current = next;
-            changed();
+            changed(cursor?.reset);
         }
     };
     fs.watchFile(file, { persistent: false, interval: 850 }, refresh);

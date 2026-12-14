@@ -8,7 +8,7 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 会话日志和 Codex 事件可能包含输入和回复。Chime 根据元数据和轮次记录判断任务来源、耗时和等待状态。**回复摘要默认关闭**。开启后，Chime 截取一小段回复用于完成卡片显示，摘要不写入提醒记录或实时任务快照。卡片、语音和悬浮窗可能透露项目名称及事件类型。Windows 审计策略可能记录进程命令行。
 
-为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。从本窗口扩展宿主的 `openai.chatgpt/Codex.log` 末尾最多读取 256 KiB，仅提取侧边栏会话标识和活动标记。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
+为识别会话，Chime 从 `CODEX_HOME/session_index.jsonl` 末尾最多 1 MiB 的内容中按会话 ID 查找标题。Chime 在本窗口扩展宿主的 `openai.chatgpt/Codex.log` 中识别侧边栏会话标识和活动标记。首次读取或日志不连续时，最多回看末尾 4 MiB，之后增量读取新记录，并核对读取位置附近的最多 256 字节。标题可能包含敏感信息。**同时朗读会话名称** 默认关闭。**演示模式** 暂停提醒并隐藏 Chime 界面的会话详情，本地状态与历史仍按原有规则保存。
 
 **智能已读** 默认开启，可在任务中心的提醒记录中关闭。叮咚根据当前窗口焦点、会话标识、提醒记录可见时长和会话日志中的用户交互更新本机已读标记。内置 SSH 监听通过当前连接传送续聊和答题的事件类型、时间、项目键、会话和轮次标识及请求标识摘要。消息和答案正文留在来源设备。
 
@@ -66,7 +66,7 @@ Codex Chime processes alerts locally without telemetry, remote push or cloud syn
 
 Logs and Codex events may contain user input and replies. Chime reads session metadata and turn records to determine origin, duration and pending status. **Reply summaries are off by default.** When enabled, a short excerpt appears on the completion card only. Chime excludes it from alert history and the live snapshot. Cards, speech and the floating panel can reveal project names and event types. Windows audit policies may log process arguments.
 
-Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It reads up to the last 256 KiB of the current extension host’s `openai.chatgpt/Codex.log` to extract sidebar session IDs and activity markers. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
+Chime looks up conversation titles by ID in the last 1 MiB of `CODEX_HOME/session_index.jsonl`. It extracts sidebar session IDs and activity markers from the current extension host’s `openai.chatgpt/Codex.log`. On startup or after a gap, Chime reads up to the last 4 MiB. It then reads new records and checks up to 256 bytes at the previous read position for continuity. Titles may contain sensitive information. **Include conversation titles in speech** is off by default. **Presentation mode** pauses alerts and hides conversation details in Chime while local state and history continue to follow their usual retention rules.
 
 **Auto-read** is on by default and can be turned off in Tasks under Alerts. Chime uses window focus, conversation identity, alert visibility time and user interactions in session logs to update local read markers. The built-in SSH monitor sends interaction types, timestamps, project keys, session and turn identifiers and request ID digests over the active connection. Messages and answer text stay on the source device.
 

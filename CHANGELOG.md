@@ -1,5 +1,15 @@
 # Codex Chime 更新日志
 
+## 1.5.3 · 2026-12-14
+
+- 修复在另一个项目窗口继续 Codex 会话后，长时间运行的任务和新提醒可能重新显示原项目名的问题。
+- 叮咚按窗口增量读取侧边栏活动标记，遇到日志替换、截断或 Codex 重新激活时重新识别会话。重新识别期间避免误触发智能已读。
+- 更新后，实时任务和新提醒使用新的识别逻辑。历史提醒保留当时记录的项目名。
+
+### English
+
+Fixed a problem where long-running tasks and new alerts could revert to the original project name after you resumed a conversation in another window. Chime now follows sidebar activity per window and resets its tracking when Codex restarts or the log is replaced or truncated. Rebuilding this state does not count as a conversation visit. Past alerts retain their recorded project names.
+
 ## 1.5.2 · 2026-12-14
 
 - 演示模式入口移至右上角 **更多（•••）**。默认手动退出，可选 15、30 或 60 分钟后自动退出。
