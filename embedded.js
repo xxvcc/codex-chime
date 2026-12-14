@@ -48,7 +48,7 @@ function bundle(options) {
     for (const name of ['worker.js', 'runtime.js', 'collector.js', 'storage.js', 'approvals.js', 'approval.py']) {
         add(name, 'remote/' + name);
     }
-    for (const name of ['session-monitor.js', 'hooks.js', 'node_modules/smol-toml/package.json',
+    for (const name of ['session-monitor.js', 'sources.js', 'hooks.js', 'node_modules/smol-toml/package.json',
         'node_modules/smol-toml/dist/index.cjs', 'node_modules/smol-toml/LICENSE']) add(name);
     files['package.json'] = JSON.stringify({ version: require('./package.json').version });
     return gzipSync(JSON.stringify({ files, options }));

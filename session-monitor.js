@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { sessionClient, sourceEnabled } = require('./sources');
 
 const day = 24 * 60 * 60 * 1000;
 const chunkSize = 256 * 1024;
@@ -341,7 +342,7 @@ function taskFrom(state) {
         ? tools.filter(tool => !tool.done && tool.probePolicy && state.approvals[tool.probePolicy]).map(tool => tool.id)
         : [];
     return {
-        file, threadId, turnId, cwd, startedAt, updatedAt,
+        file, threadId, turnId, cwd, startedAt, updatedAt, ...(state.client && { client: state.client }),
         running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
         remaining: waiting.reduce((count, q) => count + q.count - q.answers.size, 0),
         waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
@@ -497,7 +498,7 @@ function eventKey(event) {
     return createHash('sha256').update(JSON.stringify(key)).digest('base64');
 }
 
-function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {}, onEvents, onInteraction, onChange = () => {}, onError = () => {},
+function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = () => {}, onEvents, onInteraction, onChange = () => {}, onError = () => {},
     onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
@@ -518,6 +519,12 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     let sweepFailed = false;
     const unreadable = new Set();
     let queue = Promise.resolve();
+    // Keep advancing disabled cursors so re-enabling never replays their backlog.
+    // A watcher can also flush a pre-toggle record after the source is enabled.
+    const enabledSince = new Map();
+    function accepting(client, at) {
+        return sourceEnabled(sources, client) && at >= (enabledSince.get(client) ?? 0);
+    }
 
     async function update(file, initial, batch) {
         const threadId = path.basename(file).match(filename)?.[1];
@@ -588,8 +595,9 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                     state.seenCalls = new Set();
                     state.suspected = new Map();
                     state.interactive = !['exec', 'mcp'].includes(header.record.payload.source);
-                    state.vscode = header.record.payload.source === 'vscode';
-                    state.userControlled = (state.vscode || header.record.payload.source === 'cli') &&
+                    if (!remoteProject) state.client = sessionClient(header.record.payload);
+                    state.vscode = remoteProject ? header.record.payload.source === 'vscode' : state.client === 'vscode';
+                    state.userControlled = ['vscode', 'cli'].includes(header.record.payload.source) &&
                         header.record.payload.thread_source !== 'implement_todo';
                     if (remoteProject) {
                         state.remote = true;
@@ -620,6 +628,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
                         const at = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
                         if (!Number.isFinite(at) || at <= activated || at > Date.now()) return;
                     }
+                    if (!accepting(state.client, event.updatedAt)) return;
                     if (event.kind === 'disconnected') state.awaitingResponse = true;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
@@ -657,7 +666,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             if (disposed) return;
             interactionsSeen.add(key);
             if (interactionsSeen.size > 2048) interactionsSeen.delete(interactionsSeen.values().next().value);
-            onInteraction(interaction);
+            if (accepting(state.client, interaction.at)) onInteraction(interaction);
         }
     }
 
@@ -665,7 +674,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         const cutoff = Date.now() - day;
         const latest = new Map();
         for (const state of cursors.values()) {
-            if (remoteProject && unreadable.has(state.file)) continue;
+            if (!sourceEnabled(sources, state.client) || (remoteProject && unreadable.has(state.file))) continue;
             if (!state.turnId || !state.status || (remoteProject && !remoteProject(state.cwd))) continue;
             const previous = latest.get(state.threadId);
             if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
@@ -676,7 +685,11 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             (state.status === 'running' && state.lastActivity >= cutoff));
         if (current.length === lastSnapshot?.length && current.every((state, i) => state === lastSnapshot[i])) return;
         lastSnapshot = current;
-        const tasks = current.map(taskFrom).sort((a, b) => b.updatedAt - a.updatedAt);
+        const tasks = current.map(state => {
+            const task = taskFrom(state);
+            if (state.lastActivity < enabledSince.get(state.client)) task.restored = true;
+            return task;
+        }).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
         const visible = tasks.filter(task => task.status === 'running' || task.status === 'question' || ++recent <= 20);
         if (!disposed) onChange(visible, tasks);
@@ -792,7 +805,10 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         // overlap for records flushed just after we examined their file.
         if (!changed && !errorSeen) since = Math.max(started, scanStart - 2000);
         uncommitted.clear();
-        if (!disposed && onEvents) onEvents(batch.sort((a, b) => a.updatedAt - b.updatedAt));
+        if (!disposed && onEvents) {
+            const accepted = batch.filter(event => accepting(event.client, event.updatedAt));
+            onEvents(accepted.sort((a, b) => a.updatedAt - b.updatedAt));
+        }
     }
 
     function refresh(changed, initial = false) {
@@ -833,6 +849,13 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     timer.unref();
     return {
         ready: refresh(undefined, true),
+        setSources(next) {
+            for (const client of ['vscode', 'desktop', 'cli']) {
+                if (!sourceEnabled(sources, client) && sourceEnabled(next, client)) enabledSince.set(client, Date.now());
+            }
+            sources = next;
+            publish();
+        },
         checkpoint(pending) {
             let boundary = since;
             const scheduled = new Set(uncommitted);

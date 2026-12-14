@@ -214,6 +214,22 @@ output { font-size: 12px; min-width: 36px; text-align: right; font-variant-numer
 button.primary { background: var(--accent); color: var(--bg); font-weight: 600; }
 button.primary:hover { filter: brightness(1.08); }
 #diagnostics h2 { margin: 24px 0 14px; }
+[data-client]::before {
+    font: 1.08em/1 "Segoe MDL2 Assets"; vertical-align: -.12em; margin-right: .4em;
+}
+[data-client="vscode"]::before { content: "\E943" / ""; }
+[data-client="remote"]::before { content: "\E968" / ""; }
+[data-client="desktop"]::before { content: "\E7F4" / ""; }
+[data-client="cli"]::before { content: "\E756" / ""; }
+.sourceGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--line); gap: 1px; }
+.sourceOption {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 22px;
+    font-weight: 600; background: var(--surface); cursor: pointer;
+}
+.sourceOption:hover { background: var(--well); }
+.sourceOption [data-client]::before { color: var(--muted); font-size: 17px; margin-right: 10px; }
+.sourceOption:has(:checked) [data-client]::before { color: var(--accent); }
+#sourcesHint { margin-top: 9px; }
 .rule { padding: 18px 22px; justify-content: space-between; }
 .rule label { font-weight: 600; }
 .rule p { margin-top: 3px; }
@@ -316,7 +332,7 @@ summary:hover { color: var(--accent); }
     header { flex-wrap: wrap; }
     .controls { gap: 8px; }
     .event { grid-template-columns: 1fr auto auto; gap: 16px; padding: 18px; }
-    .strip, .rule, #liveTasks .liveTask { padding: 14px 18px; }
+    .strip, .rule, .sourceOption, #liveTasks .liveTask { padding: 14px 18px; }
     .themeHint { padding-inline: 18px; }
     .sound { grid-area: 2/1; }
     .level { grid-area: 2/2/3/4; min-width: 140px; }
@@ -347,7 +363,8 @@ summary:hover { color: var(--accent); }
     .toolbar, .event, .identity { gap: 8px; }
     .toolbar { margin-top: 16px; }
     .event { padding: 14px; row-gap: 14px; }
-    .strip, .rule { padding: 14px; gap: 8px; }
+    .sourceGrid { grid-template-columns: minmax(0, 1fr); }
+    .strip, .rule, .sourceOption { padding: 14px; gap: 8px; }
     .themeHint { padding-inline: 14px; }
     .eventChannels { padding: 10px; }
     .eventChannels label { flex-basis: 100%; }
@@ -401,7 +418,7 @@ summary:hover { color: var(--accent); }
     .level { grid-row: 3; max-width: 100%; }
     nav button { font-size: 12px; }
     .toolbar { flex-wrap: wrap; }
-    .strip, .rule { padding: 11px; }
+    .strip, .rule, .sourceOption { padding: 11px; }
     .themeHint { padding-inline: 11px; }
 }
 @media(prefers-reduced-motion: reduce) {

@@ -12,7 +12,8 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
         warnings.push({ target, severity: 'warning', title, detail });
     }
     const needsTrust = value => value === 'untrusted' || value === 'modified';
-    if (settings.monitor && remote) {
+    const remoteEnabled = settings.monitor && settings.sources?.remote !== false;
+    if (remoteEnabled && remote) {
         const status = remote.status;
         if (status === 'error' && remote.partial) {
             warn('remoteMonitor', tr('部分远程日志暂时无法读取', 'Some remote logs are unavailable'),
@@ -43,7 +44,7 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
             connection.bundledMissing
                 ? tr('扩展缺少必要的运行文件，请重新安装叮咚。', 'Required files are missing. Reinstall Codex Chime.')
                 : tr('找不到 Windows PowerShell，请检查系统组件。', 'Check your Windows PowerShell installation.'));
-    } else if (settings.monitor && monitor?.inboxError) {
+    } else if (remoteEnabled && monitor?.inboxError) {
         error('environment', 'inbox', tr('远程提醒记录异常', 'Remote alert storage error'),
             tr('部分远程提醒暂时无法核对。请检查本机叮咚数据目录的读取和写入权限。',
                 'Some remote alerts could not be verified. Check access to the local Chime data folder.'));
@@ -57,7 +58,7 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
                 tr('已配置的提醒脚本或音频缺失，请检查接入路径或补齐运行文件。', 'Check the configured player path or restore the missing runtime files.'));
         } else if (connection.needsUpdate) {
             warn('localHooks', tr('运行文件可更新', 'Runtime update available'),
-                tr('更新本机接入脚本，使其与当前扩展版本匹配。', 'Update the local scripts to match the current extension.'));
+                tr('请更新本机运行文件，使已接入的 Hook 和 notify 也按提醒来源开关工作。', 'Update the local runtime so existing hooks and notify follow your alert source settings.'));
         } else if (connection.issue) {
             warn('localHooks', tr('本机接入需要检查', 'Review local integration'), connection.issue);
         } else if (connection.approval && needsTrust(trust?.approval)) {
@@ -68,7 +69,7 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
                 tr('请在本机 Codex 的 /hooks 中核对 PreToolUse。', 'Review PreToolUse with /hooks in local Codex.'));
         }
     }
-    if (reloadPending || remote?.reloadPending) {
+    if (reloadPending || (remoteEnabled && remote?.reloadPending)) {
         warn('reloadNotice', tr('接入变更待生效', 'Reload pending'),
             tr('任务结束后重载当前窗口，使最新设置生效。', 'Reload this window after your tasks finish to apply changes.'));
     }

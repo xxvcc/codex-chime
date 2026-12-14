@@ -34,6 +34,7 @@
 !replay.js
 !chime-delivery.ps1
 !session-monitor.js
+!sources.js
 !log-service.js
 !live.js
 !diagnostics.js

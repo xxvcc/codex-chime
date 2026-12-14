@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { sessionPreferences } = require('./identity');
+const { clients, sourceSettings, sourceEnabled, receiptClient } = require('./sources');
 
 const coreSignals = { complete: 'TurnComplete', approval: 'PermissionRequest', question: 'Question' };
 const extraSignals = {
@@ -140,6 +141,7 @@ function loadSettings(directory) {
     }));
     const settings = {
         ...policies,
+        sources: sourceSettings(source.sources, existing),
         enabled: source.enabled !== false,
         muteUntil: Number.isSafeInteger(source.muteUntil) ? source.muteUntil : 0,
         ...soundProfile(source, existing ? source : null),
@@ -231,6 +233,7 @@ async function updateSettings(directory, edit) {
         edit(next);
         const { invalidProjectCount, ...current } = next;
         const stored = storedProfile(source, current, ['inheritTimeout', 'failureSound', 'invalidProjectCount']);
+        stored.sources = keepUnknown(source.sources, current.sources, clients);
         stored.sessions = storedSessions(source.sessions, current.sessions);
         next.sessions = sessionPreferences(current.sessions);
         const projects = new Map(Array.isArray(original) ? original.filter(validProject).map(p => [p.path, p]) : []);
@@ -263,7 +266,7 @@ function cachedReceipt(file, next) {
     } catch { /* A worker may still be writing a receipt or rotating history. */ }
 }
 
-function history(directory, references) {
+function history(directory, references, sources) {
     const file = path.join(directory, 'history.jsonl');
     if (!fs.existsSync(file)) return [];
     const entries = [];
@@ -274,10 +277,11 @@ function history(directory, references) {
     catch { names = new Set(); }
     for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-100)) {
         try {
-            const { at, event, project, reason, id, durationMs, channels, source, trigger } = JSON.parse(line);
+            const { at, event, project, reason, id, durationMs, channels, source, trigger, client } = JSON.parse(line);
             if (Object.hasOwn(signals, event) && Number.isFinite(at) && Math.abs(at) <= 8640000000000000) {
                 const item = { at, event, project, reason, durationMs, source };
                 if (['log', 'hook', 'notify', 'repeat', 'remote', 'card'].includes(trigger)) item.trigger = trigger;
+                let ref;
                 if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
                     item.id = id;
                     item.channels = { ...channels };
@@ -298,7 +302,7 @@ function history(directory, references) {
                     if (states.includes('error') || states.includes('unknown')) {
                         item.reason = states.includes('ok') ? 'partial' : 'error';
                     }
-                    const ref = names.has(id + '.ref') && cachedReceipt(path.join(folder, id + '.ref'), next);
+                    ref = names.has(id + '.ref') && cachedReceipt(path.join(folder, id + '.ref'), next);
                     if (ref) references?.set(id, ref);
                     item.canOpen = !!ref?.route?.session;
                     item.pending = !!ref?.waiting && item.reason !== 'resolved' && Date.now() - at < 86400000 &&
@@ -307,6 +311,9 @@ function history(directory, references) {
                         states.every(state => state === 'off' || state === 'skipped');
                     item.unread = !!ref && !item.cancelledBeforeDelivery && !names.has(id + '.read');
                 }
+                const origin = receiptClient({ client, trigger }, ref);
+                if (!sourceEnabled(sources, origin)) continue;
+                if (origin) item.client = origin;
                 entries.push(item);
             }
         } catch { /* A concurrent write can leave a partial last line. */ }
@@ -316,7 +323,7 @@ function history(directory, references) {
 }
 
 // After history rotation or a clear, outstanding prompts still belong in Tasks.
-function pendingEntries(directory, entries, references) {
+function pendingEntries(directory, entries, references, sources) {
     const folder = path.join(directory, 'receipts');
     if (!fs.existsSync(folder)) return entries;
     const tracked = entries.slice();
@@ -331,7 +338,9 @@ function pendingEntries(directory, entries, references) {
                 continue;
             }
             references.set(id, ref);
-            tracked.push({ id, at: ref.at, event: ref.kind, pending: true, unread: false });
+            const client = receiptClient(ref);
+            if (!sourceEnabled(sources, client)) continue;
+            tracked.push({ id, at: ref.at, event: ref.kind, pending: true, unread: false, ...(client && { client }) });
         } catch { /* Resolved between listing and reading. */ }
     }
     return tracked.sort((a, b) => b.at - a.at);

@@ -94,6 +94,30 @@ test('zero setup leaves TOML alone and the optional approval hook preserves anot
     assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
+test('client switches migrate separately from card delivery and survive concurrent window edits', async t => {
+    const dir = temp(t);
+    const file = path.join(dir, 'settings.json');
+    const fresh = { vscode: true, remote: true, desktop: false, cli: false };
+    assert.deepEqual(readSettings(dir).sources, fresh);
+    await updateSettings(dir, next => { next.desktop = true; });
+    assert.deepEqual(readSettings(dir).sources, fresh);
+
+    fs.writeFileSync(file, JSON.stringify({ desktop: true, sources: { future: false } }));
+    const original = { ...fresh, desktop: true, cli: true };
+    assert.deepEqual(readSettings(dir).sources, original);
+    await Promise.all([
+        updateSettings(dir, next => { next.sources.desktop = false; }),
+        updateSettings(dir, next => { next.sources.remote = false; })
+    ]);
+    const current = readSettings(dir);
+    assert.equal(current.desktop, true);
+    assert.deepEqual(current.sources, { ...fresh, remote: false, cli: true });
+    assert.equal(JSON.parse(fs.readFileSync(file)).sources.future, false);
+
+    fs.writeFileSync(file, '{}');
+    assert.deepEqual(readSettings(dir).sources, original);
+});
+
 test('older settings gain quiet defaults and survive edits from different windows', async t => {
     const home = temp(t);
     fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({

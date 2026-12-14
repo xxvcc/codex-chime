@@ -48,6 +48,53 @@ test('an SSH completion outside visible history retries spawn failure and reache
     assert.deepEqual(history(directory).map(item => [item.trigger, item.event, item.reason]), [['remote', 'complete', 'silent']]);
 });
 
+test('source switches cancel only the disabled pending log delivery and discard offline SSH batches', windows, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-switch-'));
+    const directory = path.join(home, 'codex-chime');
+    const folder = path.join(directory, 'remote');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.mkdirSync(sessions);
+    const sent = [];
+    t.mock.method(require('node:child_process'), 'execFile', (_program, _args, _options, done) => ({
+        stdin: { on() {}, end(text) { sent.push(JSON.parse(text).client); done(); } }
+    }));
+    const service = logService({ directory, extensionPath: __dirname, changed() {}, connection: () => ({ complete: true }) });
+    t.after(() => {
+        service.dispose();
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+    });
+    function sync(desktop, remote) {
+        const sources = { vscode: true, desktop, remote };
+        fs.writeFileSync(path.join(directory, 'settings.json'), JSON.stringify({ sources }));
+        return service.sync(true, false, sources);
+    }
+    const current = () => service.sync(true, false, { vscode: true, desktop: true, remote: true });
+    sync(true, true);
+    for (let i = 0; i < 80 && current().monitor.status !== 'waiting'; i++) await delay(25);
+    assert.equal(current().monitor.status, 'waiting');
+    for (const originator of ['codex_vscode', 'codex_work_desktop']) {
+        const id = randomUUID();
+        const timestamp = new Date().toISOString();
+        const logs = [
+            { type: 'session_meta', payload: { id, source: 'vscode', originator } },
+            { type: 'event_msg', payload: { type: 'task_started', turn_id: id } },
+            { type: 'event_msg', payload: { type: 'task_complete', turn_id: id } }
+        ];
+        fs.writeFileSync(path.join(sessions, 'rollout-test-' + id + '.jsonl'),
+            logs.map(line => JSON.stringify({ ...line, timestamp }) + '\n').join(''));
+    }
+    for (let i = 0; i < 100 && current().tasks.length < 2; i++) await delay(20);
+    assert.equal(current().tasks.length, 2);
+    assert.deepEqual(sync(false, false).tasks.map(task => task.client), ['vscode']);
+    const batch = path.join(folder, 'b'.repeat(64) + '.batch');
+    fs.writeFileSync(batch, JSON.stringify({ at: Date.now(), events: [{ kind: 'complete', remote: true, threadId }] }));
+    sync(true, true);
+    assert.equal(fs.existsSync(batch), false);
+    await delay(1450);
+    assert.deepEqual(sent, ['vscode']);
+});
+
 test('inbox recovery requires a successful scan after activation or re-enabling', windows, async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chime-inbox-health-'));
     const directory = path.join(home, 'codex-chime');

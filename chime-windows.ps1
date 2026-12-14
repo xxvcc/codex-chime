@@ -273,7 +273,11 @@ function New-ChimeCardView {
                 <Path Stroke="#073432" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                       Data="M3.5,7.4 V8.6 M5.75,5.5 V10.5 M8,4 V12 M10.25,6 V10 M12.5,7.4 V8.6"/>
             </Border>
-            <TextBlock FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" Text="Codex Chime"/>
+            <TextBlock DockPanel.Dock="Left" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" Text="Codex Chime"/>
+            <DockPanel Name="Client" Margin="10,0,4,0" VerticalAlignment="Center">
+                <TextBlock Name="ClientIcon" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <TextBlock Name="ClientLabel" FontSize="12" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
         </DockPanel>
         <StackPanel Name="Info" Grid.Row="1" Background="Transparent" Margin="0,6,0,0">
             <TextBlock Name="Heading" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Height="25"/>
@@ -303,7 +307,7 @@ function New-ChimeCardView {
 </Border>
 '@)
     $view = @{ Card = $card }
-    foreach ($name in 'Info','Clock','Dismiss','Heading','Project','Duration','Server','HostName','Summary','Open','Later') {
+    foreach ($name in 'Info','Clock','Client','ClientIcon','ClientLabel','Dismiss','Heading','Project','Duration','Server','HostName','Summary','Open','Later') {
         $view[$name] = $card.FindName($name)
     }
     $light = (Get-ChimeCardTheme $Job.cardTheme) -eq 'light'
@@ -314,6 +318,7 @@ function New-ChimeCardView {
     $muted = if ($light) { '#57667C' } else { '#AEB9CA' }
     $card.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$foreground)
     $view.Server.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$muted)
+    $view.Client.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$muted)
     $view.Clock.Foreground = $view.Dismiss.Foreground = $view.Duration.Foreground = $muted
     $view.Project.Foreground = $view.Summary.Foreground = $detail
     $view.Later.Background = if ($light) { '#F0F3F7' } else { '#333C49' }
@@ -324,6 +329,18 @@ function New-ChimeCardView {
     $card.Height = if ($Job.summary) { 188 } else { 148 }
     $view.Heading.Text = $Title
     $view.Clock.Text = (Get-Date).ToString('HH:mm')
+    # Keep the header short so long project and SSH labels retain the full row.
+    $client = switch ($Job.notice.client) {
+        'vscode' { @([char]0xE943, 'VS Code') }
+        'remote' { @([char]0xE839, 'SSH') }
+        'desktop' { @([char]0xE7F4, $(if ($Job.language -eq 'en') { 'Desktop' } else { '桌面版' })) }
+        'cli' { @([char]0xE756, 'CLI') }
+    }
+    if ($client -and $Job.notice.kind -ne 'allDone') {
+        $view.ClientIcon.Text = $client[0]
+        $view.ClientLabel.Text = $client[1]
+        $view.Client.ToolTip = $client[1]
+    } else { $view.Client.Visibility = 'Collapsed' }
     if ($Job.notice.kind -notin @('question','approval','timeout')) {
         $view.Duration.Text = Format-ChimeDuration $Job.durationMs $Job.language
     }
@@ -478,7 +495,7 @@ function Show-ChimeCard {
         $poll.Add_Tick({
             try { $slot = Read-ChimeJson $position.name } catch { return }
             if ($slot.id -ne $position.id) { $window.Close(); return }
-            if (Test-ChimePresentation) {
+            if (Test-ChimeOutputBlocked $Job.notice) {
                 if ($speech -and -not $speech.finished) {
                     try { $speech.synth.SpeakAsyncCancelAll() } catch { }
                 }
@@ -572,6 +589,8 @@ function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
 
 function Get-ChimeDeliveryBlock($Job, $Channels) {
     $notice = $Job.notice
+    $settings = Read-ChimePolicy
+    if (Test-ChimeSourceDisabled $settings $notice.client) { return 'disabled' }
     if ($notice.route.approvalProject) {
         $group = Get-ChimeApprovalProject $notice
         if (-not $group) { return 'resolved' }
@@ -584,7 +603,6 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
         } elseif (-not (Get-ChimeRemoteTask $notice.route)) { return 'expired' }
     } elseif ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
     if ($Job.settleSeconds -and (Test-ChimeProjectBusy $notice.chimeProject)) { return 'expired' }
-    $settings = Read-ChimePolicy
     if ($notice.route.approvalProject) {
         foreach ($item in $group.candidates) {
             if (Test-ChimeSessionMuted $settings $item.threadId $item.turnId) { return 'muted' }
@@ -673,7 +691,7 @@ function Invoke-ChimeWorker {
         return
     }
     if ($Job.ring -or $Job.voice) {
-        $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge)
+        $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge) $notice.client
         if ($ticket.status -eq 'merged') {
             Save-ChimeReceipt $Job @{ outcome = 'merged'; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
             return
@@ -726,7 +744,7 @@ function Invoke-ChimeWorker {
             }
         }
     }
-    if ($Job.voice -and (Test-ChimePresentation)) {
+    if ($Job.voice -and (Test-ChimeOutputBlocked $Job.notice)) {
         $Job.voice = $false
         $channels.voice = 'off'
     }
@@ -749,14 +767,14 @@ function Invoke-ChimeWorker {
     Save-ChimeReceipt $Job $channels
     $cardResult = $null
     if ($Job.desktop) {
-        if (Test-ChimePresentation) { $channels.desktop = 'off' }
+        if (Test-ChimeOutputBlocked $Job.notice) { $channels.desktop = 'off' }
         else {
             try { $cardResult = Show-ChimeCard $directory $title $projectName }
             catch { $channels.desktop = 'error' }
         }
     }
     while (-not (Complete-ChimeSpeech $speech $channels $Job $ticket)) {
-        if (Test-ChimePresentation) {
+        if (Test-ChimeOutputBlocked $Job.notice) {
             try { $speech.synth.SpeakAsyncCancelAll() } catch { }
         }
         Start-Sleep -Milliseconds 180
@@ -853,6 +871,7 @@ function Start-ChimeNotification {
         notice = @{
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             kind = $Kind
+            client = $delivery.client
             promptKind = if ($Repeat) { $Notification.kind } else { $null }
             activityAt = $Notification.activityAt
             cwd = $Notification.cwd

@@ -4,7 +4,7 @@ function Get-ChimeQueueTime {
 }
 
 function Enter-ChimePlayback {
-    param([string]$Kind, [string]$Directory, [bool]$Merge)
+    param([string]$Kind, [string]$Directory, [bool]$Merge, [string]$Client)
 
     $mergeWindow = 600
     $maxWait = 20000
@@ -14,7 +14,7 @@ function Enter-ChimePlayback {
     $group = 'single'
     if ($batch) {
         $project = $Directory.Replace('/', '\').TrimEnd('\').ToUpperInvariant()
-        $group = (Get-ChimeDigest $project).Substring(0, 20).Replace('/', '-')
+        $group = (Get-ChimeDigest ("$Client/" + $project)).Substring(0, 20).Replace('/', '-')
     }
 
     # Sort by arrival, giving questions and approvals a five-second head start.

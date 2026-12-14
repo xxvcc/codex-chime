@@ -21,6 +21,8 @@ test('waiting for a session, opting out and skipping optional hooks are normal s
     }
     assert.deepEqual(check({ remote: { status: 'error', reason: 'noWorkspace' } }), []);
     assert.deepEqual(check({ remote: { status: 'unsupported' } }), []);
+    assert.deepEqual(check({ settings: { monitor: true, sources: { remote: false } },
+        monitor: { inboxError: true }, remote: { status: 'offline', reloadPending: true } }), []);
     assert.deepEqual(check({ settings: { monitor: false }, monitor: { status: 'format' },
         remote: { status: 'offline' } }), []);
 });

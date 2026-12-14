@@ -106,6 +106,26 @@
     <p class="note" data-text="wav"></p>
   </section>
   <section id="rules" hidden>
+    <div class="toolbar"><h2 id="sourcesTitle" data-text="alertSources"></h2></div>
+    <div class="card sourceGrid" role="group" aria-labelledby="sourcesTitle" aria-describedby="sourcesHint">
+      <label class="sourceOption">
+        <span data-client="vscode" data-text="clientVscode"></span>
+        <span class="toggle"><input id="source-vscode" type="checkbox"><span></span></span>
+      </label>
+      <label class="sourceOption">
+        <span data-client="remote" data-text="clientRemote"></span>
+        <span class="toggle"><input id="source-remote" type="checkbox"><span></span></span>
+      </label>
+      <label class="sourceOption">
+        <span data-client="desktop" data-text="clientDesktop"></span>
+        <span class="toggle"><input id="source-desktop" type="checkbox"><span></span></span>
+      </label>
+      <label class="sourceOption">
+        <span data-client="cli" data-text="clientCli"></span>
+        <span class="toggle"><input id="source-cli" type="checkbox"><span></span></span>
+      </label>
+    </div>
+    <p class="note" id="sourcesHint" data-text="sourcesHint"></p>
     <div class="toolbar"><h2 data-text="allProjects"></h2></div>
     <div class="card">
       <div class="rule">

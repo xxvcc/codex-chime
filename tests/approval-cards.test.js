@@ -41,6 +41,14 @@ test('a matching card requires consecutive samples for the same window, turn and
     }
 });
 
+test('a desktop or CLI run in the same working directory never competes for an editor approval', () => {
+    const { owner, task } = fixture();
+    const other = ['desktop', 'cli'].map(client => ({ ...task, client, threadId: randomUUID() }));
+    assert.deepEqual(targets(other, [owner], false, true), []);
+    const [match] = targets([...other, { ...task, client: 'vscode' }], [owner], false, true);
+    assert.equal(match.task.threadId, task.threadId);
+});
+
 test('ambiguous tasks, different chats, inactive tools, restored tasks and existing hooks stay silent', () => {
     const { task, owner } = fixture();
     assert.deepEqual(targets([task], [owner], true), []);

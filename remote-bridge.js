@@ -71,7 +71,7 @@ function normalizeBatch(message, channel, at) {
         check(uuid.test(item.threadId) && uuid.test(item.turnId) && channel.roots.includes(item.projectKey));
         const project = 'ssh:' + sourceId + '/' + item.projectKey;
         return {
-            remote: true, sourceId, remoteSession: item.threadId, hostLabel: channel.host,
+            remote: true, client: 'remote', sourceId, remoteSession: item.threadId, hostLabel: channel.host,
             projectName: channel.names[channel.roots.indexOf(item.projectKey)], cwd: project,
             threadId: virtualId(sourceId, item.threadId), turnId: virtualId(sourceId, item.threadId, item.turnId),
             startedAt: localTime(item.startedAt), updatedAt: localTime(item.updatedAt) || at

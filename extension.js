@@ -18,6 +18,7 @@ const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'
 
 const { trackWorkspace, registrations } = require('./workspace');
 const { autoRead } = require('./auto-read');
+const { clients, receiptClient, sourceEnabled } = require('./sources');
 const { logService } = require('./log-service');
 const { shareTasks, floatingPanel } = require('./live');
 const { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles } = require('./diagnostics');
@@ -155,6 +156,7 @@ function activate(context) {
     const consumeCards = cardActions(directory, async action => {
         if (settings.presentation || Date.now() - action.at > 10000) return false;
         const ref = reference(directory, action.id);
+        if (!sourceEnabled(settings.sources, receiptClient(action, ref))) return false;
         const route = ref?.route || action.route;
         if (action.kind === 'open') return workspace.openTask(route, settings.sessions[route?.session]?.binding);
         if (action.kind !== 'fallback' || !settings.enabled || settings.mode === 'silent' ||
@@ -199,7 +201,7 @@ function activate(context) {
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) }
         });
         // A reconnect attempt is not a recovery. Keep the existing incident until the host answers.
-        if (settings.monitor && remote.state?.status === 'starting') {
+        if (settings.monitor && settings.sources.remote && remote.state?.status === 'starting') {
             const previous = issues.find(item => item.target === 'remoteMonitor' && item.severity === 'error' &&
                 item.key.startsWith(remote.state.host + '/'));
             if (previous) next.unshift(previous);
@@ -296,13 +298,13 @@ function activate(context) {
             panel?.webview.postMessage({ type: 'fault', message: status.tooltip, language: settings?.language });
             return;
         }
-        remote.sync(settings.monitor);
-        live = service.sync(settings.monitor, settings.events.allDone.enabled);
+        remote.sync(settings.monitor && settings.sources.remote);
+        live = service.sync(settings.monitor, settings.events.allDone.enabled, settings.sources);
         const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
         const references = new Map();
-        const entries = history(directory, references);
+        const entries = history(directory, references, settings.sources);
         reads.sync(settings, entries, references, readAction);
-        const tracked = pendingEntries(directory, entries, references);
+        const tracked = pendingEntries(directory, entries, references, settings.sources);
         snapshot = shared.sync(live, settings, tracked, references);
         if (settings.idleMinutes) service.checkIdle(snapshot, settings);
         floating.sync(live.leader && snapshot.floating && !settings.presentation);
@@ -333,7 +335,8 @@ function activate(context) {
         if (!offered && !panel && !busy && !issues.length && !muted && settings.enabled && settings.monitor &&
             vscode.window.state.focused && vscode.workspace.isTrusted && context.globalState) {
             const target = remote.state;
-            if (target ? target.supportsConsent && target.approval === 'off' : connection.optional) {
+            if (target ? settings.sources.remote && target.supportsConsent && target.approval === 'off'
+                : connection.optional && (settings.sources.vscode || settings.sources.desktop || settings.sources.cli)) {
                 offered = true;
                 void offerSetup(target?.host).catch(() => {});
             }
@@ -677,6 +680,10 @@ function activate(context) {
                     if (project) project[message.field] = message.value.trim().slice(0, 40);
                 });
             case 'policy':
+                if (message.field === 'sources') {
+                    if (!clients.includes(message.client) || typeof message.value !== 'boolean') return rejectEdit(message);
+                    return edit(next => { next.sources[message.client] = message.value; });
+                }
                 if (!validPolicy(message.field, message.value)) return rejectEdit(message);
                 if (message.field === 'presentation') {
                     return edit(next => setPresentation(next, message.value, message.minutes));
@@ -717,7 +724,7 @@ function activate(context) {
                 markRead(directory, message.id);
                 return refresh();
             case 'readAll':
-                for (const item of history(directory)) if (item.unread) markRead(directory, item.id);
+                for (const item of history(directory, undefined, settings.sources)) if (item.unread) markRead(directory, item.id);
                 return refresh();
             case 'task': return editTask(message.id, message.action);
             case 'backTask': return workspace.back();

@@ -49,7 +49,7 @@ Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和�
 | `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态、编辑器及侧边栏活动所对应的会话 ID。远端标签页列表使用按来源生成的虚拟会话 ID。正常退出时移除，下次启动时检查失效记录。 |
 | `live.json` | 窗口间共享的本机快照，包含监听状态、项目名和归属依据、会话标题或别名、任务和提醒标识、状态、待办计数、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。开启并行汇总时，另保存最近 40 次结束事件的会话和轮次组合摘要值及汇总计数，用于与原生提醒去重。 |
 | `float.json` | 显示器名称、窗口位置与偏移、置顶、折叠、透明度、筛选和分组等显示偏好。 |
-| `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、触发来源、事件类型、耗时和通道结果。 |
+| `history.jsonl` | 最近 100 条事件的标识、时间、项目显示名、名称来源、客户端类别（如可识别）、触发来源、事件类型、耗时和通道结果。 |
 | `receipts/` | 按事件保存通道结果、已读和处理状态。用于跳转或检查待处理事项的引用可含项目路径、窗口和宿主信息、会话 ID、轮次 ID、工具调用 ID。审批缺少调用 ID 时可保存工具名称的哈希值。历史清理后，未处理的请求另存为 `.pending`，只保留跟踪所需的事件类型、时间、会话和调用标识、工具名称哈希及项目路径。解决后或满 24 小时后，在下次检查时移除。 |
 | `recent-turns.txt`、`recent-prompts.txt`、`queue/` | 去重和排队用的哈希值、时间、临时标识与完成提醒汇总计数。 |
 
@@ -112,7 +112,7 @@ Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFIL
 | `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from Codex editors and sidebar activity. Remote tab lists use virtual session IDs derived from the source. Chime removes entries on normal exit and checks for stale entries at startup. |
 | `live.json` | Local snapshot shared across windows, including monitor state, project labels and sources, titles or aliases, task and notification IDs, status, pending counts, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. With parallel summaries enabled, it also stores up to 40 combined conversation and turn ID hashes and summary counts for deduplication with native notifications. |
 | `float.json` | Monitor name, window coordinates and offsets, pin, collapse, opacity, filtering and grouping preferences. |
-| `history.jsonl` | The latest 100 events with ID, time, project label, name source, trigger, event type, duration and channel results. |
+| `history.jsonl` | The latest 100 events with ID, time, project label, name source, client type when known, trigger, event type, duration and channel results. |
 | `receipts/` | Delivery results and read and resolution markers. References can contain project paths, window and host information, session IDs, turn IDs and tool call IDs. An approval without a call ID can include a hash of the tool name. When history is cleared or rotated, open requests keep a separate `.pending` record containing the event type, time, session and call identifiers, tool name hash and project path. The next check after resolution or 24 hours removes the record. |
 | `recent-turns.txt`, `recent-prompts.txt`, `queue/` | Hashes, timing data, temporary IDs and completion counts for deduplication, playback and grouping. |
 

@@ -29,6 +29,14 @@ try {
     if ((Get-ChimeDeliveryBlock $job @{}) -ne 'muted') { throw 'Mute was not refreshed before playing' }
     [IO.File]::WriteAllText($settingsPath, '{}')
 
+    [IO.File]::WriteAllText($settingsPath, '{"sources":{"desktop":false},"desktop":true}')
+    $job.notice.client = 'desktop'
+    if ((Get-ChimeDeliveryBlock $job @{}) -ne 'disabled' -or -not (Test-ChimeOutputBlocked $job.notice) -or
+        -not (Test-ChimeDelayMuted (Read-ChimePolicy) $job)) { throw 'Queued desktop alert ignored source filter' }
+    $job.notice.client = 'vscode'
+    if (Get-ChimeDeliveryBlock $job @{}) { throw 'Desktop source switch also disabled VS Code' }
+    [IO.File]::WriteAllText($settingsPath, '{}')
+
     # A completed tool during the approval grace period must cancel all output.
     $job.approvalDelay = 1
     $job.notice.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -63,12 +71,12 @@ try {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $timed = @{presentation=$true; presentationUntil=$now + 60000}
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $timed))
-    if (-not (Test-ChimePresentation) -or (Get-ChimeDeliveryBlock $job @{}) -ne 'quiet') {
+    if (-not (Test-ChimeOutputBlocked $job.notice) -or (Get-ChimeDeliveryBlock $job @{}) -ne 'quiet') {
         throw 'Active presentation timer must silence queued alerts, cards and speech'
     }
     $timed.presentationUntil = $now - 1
     [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $timed))
-    if ((Test-ChimePresentation) -or (Get-ChimeDeliveryBlock $job @{})) {
+    if ((Test-ChimeOutputBlocked $job.notice) -or (Get-ChimeDeliveryBlock $job @{})) {
         throw 'Expired timer must restore alert channels even with the presentation flag still set'
     }
     [IO.File]::WriteAllText($settingsPath, '{"awaySeconds":15}')
@@ -164,6 +172,17 @@ try {
     Update-ChimeBatch $b "$sandbox\other" -Join
     if ((Update-ChimeBatch $a $sandbox) -ne 0 -or (Update-ChimeBatch $b "$sandbox\other") -ne 2) {
         throw 'Global batch count mismatch'
+    }
+
+    $a.notice = @{client='vscode'}
+    $b.notice = @{client='desktop'}
+    foreach ($seconds in 5,0) {
+        $a.settleSeconds = $b.settleSeconds = $seconds
+        Update-ChimeBatch $a $sandbox -Join
+        Update-ChimeBatch $b $sandbox -Join
+        if ((Update-ChimeBatch $a $sandbox) -ne 1 -or (Update-ChimeBatch $b $sandbox) -ne 1) {
+            throw 'Completions from independent clients must not supersede one another'
+        }
     }
 
     $route = @{ id = ''; project = $sandbox; session = $session }
@@ -294,7 +313,7 @@ try {
         $file = Join-Path $chimeDirectory "receipts\$($worker.id)"
         Save-ChimeReceipt $worker @{sound='ok'}
         if ((Read-ChimeJson "receipts\$($worker.id).json").sound -ne 'ok') { throw 'Lost early receipt' }
-        [IO.File]::WriteAllText("$file.ref", '{"waiting":true,"kind":"approval"}')
+        [IO.File]::WriteAllText("$file.ref", '{"waiting":true,"kind":"approval","client":"desktop"}')
         $entry = @{id=$worker.id;event='approval';at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
         $history = Join-Path $chimeDirectory 'history.jsonl'
         $lines = @((ConvertTo-Json $entry -Compress))
@@ -305,6 +324,9 @@ try {
         Save-ChimeReceipt $worker @{sound='ok';desktop='ok'}
         if ([IO.File]::Exists("$file.json") -or -not [IO.File]::Exists("$file.pending")) {
             throw "Late receipt resurrected after $operation or pending approval disappeared"
+        }
+        if ((ConvertFrom-Json -InputObject ([IO.File]::ReadAllText("$file.pending"))).client -ne 'desktop') {
+            throw "Lost client when preserving pending receipt after $operation"
         }
     }
     & {
@@ -342,6 +364,28 @@ try {
     }
     & {
         Clear-ChimeHistory
+        # A project-level SSH approval uses FromCard alone and carries its source on the route.
+        $window = [guid]::NewGuid().ToString()
+        $key = [guid]::NewGuid().ToString()
+        $project = 'ssh:' + [guid]::NewGuid().ToString() + '/app'
+        $candidates = foreach ($n in 1,2) {
+            @{threadId=[guid]::NewGuid().ToString();turnId='turn';callId="call-$n"}
+        }
+        $group = @{approvalKey=$key;project=$project;candidates=$candidates}
+        $snapshot = @{owner=$PID;approvalProjects=@{$window=$group}}
+        [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
+        $route = @{approvalProject=$true;remote=$true;windowId=$window;project=$project;id='';focused=$false;activeSession=''}
+        $json = ConvertTo-Json @{tool_use_id=$key;route=$route;client='vscode'} -Compress
+        [IO.File]::WriteAllText($settingsPath, '{"enabled":false,"sources":{"remote":false}}')
+        & $player -Signal PermissionRequest -FromCard -EventJson $json
+        if ([IO.File]::Exists($history)) { throw 'Disabled SSH project card entered local history' }
+        [IO.File]::WriteAllText($settingsPath, '{"enabled":false,"sources":{"vscode":false}}')
+        & $player -Signal PermissionRequest -FromCard -EventJson $json
+        $remoteCard = Read-ChimeJson 'history.jsonl'
+        if ($remoteCard.client -ne 'remote' -or $remoteCard.reason -ne 'disabled') {
+            throw 'SSH project card must follow route origin'
+        }
+        Clear-ChimeHistory
         $sourceId = [guid]::NewGuid().ToString()
         $remoteId = [guid]::NewGuid().ToString()
         $turn = [guid]::NewGuid().ToString()
@@ -368,6 +412,9 @@ try {
         [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy -Depth 6))
         [IO.File]::WriteAllText($livePath, (ConvertTo-Json $snapshot -Depth 6))
         $json = ConvertTo-Json $entry -Depth 4 -Compress
+        [IO.File]::WriteAllText($settingsPath, '{"sources":{"remote":false},"enabled":false}')
+        & $player -Signal TurnComplete -FromRemote -EventJson $json
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy -Depth 6))
         & $player -Signal TurnComplete -FromRemote -EventJson $json
         & $player -Signal TurnComplete -FromRemote -EventJson $json
         $state.turnId = $entry.'turn-id' = [guid]::NewGuid().ToString()
@@ -388,7 +435,7 @@ try {
             throw 'Remote delivery, project matching, mute or duplicate handling failed'
         }
         $ref = Read-ChimeJson "receipts\$($events[2].id).ref"
-        if ($ref.route.sourceId -ne $sourceId -or $ref.approvalDelay -ne 2 -or
+        if ($ref.client -ne 'remote' -or $events[2].client -ne 'remote' -or $ref.route.sourceId -ne $sourceId -or $ref.approvalDelay -ne 2 -or
             -not (Test-ChimePending $ref 'approval')) { throw 'Lost remote approval state' }
         $queued = @{notice=$ref;ruleDirectory=$project}
         $state.online = $false
@@ -483,13 +530,14 @@ try {
                 'presentation' { $policy.presentation = $true }
                 'disabled' { $policy.enabled = $false }
                 'desktopOff' { $policy.desktop = $false }
+                'sourceOff' { $policy.sources = @{vscode=$false} }
                 'settingsGone' { [IO.File]::Delete($settingsPath); return }
             }
             [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy))
         }
         $originalHistory = [IO.File]::ReadAllText($history)
         $showAgain = @('approval','question','remote','noRepeat')
-        $skip = @('offline','unknown','resolved','done','muted','presentation','disabled','desktopOff','settingsGone','expired')
+        $skip = @('offline','unknown','resolved','done','muted','presentation','disabled','desktopOff','sourceOff','settingsGone','expired')
         foreach ($scenario in ($showAgain + $skip)) {
             $probe = @{now=[DateTime]::UtcNow;cards=0;reminders=0;waits=0;queued=0;released=0;sounds=0;voices=0}
             $repeat = if ($scenario -eq 'noRepeat') { 0 } else { 30 }
@@ -513,7 +561,7 @@ try {
                 [IO.File]::WriteAllLines($rollout, [string[]]$lines)
             }
             $queued = @{
-                id=$id;notice=@{kind=$kind;chimeProject=$sandbox;route=$route;session_id=$id;turn_id='turn';tool_use_id='prompt'}
+                id=$id;notice=@{kind=$kind;client='vscode';chimeProject=$sandbox;route=$route;session_id=$id;turn_id='turn';tool_use_id='prompt'}
                 ruleDirectory=$sandbox;label='Example';desktop=$true;voice=$true;ring=$true;voiceVolume=100;volume=100
                 delay=$repeat;repeatSeconds=$repeat
             }

@@ -43,7 +43,7 @@ const text = {
     settleSeconds: ['项目收尾', 'By project'],
     settleHint: ['等同一项目的任务全部结束，经过确认时间后提醒一次。', 'Notify once after all tasks in a project finish and the project stays quiet.'],
     batchSeconds: ['跨项目汇总', 'Across projects'],
-    batchHint: ['将此时段内不同项目的完成提醒合为一次。', 'Combine completions across projects during the selected period.'],
+    batchHint: ['同一来源的多个项目在这段时间内完成时，合并提醒一次。', 'Combine completions across projects within each source during this period.'],
     approvalDelay: ['审批复核延迟', 'Approval recheck delay'],
     approvalDelayHint: ['审批请求可能自动处理。稍后复核，已处理就跳过提醒。', 'Allow time for automatic review. Skip alerts for resolved requests.'],
     idleMinutes: ['长时间无新记录', 'No recent activity'],
@@ -218,6 +218,13 @@ const text = {
     globalHint: ['添加项目后可单独设置显示名、朗读名和声音。其余项目使用全局默认设置。', 'Add a project to customize its display name, spoken name and sounds. Other projects use global defaults.'],
     projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。“全部任务完成”可在全局默认中设置。', 'Settings apply to this folder and its subfolders. Nested projects use their own settings. Set “All tasks done” under Global defaults.'],
     wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
+    alertSources: ['提醒来源', 'Alert sources'],
+    clientVscode: ['VS Code 本地', 'Local VS Code'],
+    clientRemote: ['Remote-SSH', 'Remote-SSH'],
+    clientDesktop: ['Codex 桌面版', 'Codex Desktop'],
+    clientCli: ['Codex CLI', 'Codex CLI'],
+    sourcesHint: ['关闭来源后，叮咚会隐藏该来源的任务并停止提醒。跨端续聊按最初创建会话的客户端归类。', 'Turning a source off hides its tasks and stops its alerts. Sessions are grouped by the client that created them.'],
+    remoteSourceOff: ['远程提醒已关闭，可在「智能提醒」的「提醒来源」中开启 Remote-SSH。', 'Remote alerts are off. Enable Remote-SSH under Rules → Alert sources.'],
     allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
     mode: ['提醒模式', 'Alert mode'],
     normalMode: ['标准', 'Normal'],
@@ -238,7 +245,7 @@ const text = {
     quietHint: ['设置起止时间可暂停全部提醒。清空任一时间或设为相同时间即可关闭。', 'Pause all alerts during this period. Clear either time or set both to the same time to disable.'],
     overnight: ['次日结束', 'Ends the next day'],
     mergeComplete: ['合并完成提醒', 'Group completion alerts'],
-    mergeHint: ['短时间内完成多项任务时合并提醒。', 'Group alerts when several tasks finish close together.'],
+    mergeHint: ['合并同一来源、同一项目短时间内的完成提醒。', 'Group nearby completions from the same project and source.'],
     focusQuiet: ['前台免打扰', 'Quiet while focused'],
     focusHint: ['查看对应会话时暂停完成提醒。', 'Skip completion alerts while viewing their conversation.'],
     focusWait: ['同时暂停审批和回复提醒', 'Also silence approvals and questions'],
@@ -439,6 +446,7 @@ const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
     'monitor', 'flash', 'floating', 'autoRead', 'speakTitle'];
 const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 15, 30] };
+const clientNames = { vscode: 'clientVscode', remote: 'clientRemote', desktop: 'clientDesktop', cli: 'clientCli' };
 const sources = {
     workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession', editor: 'sourceEditor',
     sidebar: 'sourceSidebar', ambiguous: 'sourceAmbiguous', manual: 'sourceManual'
@@ -672,6 +680,7 @@ function updateSounds(settings, scope) {
 
 function updateRules(settings, diagnostics) {
     for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor' || key === 'autoRead');
+    for (const client of Object.keys(clientNames)) byId('source-' + client).checked = settings.sources?.[client] !== false;
     byId('focusWaitRule').hidden = !settings.focusQuiet;
     const mode = settings.mode || 'normal';
     byId('mode').value = mode;
@@ -801,6 +810,13 @@ function liveSummary(tasks, counts) {
     return t('running') + ' ' + running + ' · ' + t('waiting') + ' ' + pending;
 }
 
+function setSourceLine(line, client, details) {
+    const name = Object.hasOwn(clientNames, client) && t(clientNames[client]);
+    if (name) line.dataset.client = client;
+    else delete line.dataset.client;
+    line.textContent = [name, ...details].filter(Boolean).join(' · ');
+}
+
 function createTaskRow(id) {
     const row = element('div', 'liveRow', '');
     row.dataset.id = id;
@@ -827,8 +843,8 @@ function updateTaskRow(row, task, grouped) {
     const source = sources[task.source];
     info.firstElementChild.textContent = (task.pinned ? '★ ' : '') + name;
     const host = task.hostLabel;
-    info.lastElementChild.textContent = [!grouped && task.title && project, !grouped && host,
-        !host && source && t(source), task.muted && t('sessionMuted')].filter(Boolean).join(' · ');
+    setSourceLine(info.lastElementChild, task.client, [!grouped && task.title && project, !grouped && host,
+        !host && source && t(source), task.muted && t('sessionMuted')]);
     if (task.stale && task.lastActivity && !task.offline && !requests(task)) {
         const ago = element('span', 'elapsed', '');
         ago.dataset.start = task.lastActivity;
@@ -1038,11 +1054,14 @@ function historyRow(entry, time, result, task = false) {
     info.className = 'entryInfo';
     info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', eventName(entry.event)));
     const source = sources[entry.source];
-    const details = [time, triggerLabel(entry), source && t(source)];
+    const remote = entry.client === 'remote' && (entry.trigger || entry.source) === 'remote';
+    const details = [time, !remote && triggerLabel(entry), source && t(source)];
     if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
         details.push((entry.durationMs / 1000).toFixed(1) + ' ' + t('seconds'));
     }
-    info.append(element('small', '', details.filter(Boolean).join(' · ')));
+    const line = element('small', '', '');
+    setSourceLine(line, entry.client, details);
+    info.append(line);
     let reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
     if (result === 'processing') reason = t(entry.reviewing ? 'reviewing' : 'processing');
     if (entry.reason === 'error' && Object.values(entry.channels || {}).includes('unknown')) reason = t('channelUnknown');
@@ -1255,8 +1274,15 @@ function renderRemote(remote, issue) {
 
 function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, monitor, settings, issues = [], focusIssue }) {
     const byTarget = new Map(issues.map(item => [item.target, item]));
-    renderRemote(remote, byTarget.get('remoteMonitor'));
-    byId('reloadNotice').hidden = !connection.reloadPending && !remote?.reloadPending;
+    const remoteOff = settings.sources?.remote === false;
+    if (remoteOff && remote) {
+        renderRemote({ host: remote.host, status: 'off' });
+        byId('remoteHint').textContent = t('remoteSourceOff');
+        byId('remoteResult').textContent = '';
+    } else {
+        renderRemote(remote, byTarget.get('remoteMonitor'));
+    }
+    byId('reloadNotice').hidden = !connection.reloadPending && (remoteOff || !remote?.reloadPending);
     const monitorStatus = byId('monitorStatus');
     const status = monitor?.status || 'starting';
     monitorStatus.textContent = t(monitorLabels[status]);
@@ -1465,13 +1491,15 @@ window.addEventListener('message', ({ data }) => {
     byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !issue);
     const host = byId('host');
     host.hidden = !data.remote || tab === 'check' || issue?.target === 'remoteMonitor' || issue?.target === 'remoteHooks';
+    const remoteOff = settings.sources?.remote === false;
     if (data.remote) {
-        host.textContent = [data.remote.host || 'Remote-SSH', t(remoteLabels[data.remote.status] || 'remoteMissing')].join(' · ');
+        const status = remoteOff ? 'off' : data.remote.status;
+        host.textContent = [data.remote.host || 'Remote-SSH', t(remoteLabels[status] || 'remoteMissing')].join(' · ');
         host.title = t('check') + ' · ' + host.textContent;
     }
     const setupApproval = data.remote ? data.remote.approval === 'off' || needsTrust(data.remote.approvalTrust) || data.remote.reloadPending
         : data.connection.optional || needsTrust(data.trust?.approval) || data.connection.reloadPending;
-    byId('setupApproval').hidden = !setupApproval;
+    byId('setupApproval').hidden = !setupApproval || (data.remote ? remoteOff : ['vscode', 'desktop', 'cli'].every(client => settings.sources?.[client] === false));
     byId('mute').value = '';
     byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
     if (tab === 'sounds' || pendingEdits.size) updateSounds(settings, scope);
@@ -1560,6 +1588,10 @@ for (const field of [...switches, ...Object.keys(timings), 'language', 'minSecon
         if (field.startsWith('voice') && field !== 'voice') pendingEdits.set(field, value);
         send('policy', { field, value });
     };
+}
+for (const client of Object.keys(clientNames)) {
+    const control = byId('source-' + client);
+    control.onchange = () => send('policy', { field: 'sources', client, value: control.checked });
 }
 byId('mute').onchange = event => send('mute', { minutes: Number(event.target.value) });
 byId('enabled').onchange = event => send('enabled', { value: event.target.checked });

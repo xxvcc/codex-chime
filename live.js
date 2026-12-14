@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { registrations, routeFor, remoteRoute } = require('./workspace');
 const { titles } = require('./identity');
+const { receiptClient, sourceEnabled } = require('./sources');
 const { createHash } = require('node:crypto');
 
 function projectRule(settings, root, cwd) {
@@ -48,9 +49,11 @@ function snapshot(directory, live, settings, entries, references) {
     }
     for (const item of live.tasks) {
         const { threadId, startedAt, updatedAt, status } = item;
+        const client = item.remote ? 'remote' : item.client;
+        if (!sourceEnabled(settings.sources, client)) continue;
         const route = item.remote ? remoteRoute(owners, item, threadId)
             : routeFor(owners, threadId, item.cwd, threadId, settings.sessions?.[threadId]?.binding);
-        rows.set(threadId, { id: threadId, startedAt, updatedAt, status, unread: false });
+        rows.set(threadId, { id: threadId, startedAt, updatedAt, status, unread: false, ...(client && { client }) });
         routes[threadId] = route;
         byThread.set(threadId, item);
         requests.set(threadId, new Map((item.questionIds || []).map(key => ['question/' + key, item.waitingSince || startedAt])));
@@ -92,6 +95,8 @@ function snapshot(directory, live, settings, entries, references) {
         if (!ref?.route || entry.reason === 'resolved') continue;
         const thread = ref.route.session || entry.id;
         const current = byThread.get(thread);
+        const client = rows.get(thread)?.client || receiptClient(entry, ref);
+        if (!sourceEnabled(settings.sources, client)) continue;
         if (ref.route.approvalCard && (current?.approvalCardId !== ref.tool_use_id || review.has(thread))) continue;
         const sameTurn = current && ref.turn_id === current.turnId;
         if (ref.route.remote && !current?.remote) continue;
@@ -123,7 +128,7 @@ function snapshot(directory, live, settings, entries, references) {
         delete routes[thread];
         routes[id] = { ...route, id };
         rows.set(thread, {
-            id, status, project: entry.project, unread: entry.unread,
+            id, status, project: entry.project, unread: entry.unread, ...(client && { client }),
             startedAt: prior?.startedAt || entry.at, updatedAt: completion ? current.updatedAt : entry.at
         });
     }
@@ -185,7 +190,10 @@ function shareTasks(directory) {
                 try {
                     const latest = JSON.parse(fs.readFileSync(file, 'utf8'));
                     process.kill(latest.owner, 0);
-                    if (Array.isArray(latest.tasks) && latest.monitor && latest.routes) return latest;
+                    if (Array.isArray(latest.tasks) && latest.monitor && latest.routes) {
+                        latest.tasks = latest.tasks.filter(row => sourceEnabled(settings?.sources, row.client));
+                        return latest;
+                    }
                 } catch { /* Waiting for the elected host to publish. */ }
                 return { monitor: live.monitor, tasks: [], routes: {} };
             }

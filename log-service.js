@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createMonitor } = require('./session-monitor');
 const { signals, readSettings } = require('./settings');
+const { clients, sourceEnabled } = require('./sources');
 const { registrations, routeFor, remoteRoute } = require('./workspace');
 const { remoteInbox } = require('./remote-inbox');
 const { watchCards } = require('./approval-cards');
@@ -95,6 +96,9 @@ async function dispatch(options, event, accept) {
     if ((event.terminal || event.kind === 'question' || event.kind === 'complete' ||
         event.kind === 'approval' && callId) && alreadyHandled(directory, event)) return;
     const settings = readSettings(directory);
+    const client = event.projectCard ? (event.projectCard.sourceId ? 'remote' : 'vscode')
+        : event.remote ? 'remote' : event.client;
+    if (!sourceEnabled(settings.sources, client)) return;
     const prefs = settings.sessions[threadId];
     const owners = registrations(directory);
     if (event.projectCard) {
@@ -108,7 +112,7 @@ async function dispatch(options, event, accept) {
         const route = { id: '', project, windowId, host: owner.host, focused: !!owner.focused,
             activeSession: owner.activeSession || '', source: 'project', approvalProject: true,
             remote: !!sourceId, sourceId, remoteLabel, hostLabel: owner.hostLabel };
-        return play(options, 'approval', { cwd: project, tool_use_id: approvalKey, route }, ['-FromCard']);
+        return play(options, 'approval', { client, cwd: project, tool_use_id: approvalKey, route }, ['-FromCard']);
     }
     const route = event.remote ? remoteRoute(owners, event, '')
         : routeFor(owners, threadId, cwd, '', prefs?.binding);
@@ -126,6 +130,7 @@ async function dispatch(options, event, accept) {
         session_id: threadId, turn_id: turnId, tool_use_id: callId,
         tool_name: event.toolName, hook_event_name: kind === 'approval' ? 'PermissionRequest' : 'PreToolUse', cwd, route
     };
+    payload.client = client;
     if (event.remote) {
         const label = [profile.displayName || event.projectName, event.hostLabel].filter(Boolean).join(' · ');
         Object.assign(route, { label, remoteLabel: label, turnId });
@@ -172,7 +177,8 @@ function logService(options) {
     let lastEvent = null;
     let tasks = [];
     let enabled = false;
-    const timers = new Set();
+    let sources;
+    const timers = new Map();
     const reported = new Map();
     let groups = completionGroups();
     let summarize = false;
@@ -207,13 +213,14 @@ function logService(options) {
 
     function poll(approvalDelay) {
         if (!leader) return;
-        const result = inbox.scan(enabled);
+        const remoteEnabled = enabled && sourceEnabled(sources, 'remote');
+        const result = inbox.scan(remoteEnabled);
         remoteTasks = result.tasks;
         checks = result.checks;
         draining = result.draining;
         // An unscanned inbox must not clear a snoozed incident on window reload.
         const previousError = inboxError;
-        inboxError = enabled ? result.error ?? null : undefined;
+        inboxError = remoteEnabled ? result.error ?? null : undefined;
         if (enabled) cards.poll(approvalDelay);
         if (!result.changed && !result.events.length && previousError === inboxError) return;
         const planned = plan(result.events);
@@ -222,6 +229,8 @@ function logService(options) {
     }
 
     function schedule(event, current, leased = false) {
+        // A refresh between planning and scheduling can change the source switches.
+        if (!sourceEnabled(sources, event.remote ? 'remote' : event.client)) return;
         // Give an existing native handler first choice of workspace and summary.
         const delay = !event.remote && !event.card && connection()[event.kind] ? 1300 : 0;
         if (!event.remote) pending.add(event);
@@ -243,7 +252,7 @@ function logService(options) {
                 if (current === monitor) options.onDeliveryError?.();
             });
         }, delay);
-        timers.add(timer);
+        timers.set(timer, event);
     }
 
     function update(value) {
@@ -257,7 +266,7 @@ function logService(options) {
         status = 'starting';
         let dirty = false;
         const current = createMonitor({
-            resume,
+            resume, sources,
             sessionsDir: path.join(path.dirname(directory), 'sessions'),
             includeSummary: options.includeSummary,
             includeFailures: true,
@@ -304,7 +313,7 @@ function logService(options) {
         const previous = monitor;
         monitor = undefined;
         previous?.dispose();
-        for (const timer of timers) clearTimeout(timer);
+        for (const timer of timers.keys()) clearTimeout(timer);
         timers.clear();
         pending.clear();
         if (leader) publish(null);
@@ -319,6 +328,33 @@ function logService(options) {
         draining = undefined;
     }
 
+    function syncSources(next) {
+        const toggled = clients.filter(client => sourceEnabled(sources, client) !== sourceEnabled(next, client));
+        if (!toggled.length) return;
+        sources = { ...next };
+        monitor?.setSources(sources);
+        if (toggled.includes('remote')) {
+            remoteTasks = [];
+            checks = [];
+            draining = undefined;
+            inboxError = undefined;
+            // Discard disabled batches even when toggling back before the next poll.
+            if (leader) {
+                try { inbox.scan(false); }
+                catch { inboxError = 'state'; }
+            }
+        }
+        if (!toggled.some(client => !sourceEnabled(sources, client))) return;
+        groups.excludeDisabled(sources);
+        for (const [timer, event] of timers) {
+            if (sourceEnabled(sources, event.remote ? 'remote' : event.client)) continue;
+            clearTimeout(timer);
+            timers.delete(timer);
+            pending.delete(event);
+        }
+        if (monitor) publish(monitor.checkpoint(pending));
+    }
+
     const release = elect(directory, (resume, send) => {
         leader = true;
         publish = send;
@@ -327,8 +363,9 @@ function logService(options) {
     });
     return {
         poll,
-        sync(value, allDone = false) {
+        sync(value, allDone = false, nextSources) {
             enabled = value;
+            syncSources(nextSources);
             if (summarize && !allDone) groups = completionGroups();
             summarize = allDone;
             if (enabled) start();

@@ -268,6 +268,47 @@ try {
     Write-Record 'session_meta' @{id=$childId;thread_source='subagent';parent_thread_id=$session}
     Assert-Event 'Question' @{session_id=$childId;turn_id='child';tool_use_id='id'} 'child'
 
+    # A native event's caller-supplied client must never override the validated session header.
+    & {
+        $id = [guid]::NewGuid().ToString()
+        $sessionPath = Join-Path $sandbox "sessions\rollout-source-$id.jsonl"
+        Write-Record 'session_meta' @{id=$id;source='vscode';thread_source='user';originator='codex_work_desktop'}
+        Write-Record 'event_msg' @{type='task_started';turn_id='origin'}
+        Write-Record 'event_msg' @{type='task_complete';turn_id='origin';duration_ms=5500}
+        $native = @{type='agent-turn-complete';'thread-id'=$id;'turn-id'='origin';client='vscode'}
+        $hook = @{session_id=$id;turn_id='origin';tool_use_id='approval';client='vscode'}
+        $policy = @{enabled=$false;sources=@{desktop=$false;cli=$false;vscode=$true}}
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $policy), $encoding)
+        $original = [IO.File]::ReadAllText($history)
+        & $scriptPath -Signal TurnComplete -EventJson (ConvertTo-Json $native)
+        & $scriptPath -Signal PermissionRequest -EventJson (ConvertTo-Json $hook)
+        $hook.hook_event_name = 'PreToolUse'
+        & $scriptPath -Signal PermissionRequest -EventJson (ConvertTo-Json $hook)
+        $hook.client = 'desktop'
+        $hook.kind = 'question'
+        & $scriptPath -Signal Repeat -EventJson (ConvertTo-Json $hook)
+        $native.route = @{id='';session=$id;project=$sandbox}
+        $native.client = 'cli'
+        foreach ($name in 'Failed','AllDone','Stalled','Cancelled','Started','Disconnected','Quota','Recovered') {
+            & $scriptPath -Signal $name -FromLog -EventJson (ConvertTo-Json $native)
+        }
+        if ([IO.File]::ReadAllText($history) -cne $original) { throw 'Excluded source entered history' }
+        [IO.File]::WriteAllText($settingsPath, (ConvertTo-Json $settingsData), $encoding)
+        Assert-Event 'TurnComplete' $native 'disabled'
+        Assert-Event 'PermissionRequest' $hook 'disabled'
+        $recent = Get-Content -LiteralPath $history -Tail 2 -Encoding UTF8 | ConvertFrom-Json
+        if ($recent[0].client -ne 'desktop' -or $recent[1].client -ne 'desktop') {
+            throw 'Missing native origin on legacy policy'
+        }
+        if (-not (Test-ChimeSourceDisabled $null 'desktop') -or -not (Test-ChimeSourceDisabled $null 'cli') -or
+            (Test-ChimeSourceDisabled $null 'vscode') -or (Test-ChimeSourceDisabled $null 'remote') -or
+            (Get-ChimeSessionClient @{source='vscode';originator='future_client'}) -or
+            (Get-ChimeSessionClient @{source='vscode'}) -ne 'vscode' -or
+            (Get-ChimeSessionClient @{source='vscode';originator='codex_vscode'}) -ne 'vscode' -or
+            (Get-ChimeSessionClient @{source='exec'}) -ne 'cli' -or
+            (Get-ChimeSessionClient @{source='cli'}) -ne 'cli') { throw 'Session source defaults differ' }
+    }
+
     # Late asynchronous hooks must not affect other sessions or leak message data.
     $sibling = [guid]::NewGuid().ToString()
     $sessionPath = Join-Path $sandbox "sessions\rollout-test-$sibling.jsonl"

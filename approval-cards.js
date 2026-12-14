@@ -26,6 +26,8 @@ function targets(tasks, owners, localHook, allowProject = false) {
     const byWindow = new Map(owners.map(owner => [owner.windowId, owner]));
     for (const task of tasks) {
         if (!task.running || (task.remote ? !task.online : localHook)) continue;
+        // A desktop or terminal turn can share the same project as a VS Code card.
+        if (!task.remote && task.client && task.client !== 'vscode') continue;
         const route = task.remote ? remoteRoute(owners, task, '') : routeFor(owners, task.threadId, task.cwd, '');
         const owner = byWindow.get(route.windowId);
         if (route.ambiguous) {

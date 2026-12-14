@@ -396,6 +396,8 @@ test('remote approval review, completion mute and offline status remain separate
     settings.approvalDelay = 3;
     const view = () => snapshot(dir, data, settings, [], new Map()).tasks[0];
     const result = view();
+    assert.equal(result.client, 'remote');
+    assert.equal(data.events[0].client, 'remote');
     assert.equal(result.reviewing, 1);
     assert.equal(result.pendingCount, 0);
     const task = data.tasks[0];

@@ -1,10 +1,16 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.6.0/codex-chime-1.6.0.vsix) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.6.1/codex-chime-1.6.1.vsix) · [隐私说明](PRIVACY.md)
 
 **Codex 主任务完成响一声，等你回复响两声。** 多个项目同时运行时，在 VS Code 的任务中心查看哪个会话需要你，点击任务名称就能返回。还可以按项目设置铃声、语音播报和桌面卡片。
 
-## 1.6.0 · 桌面卡片、会话恢复与远程提醒
+## 1.6.1 · 选择哪些客户端可以提醒你
+
+打开 **智能提醒 → 提醒来源**，单独开关 **VS Code 本地**、**Remote-SSH**、**Codex 桌面版** 和 **Codex CLI**。全新安装默认只开启前两项。已有设置的用户升级后保留原来的提醒范围。如果只想收到编辑器里的提醒，关闭桌面版和 CLI 即可。
+
+**桌面通知** 控制 Windows 卡片。你可以关闭 **Codex 桌面版** 这个来源，继续接收 VS Code 的卡片。任务中心和单个任务的卡片会标出来源。
+
+关闭来源后，对应任务会从任务中心和完成汇总中移除，铃声、语音和催办也会停止。重新开启后可以查看保留的记录。本地跨端续聊按创建会话的客户端归类，远端项目统一归入 Remote-SSH。早期记录缺少客户端信息时沿用原有显示方式。
 
 **从桌面卡片返回会话。** 深色卡片显示任务状态、项目和远程主机。点击 **打开会话** 查看对应任务。暂时没空处理提问或审批时，点 **稍后提醒**，叮咚会在 5 分钟后核对请求，仍待处理才再次显示卡片。
 
@@ -26,11 +32,11 @@
 
 适用于 Windows 10 或 11、Windows PowerShell 5.1、VS Code 1.95 及以上版本。语音播报使用 Windows 本地语音包。
 
-1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.6.0.vsix`。按 VS Code 提示重新加载窗口。
+1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.6.1.vsix`。按 VS Code 提示重新加载窗口。
 2. 打开受信任的项目，点击状态栏 **Chime → 接入检查**。确认 **自动监听会话日志** 已开启，Codex 正在写入会话日志。
 3. 用 **运行环境 → 完整测试** 检查铃声、语音和卡片，再让 Codex 执行一次任务，确认实际提醒。
 
-**升级到 1.6.0** 时，在 Windows 更新扩展，按提示重载本机及 SSH 窗口。打开 **接入检查**，按提示更新运行文件、核对 Hook 信任。可沿用已有音效、项目设置及 1.5.4 的远端审批脚本。若曾安装 `codex-chime-local.codex-chime`，先卸载该旧扩展，保留 Chime 数据目录。
+**升级到 1.6.1** 时，在 Windows 更新扩展，按提示重载本机及 SSH 窗口。打开 **接入检查**，按提示更新运行文件、核对 Hook 信任。可沿用已有音效、项目设置及 1.5.4 的远端审批脚本。若曾安装 `codex-chime-local.codex-chime`，先卸载该旧扩展，保留 Chime 数据目录。
 
 ### Remote-SSH
 
@@ -129,7 +135,7 @@
 ![智能提醒示例，设置免打扰时段、项目收尾和再次提醒](docs/rules.png)
 
 - Chime 识别主任务完成和 `request_user_input`、`request_user_input_async` 提问，过滤子任务和来源不明的完成事件。异步提问可跨轮次等待，仍待回复时抑制完成音。长时间运行的命令本身不会触发审批提醒。
-- **完成提醒方式** 默认为逐轮提醒，也可选项目收尾或跨项目汇总，等待 5 或 10 秒再提醒一次。判断项目是否空闲时，Chime 跳过标有“状态待确认”的会话。若实时监听在 60 秒内仍无法确认项目空闲，会取消这次提醒。跨项目汇总卡片仅显示总数。审批和提问独立提醒，优先播放。
+- **完成提醒方式** 默认为逐轮提醒，也可选项目收尾或跨项目汇总，等待 5 或 10 秒再提醒一次。不同来源分别合并。判断项目是否空闲时，Chime 跳过标有“状态待确认”的会话。若实时监听在 60 秒内仍无法确认项目空闲，会取消这次提醒。跨项目汇总卡片仅显示总数。审批和提问独立提醒，优先播放。
 - **审批复核延迟** 可设为 1–3 秒，跳过已解除的请求。开启 **离开后提醒** 时，正在查看的会话会暂缓审批和提问提醒，离开 15、30 或 60 秒后仍有待办才提醒一次，暂存最长 5 分钟。已暂缓的请求只走这一次提醒。其他请求可通过 **再次提醒** 在 30、60、120 或 300 秒后复核并追加一次提醒。
 - **长时间无新记录** 在任务中心标记需查看的会话，实际进度以 Codex 为准。另可在声音设置中开启停滞提醒。
 - 展开 **音色、语速和播报文案**，选择本机声音，调整音量和语速。三类事件可分别试读，文案支持 `{project}`、`{event}`、`{duration}`、`{time}`。留空恢复默认文案。

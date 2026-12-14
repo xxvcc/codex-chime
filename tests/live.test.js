@@ -18,6 +18,42 @@ function fixture(t) {
     return { directory, task, live, settings };
 }
 
+test('source switches hide active, retained and unread tasks without removing receipts', t => {
+    const { directory, live, settings, task } = fixture(t);
+    const folder = path.join(directory, 'receipts');
+    fs.mkdirSync(folder);
+    const at = Date.now();
+    const id = randomUUID();
+    const kept = randomUUID();
+    const ref = { client: 'desktop', kind: 'question', route: { session: task.threadId, project: task.cwd },
+        at, waiting: true, turn_id: task.turnId };
+    fs.writeFileSync(path.join(folder, id + '.ref'), JSON.stringify(ref));
+    fs.writeFileSync(path.join(folder, kept + '.pending'), JSON.stringify({ ...ref, client: 'cli',
+        route: { session: randomUUID(), project: task.cwd } }));
+    fs.writeFileSync(path.join(directory, 'history.jsonl'), [
+        { at, id, event: 'question', source: 'session' },
+        { at, event: 'complete', trigger: 'remote' },
+        { at, event: 'complete', client: 'vscode', source: 'editor' },
+        { at, event: 'complete', client: 'unrecognized' }
+    ].map(item => JSON.stringify(item)).join('\n'));
+    task.client = 'desktop';
+    const render = sources => {
+        const refs = new Map();
+        const entries = history(directory, refs, sources);
+        const tracked = pendingEntries(directory, entries, refs, sources);
+        const { tasks } = snapshot(directory, live, { ...settings, sources }, tracked, refs);
+        return { tasks, entries };
+    };
+    const disabled = render({ desktop: false, remote: false, cli: false });
+    assert.deepEqual(disabled.tasks, []);
+    assert.deepEqual(disabled.entries.map(row => row.client), ['vscode', undefined]);
+    assert.equal(disabled.entries[0].source, 'editor');
+    const enabled = render({ desktop: true, cli: true });
+    assert.deepEqual(enabled.tasks.map(row => row.client).sort(), ['cli', 'desktop']);
+    assert.equal(enabled.entries.find(row => row.client === 'desktop').unread, true);
+    assert.equal(enabled.entries.find(row => row.trigger === 'remote').client, 'remote');
+});
+
 test('malformed projects stay on disk while valid project rules and edits remain available', async t => {
     const { directory, live, settings } = fixture(t);
     const file = path.join(directory, 'settings.json');
@@ -106,6 +142,9 @@ test('a second window reads the same tasks without copying transcripts or questi
     assert.equal(first.tasks[0].project, '演示项目');
     assert.deepEqual(peer.sync({ leader: false }), first);
     assert.doesNotMatch(JSON.stringify(first), /private\.jsonl|turnId/);
+    task.client = 'desktop';
+    primary.sync(live, settings, [], new Map());
+    assert.deepEqual(peer.sync({ leader: false }, { sources: { desktop: false } }).tasks, []);
     task.status = 'cancelled';
     primary.sync(live, settings, [], new Map());
     assert.equal(peer.sync({ leader: false }).tasks[0].status, 'cancelled');

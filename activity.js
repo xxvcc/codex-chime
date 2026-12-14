@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sourceEnabled } = require('./sources');
 
 // Only count turns whose starts were observed by the current monitor. An old
 // transcript can belong to a closed window and may never receive a final event.
@@ -6,6 +7,19 @@ function completionGroups() {
     const active = new Map();
     const finishes = [];
     let counts;
+
+    // A source can be switched off while its finished and running turns
+    // still contribute to the same group. Retain the other clients' turns.
+    function excludeDisabled(sources) {
+        for (const [threadId, task] of active) {
+            if (!sourceEnabled(sources, task.client)) active.delete(threadId);
+        }
+        if (!counts) return;
+        for (const client of counts.keys()) {
+            if (!sourceEnabled(sources, client)) counts.delete(client);
+        }
+        if (!active.size || (active.size === 1 && !counts.size)) counts = undefined;
+    }
 
     function observe(events, tasks, enabled, draining) {
         if (!enabled) {
@@ -29,20 +43,22 @@ function completionGroups() {
             const { threadId, turnId, kind } = event;
             if (kind === 'started') {
                 // An async question may resume on a new turn in the same conversation.
-                active.set(threadId, { turnId, sourceId: event.sourceId });
-                if (active.size > 1 && !counts) counts = { total: 0, completed: 0, failed: 0, cancelled: 0 };
+                active.set(threadId, { turnId, sourceId: event.sourceId, client: event.remote ? 'remote' : event.client });
+                if (active.size > 1 && !counts) counts = new Map();
             }
             let summary = null;
             if (event.terminal) {
-                if (active.get(threadId)?.turnId === turnId) {
+                const task = active.get(threadId);
+                if (task && task.turnId === turnId) {
                     active.delete(threadId);
                     if (counts) {
-                        counts.total++;
-                        if (kind === 'complete') counts.completed++;
-                        else if (kind === 'cancelled') counts.cancelled++;
-                        else counts.failed++;
+                        const part = counts.get(task.client) || { completed: 0, failed: 0, cancelled: 0 };
+                        if (kind === 'complete') part.completed++;
+                        else if (kind === 'cancelled') part.cancelled++;
+                        else part.failed++;
+                        counts.set(task.client, part);
                         if (!active.size) {
-                            if (!unobserved.size) summary = counts;
+                            if (!unobserved.size) summary = totals(counts);
                             counts = undefined;
                         }
                     }
@@ -66,7 +82,18 @@ function completionGroups() {
         }
         return results;
     }
-    return { observe, finishes };
+    return { observe, finishes, excludeDisabled };
+}
+
+function totals(counts) {
+    const result = { completed: 0, failed: 0, cancelled: 0 };
+    for (const part of counts.values()) {
+        result.completed += part.completed;
+        result.failed += part.failed;
+        result.cancelled += part.cancelled;
+    }
+    result.total = result.completed + result.failed + result.cancelled;
+    return result;
 }
 
 // Live rows include pending approvals that the session log alone cannot see.
@@ -79,7 +106,7 @@ function stalledTasks(tasks, snapshot, reported, enabled) {
         if (!row?.running || !row.stale || row.pendingCount || task.restored || !lastActivity) continue;
         if (reported.get(threadId) === lastActivity || !enabled(task, snapshot.routes[row.id])) continue;
         reported.set(threadId, lastActivity);
-        alerts.push({ kind: 'stalled', threadId, turnId, cwd, activityAt: lastActivity });
+        alerts.push({ kind: 'stalled', client: task.client, threadId, turnId, cwd, activityAt: lastActivity });
     }
     for (const id of reported.keys()) {
         if (!rows.get(id)?.running) reported.delete(id);

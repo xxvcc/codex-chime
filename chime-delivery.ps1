@@ -36,12 +36,23 @@ function Test-ChimeStalled($Notice, $Settings) {
     return $false
 }
 
-function Test-ChimePresentation {
-    try { return Test-ChimePresentationActive (Read-ChimePolicy) }
-    catch { return $true }
+function Test-ChimeSourceDisabled($Settings, [string]$Client) {
+    if (-not $Client) { return $false }
+    # Existing policies without a sources field retain all prior clients.
+    if (-not $Settings) { return $Client -in @('cli','desktop') }
+    $enabled = $Settings.sources.$Client
+    return $enabled -is [bool] -and -not $enabled
+}
+
+function Test-ChimeOutputBlocked($Notice) {
+    try {
+        $settings = Read-ChimePolicy
+        return (Test-ChimeSourceDisabled $settings $Notice.client) -or (Test-ChimePresentationActive $settings)
+    } catch { return $true }
 }
 
 function Test-ChimeDelayMuted($Settings, $Job) {
+    if (Test-ChimeSourceDisabled $Settings $Job.notice.client) { return $true }
     $profile = Get-ChimeProfile $Settings $Job.ruleDirectory
     $kind = $Job.notice.kind
     if ($kind -eq 'complete' -and (Test-ChimeSessionMuted $Settings $Job.notice.route.session $Job.notice.turn_id)) {
@@ -96,7 +107,8 @@ function Test-ChimeProjectBusy([string]$Directory) {
 function Update-ChimeBatch($Job, [string]$Directory, [switch]$Join) {
     $group = 'all'
     if ($Job.settleSeconds) { $group = $Directory.TrimEnd('\').ToUpperInvariant() }
-    $hash = (Get-ChimeDigest ($chimeDirectory + '/' + $group)).Replace('/', '-').Substring(0, 24)
+    # A disabled client cannot supersede the last enabled worker in the same project.
+    $hash = (Get-ChimeDigest ($chimeDirectory + '/' + $Job.notice.client + '/' + $group)).Replace('/', '-').Substring(0, 24)
     $mutex = [Threading.Mutex]::new($false, "Local\CodexChimeBatch-$hash")
     $owned = $false
     try {
@@ -164,6 +176,7 @@ function Start-ChimeCardAction($Job, [ValidateSet('open','fallback')][string]$Ki
         id = $Job.id
         kind = $Kind
         event = $Job.notice.kind
+        client = $Job.notice.client
         route = $Job.notice.route
     }
     try {

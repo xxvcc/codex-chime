@@ -55,8 +55,54 @@ function setup(t, options = {}) {
     });
     fs.mkdirSync(directory, { recursive: true });
     return { thread, directory, sessionsDir, file, fileFor, restart, append, events,
-        tasks: () => tasks, refresh: () => monitor.refresh(), stop: () => monitor.dispose() };
+        tasks: () => tasks, refresh: () => monitor.refresh(), stop: () => monitor.dispose(),
+        setSources: next => monitor.setSources(next) };
 }
+
+test('client switches filter live tasks before the recent limit and never replay disabled events', async t => {
+    const interactions = [];
+    const s = setup(t, { sources: { desktop: false, cli: false }, onInteraction: event => interactions.push(event) });
+    const desktop = { originator: 'codex_work_desktop' };
+    const editor = randomUUID();
+    fs.writeFileSync(s.fileFor(editor), meta(editor, { originator: 'codex_vscode' }) + start('ide') + done('ide'));
+    for (let i = 0; i < 21; i++) {
+        const id = randomUUID();
+        fs.writeFileSync(s.fileFor(id), meta(id, desktop) + start('desktop') + done('desktop'));
+    }
+    const cli = randomUUID();
+    fs.writeFileSync(s.fileFor(cli), meta(cli, { source: 'cli' }) + start('cli'));
+    await s.restart();
+    await s.append(meta(s.thread, desktop) + start('old') +
+        line('event_msg', { type: 'user_message', message: 'ignored' }) + prompt('ignored'));
+    assert.deepEqual(s.tasks().map(t => t.client), ['vscode']);
+    assert.deepEqual(interactions, []);
+    assert.deepEqual(s.events, []);
+    // This completion is on disk but its watcher flush may arrive after re-enabling.
+    fs.appendFileSync(s.file, output('ignored', {}) + done('old'));
+    await sleep(15);
+    s.setSources({ desktop: true, cli: true, vscode: false });
+    await s.refresh();
+    assert.ok(s.tasks().every(t => t.client === 'cli' || t.client === 'desktop'));
+    assert.deepEqual(s.events, []);
+    fs.appendFileSync(s.fileFor(cli), done('cli'));
+    await s.append(start('fresh') + done('fresh'));
+    assert.deepEqual(s.events.map(e => e.client).sort(), ['cli', 'desktop']);
+    s.setSources({ desktop: false, cli: false });
+    assert.deepEqual(s.tasks().map(t => t.client), ['vscode']);
+});
+
+test('a desktop conversation sharing the VS Code source cannot create an editor probe', async t => {
+    const s = setup(t);
+    await s.restart();
+    const call = () => line('turn_context', { turn_id: 'test', approval_policy: 'on-request' }) + prompt('a', 'exec_command');
+    await s.append(meta(s.thread, { originator: 'codex_work_desktop' }) + start('test') + call());
+    assert.equal(s.tasks()[0].client, 'desktop');
+    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+    const editor = randomUUID();
+    fs.writeFileSync(s.fileFor(editor), meta(editor, { originator: 'codex_vscode' }) + start('test') + call());
+    await s.refresh();
+    assert.ok(s.tasks().find(task => task.client === 'vscode').approvalProbeKey);
+});
 
 test('restores without replay and tracks a partial async answer across turns and restarts', async t => {
     const s = setup(t);

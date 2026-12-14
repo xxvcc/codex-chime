@@ -21,7 +21,8 @@ if ($Worker) {
         if ($clock.Elapsed.TotalSeconds -gt 12) { throw 'Startup barrier timed out.' }
         Start-Sleep -Milliseconds 20
     }
-    $ticket = Enter-ChimePlayback $kind $project ($Worker -ne 'separate')
+    $client = if ($Worker -eq 'desktop') { 'desktop' } else { 'vscode' }
+    $ticket = Enter-ChimePlayback $kind $project ($Worker -ne 'separate') $client
     if ($ticket.status -eq 'ready') {
         $record = Join-Path $Sandbox 'playback.txt'
         [IO.File]::AppendAllText($record, "$Worker $($ticket.count) start" + [Environment]::NewLine)
@@ -44,7 +45,7 @@ function Wait-ChimeFiles([string]$Directory, [string]$Pattern, [int]$Count) {
 
 $chimeDirectory = Join-Path ([IO.Path]::GetTempPath()) ('chime-queue-' + [Guid]::NewGuid())
 $queue = Join-Path $chimeDirectory 'queue'
-$workers = @('first', 'peer', 'other', 'separate', 'approval', 'question')
+$workers = @('first', 'peer', 'other', 'separate', 'desktop', 'approval', 'question')
 $processes = @()
 $holder = Enter-ChimePlayback 'complete' 'C:\Holder' $false
 try {
@@ -67,7 +68,7 @@ try {
         if (-not $workerProcess.WaitForExit(10000) -or $workerProcess.ExitCode) { throw 'Worker failed.' }
     }
     $played = [IO.File]::ReadAllLines((Join-Path $chimeDirectory 'playback.txt'))
-    if ($played.Length -ne 10) { throw "Unexpected playback count: $played" }
+    if ($played.Length -ne 12) { throw "Unexpected playback count: $played" }
     for ($index = 0; $index -lt $played.Length; $index += 2) {
         $name, $count, $state = $played[$index].Split(' ')
         if ($state -ne 'start' -or $played[$index + 1] -ne "$name end") { throw 'Overlapping playback.' }

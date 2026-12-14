@@ -1,10 +1,16 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.6.0/codex-chime-1.6.0.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.6.1/codex-chime-1.6.1.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## 1.6.0 · Desktop cards, session recovery and remote alerts
+## 1.6.1 · Choose which Codex clients can alert you
+
+Open **Rules → Alert sources** to control **Local VS Code**, **Remote-SSH**, **Codex Desktop** and **Codex CLI** individually. New installations start with the first two enabled. Upgrades with existing settings keep the previous coverage. Turn off Desktop and CLI to receive only editor alerts.
+
+**Desktop notifications** controls Windows cards. You can turn off **Codex Desktop** and keep VS Code cards. Tasks and individual alert cards show the source when available.
+
+Turning a source off hides its tasks and identifiable records, excludes its work from completion totals and stops its chimes, speech and reminders. Turn it back on to see retained records. Local conversations keep the client that created them, even if resumed elsewhere. Remote work belongs to Remote-SSH. Older records without a known client keep their original display.
 
 **Return to a conversation from a desktop card.** The dark card shows the task, project and remote host. Choose **Open chat** to return to Codex. Choose **Remind later** on a question or approval to see the card again in five minutes if the request is still pending.
 
@@ -26,11 +32,11 @@
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.6.0.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.6.1.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
-**Upgrading to 1.6.0?** Update Chime on Windows and reload local and SSH windows when prompted. Open **Setup** to check for runtime updates and review hook trust. You can keep your sounds, project preferences and the remote approval script from 1.5.4. If you installed `codex-chime-local.codex-chime`, uninstall that older build first and keep your Chime data directory.
+**Upgrading to 1.6.1?** Update Chime on Windows and reload local and SSH windows when prompted. Open **Setup** to check for runtime updates and review hook trust. You can keep your sounds, project preferences and the remote approval script from 1.5.4. If you installed `codex-chime-local.codex-chime`, uninstall that older build first and keep your Chime data directory.
 
 ### Remote-SSH
 
@@ -129,7 +135,7 @@ Quiet hours use local time and can cross midnight. Clear either time or set both
 ![Rules showing quiet hours, grouped completions and reminder timing in the Chinese interface](docs/rules.png)
 
 - Chime detects main turn completions, `request_user_input` and `request_user_input_async`. It filters subagent and unverified completions. Pending questions can span turns and suppress completion sounds until answered. A long-running command alone never triggers an approval alert.
-- **Completion alerts** default to each turn. Group completions by project or across projects over 5 or 10 seconds. When checking whether a project is idle, Chime skips conversations marked **Check status**. If the live monitor cannot confirm that the project is idle within 60 seconds, the alert expires. Cross-project summaries show only the total. Approvals and questions stay separate and take priority.
+- **Completion alerts** default to each turn. Group completions by project or across projects over 5 or 10 seconds. Each source groups its own completions. When checking whether a project is idle, Chime skips conversations marked **Check status**. If the live monitor cannot confirm that the project is idle within 60 seconds, the alert expires. Cross-project summaries show only the total. Approvals and questions stay separate and take priority.
 - Set an **approval recheck delay** of 1–3 seconds to skip resolved requests. **Alert after leaving** holds pending alerts while you view a conversation. It checks again after 15, 30 or 60 seconds away and expires after five minutes. Chime skips **Remind me again** for these deferred requests. For other requests, that setting can send one more reminder after 30, 60, 120 or 300 seconds.
 - **No recent activity** flags conversations to check in Codex. You can enable an additional alert in Sounds.
 - Expand **Voice, speed and phrases** to select a local voice and adjust speed and volume. Test each event separately. Use `{project}`, `{event}`, `{duration}` and `{time}` in phrases. Leave a phrase blank to restore its default.

@@ -16,8 +16,15 @@ $delivery = @{ id = [guid]::NewGuid().ToString(); sound = 'off'; voice = 'off'; 
 . (Join-Path $PSScriptRoot 'chime-history.ps1')
 . (Join-Path $PSScriptRoot 'chime-windows.ps1')
 
+function Get-ChimeSessionClient($Meta) {
+    if ($Meta.originator -ceq 'codex_work_desktop') { return 'desktop' }
+    if ($Meta.originator -ceq 'codex_vscode') { return 'vscode' }
+    if ($Meta.source -cin @('cli', 'exec')) { return 'cli' }
+    if (-not $Meta.originator -and $Meta.source -ceq 'vscode') { return 'vscode' }
+}
+
 function Test-CodexMainTurn {
-    param($Payload, [ref]$Reason, [ref]$SessionPath)
+    param($Payload, [ref]$Reason, [ref]$SessionPath, [ref]$Client)
 
     if ($Reason) { $Reason.Value = 'unknown' }
     try {
@@ -32,6 +39,7 @@ function Test-CodexMainTurn {
         $header = Get-Content -LiteralPath $rollout -TotalCount 1 -Encoding UTF8 | ConvertFrom-Json
         $meta = $header.payload
         if ($header.type -ne 'session_meta' -or $meta.id -ne $threadId) { return $false }
+        if ($Client) { $Client.Value = Get-ChimeSessionClient $meta }
         if ($meta.parent_thread_id -or $meta.source.subagent -or $meta.thread_source -eq 'subagent' -or
             ($meta.agent_path -and $meta.agent_path -ne '/root')) {
             if ($Reason) { $Reason.Value = 'child' }
@@ -142,6 +150,30 @@ function Invoke-ChimeEvent {
     }
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
+        # Only Chime can supply a client via the log, card or repeat path.
+        # For native notify and Hooks read the validated rollout header once.
+        $client = $null
+        $skipReason = 'unknown'
+        $path = $null
+        $session = if ($Kind -in @('question','approval','timeout')) { $Notification.session_id } else { $Notification.'thread-id' }
+        if ($FromRemote -or (($repeat -or $FromCard) -and $Notification.route.remote)) {
+            $client = 'remote'
+        } elseif ($FromCard) {
+            $client = 'vscode'
+        } elseif ($Kind -eq 'complete') {
+            # Preserve a known log source if the rollout vanished before dispatch.
+            if ($FromLog -and $Notification.client -cin @('desktop','vscode','cli')) { $client = $Notification.client }
+            $main = Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path) ([ref]$client)
+        } elseif (($FromLog -or $repeat) -and $Notification.client -cin @('desktop','vscode','cli')) {
+            $client = $Notification.client
+        } elseif ($session) {
+            $origin = @{ type = 'agent-turn-complete'; 'thread-id' = $session }
+            [void](Test-CodexMainTurn $origin ([ref]$skipReason) ([ref]$path) ([ref]$client))
+        }
+        if (Test-ChimeSourceDisabled $settings $client) { return }
+        $delivery.client = $client
+        if ($skipReason -eq 'child') { return 'child' }
+
         if ($Kind -eq 'complete' -and $FromRemote) {
             # The collector has already validated the main turn. Its rollout exists only on Linux.
             $task = Get-ChimeRemoteTask $delivery.route
@@ -149,9 +181,7 @@ function Invoke-ChimeEvent {
             if ($task.turnId -ceq $Notification.'turn-id' -and $task.questionIds.Count) { return 'pending' }
             $delivery.durationMs = $Notification.durationMs
         } elseif ($Kind -eq 'complete') {
-            $skipReason = 'unknown'
-            $path = $null
-            if (-not (Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path))) { return $skipReason }
+            if (-not $main) { return $skipReason }
             $turn = $Notification.'turn-id'
             $state = Get-ChimeTurnState $path $turn
             if ($state.aborted -or $state.stale) { return 'invalid' }
@@ -165,11 +195,6 @@ function Invoke-ChimeEvent {
         } elseif ($Kind -in @('approval','question','timeout')) {
             if (-not $Notification -or -not ($Notification.session_id -or $Notification.tool_use_id -or
                 $Notification.tool_name -or $Notification.tool_input)) { return 'invalid' }
-            if (-not $FromRemote -and -not $FromLog -and -not $repeat -and $Notification.session_id) {
-                $origin = @{ type = 'agent-turn-complete'; 'thread-id' = $Notification.session_id }
-                $skipReason = 'unknown'
-                if (-not (Test-CodexMainTurn $origin ([ref]$skipReason)) -and $skipReason -eq 'child') { return 'child' }
-            }
             $promptKind = $Kind
             if ($repeat) {
                 $promptKind = $Notification.kind
@@ -360,6 +385,7 @@ if (-not $Preview -and $reason) {
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
         }
+        if ($delivery.client) { $entry.client = $delivery.client }
         if ($delivery.flash) { $entry.channels.flash = $delivery.flash }
         $waiting = -not $delivery.route.approvalProject -and $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
             $reason -in @('played','silent','error','muted','quiet','focus','deferred')
@@ -377,6 +403,7 @@ if (-not $Preview -and $reason) {
                     Get-ChimeDigest $notification.tool_name
                 }
             }
+            if ($delivery.client) { $reference.client = $delivery.client }
             if ($kind -eq 'approval') { $reference.approvalDelay = $delivery.approvalDelay }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))
         }
