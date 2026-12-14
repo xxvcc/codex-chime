@@ -32,6 +32,7 @@ test('a live peer reclaims delayed alerts and the handoff gap without replaying 
     const sessions = path.join(home, 'sessions');
     fs.mkdirSync(sessions);
     const sent = [];
+    let deliveryErrors = 0;
     const services = [];
     t.after(() => {
         for (const service of services) service.dispose();
@@ -42,13 +43,17 @@ test('a live peer reclaims delayed alerts and the handoff gap without replaying 
             on() {},
             end(text) {
                 const payload = JSON.parse(text);
-                sent.push(payload['turn-id'] || payload.tool_use_id);
-                done();
+                const id = payload['turn-id'] || payload.tool_use_id;
+                sent.push(id);
+                done(id === 'player-failed' ? new Error('Player unavailable') : undefined);
             }
         }
     }));
     function open(connection = {}) {
-        const service = logService({ directory, extensionPath: __dirname, changed() {}, connection: () => connection });
+        const service = logService({
+            directory, extensionPath: __dirname, changed() {}, connection: () => connection,
+            onDeliveryError() { deliveryErrors++; }
+        });
         services.push(service);
         service.sync(true);
         return service;
@@ -87,6 +92,9 @@ test('a live peer reclaims delayed alerts and the handoff gap without replaying 
     await until(() => cold.sync(true).monitor.status === 'listening');
     await delay(100);
     assert.equal(sent.length, 4);
+    append({ type: 'function_call', name: 'request_user_input_async', call_id: 'player-failed' }, 'response_item');
+    await until(() => deliveryErrors === 1);
+    assert.equal(cold.sync(true).monitor.status, 'listening');
 });
 
 test('resumed conversations use an identified editor, never a focused unrelated window', () => {

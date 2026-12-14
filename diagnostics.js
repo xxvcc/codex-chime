@@ -7,6 +7,31 @@ const { builtins, history, signals, validPolicy } = require('./settings');
 const failures = ['error', 'partial', 'audioError', 'expired'];
 const { trustStates } = require('./hooks');
 
+function setupMuted(settings) {
+    if (!settings.enabled || settings.presentation || settings.mode === 'silent' || settings.muteUntil > Date.now()) {
+        return true;
+    }
+    // Match Test-ChimeQuietHours in local time, including the start but excluding the end.
+    const { quietStart: start, quietEnd: end } = settings;
+    if (start && end && validPolicy('quietStart', start) && validPolicy('quietEnd', end)) {
+        const now = new Date().toTimeString().slice(0, 5);
+        return start > end ? now >= start || now < end : now >= start && now < end;
+    }
+    return false;
+}
+
+async function systemQuiet(powershell) {
+    try {
+        const { stdout } = await promisify(execFile)(powershell, [
+            '-NoProfile', '-NonInteractive', '-Command', '. .\\chime-modes.ps1; Test-ChimeSystemQuiet'
+        ], { cwd: __dirname, windowsHide: true, timeout: 5000 });
+        return stdout.trim() === 'True';
+    } catch {
+        // Windows versions without a notification mode query use Chime's local rules.
+        return false;
+    }
+}
+
 // Query the default render endpoint without opening it or returning its device ID.
 const audioProbe = `
 $ErrorActionPreference = 'Stop'
@@ -30,7 +55,7 @@ try {
 @{output=$output; voices=$voices} | ConvertTo-Json -Depth 3 -Compress
 `;
 
-async function inspectAudio(settings, directory, powershell) {
+function checkAudioFiles(settings, powershell) {
     const localFiles = new Set();
     for (const group of [settings, ...settings.projects]) {
         for (const { sound } of Object.values(group.events)) {
@@ -38,8 +63,12 @@ async function inspectAudio(settings, directory, powershell) {
         }
     }
     const missing = [...localFiles].filter(file => !fs.existsSync(file)).length;
+    return { powershell: fs.existsSync(powershell), missing };
+}
+
+async function inspectAudio(settings, directory, powershell) {
     const result = {
-        powershell: fs.existsSync(powershell), missing, voice: false, voices: [], output: false,
+        ...checkAudioFiles(settings, powershell), voice: false, voices: [], output: false,
         queue: 0, lastError: null, lastEvent: null
     };
     try {
@@ -122,4 +151,4 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
     };
 }
 
-module.exports = { inspectAudio, diagnosticReport };
+module.exports = { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles };

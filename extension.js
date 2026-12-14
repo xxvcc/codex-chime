@@ -20,7 +20,9 @@ const { trackWorkspace, registrations } = require('./workspace');
 const { autoRead } = require('./auto-read');
 const { logService } = require('./log-service');
 const { shareTasks, floatingPanel } = require('./live');
-const { inspectAudio, diagnosticReport } = require('./diagnostics');
+const { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles } = require('./diagnostics');
+const { setupIssues } = require('./setup-health');
+const { setupNotices } = require('./setup-notices');
 const { remoteBridge } = require('./remote-bridge');
 const { cardActions } = require('./remote-inbox');
 
@@ -110,6 +112,13 @@ function activate(context) {
     let disposed = false;
     let offered = false;
     let diagnostics;
+    const notices = setupNotices(directory, workspace.windowId);
+    const errorSince = new Map();
+    let issues = [];
+    let focusIssue;
+    let checkingNotice = false;
+    let quietUntil = 0;
+    let nextFileCheck = 0;
     const tr = (zh, en) => settings?.language === 'en' ? en : zh;
     let activeTab = connection.issue ? 'check' : 'sounds';
     let scope = '';
@@ -131,6 +140,7 @@ function activate(context) {
     const service = logService({
         directory, powershell, extensionPath: context.extensionPath,
         onInteraction,
+        onDeliveryError: recheckFiles,
         connection: () => ({
             ...connection,
             approval: connection.approval && !['untrusted', 'disabled', 'modified'].includes(trust.approval)
@@ -177,11 +187,95 @@ function activate(context) {
         }
     });
 
+    function dueKeys() {
+        const cutoff = Date.now() - 15000;
+        return [...errorSince].filter(([, since]) => since <= cutoff).map(([key]) => key);
+    }
+
+    function trackIssues() {
+        const next = setupIssues({
+            settings, monitor: snapshot.monitor, remote: remote.state, diagnostics, trust, reloadPending,
+            connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) }
+        });
+        // A reconnect attempt is not a recovery. Keep the existing incident until the host answers.
+        if (settings.monitor && remote.state?.status === 'starting') {
+            const previous = issues.find(item => item.target === 'remoteMonitor' &&
+                item.key.startsWith(remote.state.host + '/'));
+            if (previous) next.unshift(previous);
+        }
+        issues = next;
+        const keys = next.filter(item => item.severity === 'error').map(item => item.key);
+        const previousCount = errorSince.size;
+        for (const key of errorSince.keys()) {
+            if (!keys.includes(key)) errorSince.delete(key);
+        }
+        if (errorSince.size < previousCount) notices.sync(dueKeys(), false);
+        for (const key of keys) {
+            if (!errorSince.has(key)) errorSince.set(key, Date.now());
+        }
+    }
+
+    // Check file repairs without querying Codex, starting PowerShell or playing a sound.
+    function recheckFiles() {
+        if (disposed || busy || editingHooks || !settings) return;
+        nextFileCheck = Date.now() + 30000;
+        connection = integration.inspect(home, context.extensionPath);
+        diagnostics = { ...diagnostics, ...checkAudioFiles(settings, powershell) };
+        refresh();
+    }
+
+    // Recheck quiet hours and the live incident before claiming the shared notification.
+    async function pollNotices() {
+        if (checkingNotice || disposed) return;
+        const fileIssue = issues.some(item => item.target === 'environment' ||
+            (item.target === 'localHooks' && (item.severity === 'error' || connection.needsUpdate)));
+        if (fileIssue && Date.now() >= nextFileCheck) recheckFiles();
+        const due = notices.sync(dueKeys(), false);
+        if (!due || !settings || busy || !vscode.workspace.isTrusted) return;
+        checkingNotice = true;
+        try {
+            const prefs = readSettings(directory);
+            if (setupMuted(prefs) || prefs.monitor !== settings.monitor) return;
+            if (prefs.followDnd) {
+                if (Date.now() < quietUntil) return;
+                if (await systemQuiet(powershell)) {
+                    quietUntil = Date.now() + 30000;
+                    return;
+                }
+                if (disposed || busy || !vscode.workspace.isTrusted) return;
+                const latest = readSettings(directory);
+                if (setupMuted(latest) || latest.monitor !== settings.monitor) return;
+            }
+            if (fileIssue) recheckFiles();
+            const keys = dueKeys();
+            if (!keys.includes(due.key)) return;
+            const ticket = notices.sync(keys, true);
+            if (!ticket) return;
+            const since = errorSince.get(ticket.key);
+            const issue = issues.find(item => item.key === ticket.key);
+            const review = tr('查看接入检查', 'Open setup');
+            const later = tr('30 分钟后提醒', 'Remind in 30 min');
+            const message = issue.title + tr('。', '. ') + issue.detail;
+            void vscode.window.showErrorMessage(message, review, later).then(choice => {
+                if (disposed || errorSince.get(ticket.key) !== since) return;
+                if (choice === later) notices.snooze(ticket);
+                if (choice === review && !settings.presentation) return open('check', issue.target);
+            });
+        } finally {
+            checkingNotice = false;
+        }
+    }
+
     function refresh(readAction) {
+        if (disposed) return;
         try {
             settings = readSettings(directory);
         } catch {
+            errorSince.clear();
+            notices.sync([], false);
             status.text = '$(warning) Chime';
+            status.command = 'codexChime.check';
+            status.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
             status.tooltip = '请检查 ' + path.join(directory, 'settings.json');
             status.show();
             panel?.webview.postMessage({ type: 'fault', message: status.tooltip });
@@ -201,12 +295,13 @@ function activate(context) {
         const running = snapshot.tasks.filter(task => task.running && !task.stale && !task.offline).length;
         const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
         const suspected = snapshot.tasks.filter(task => task.suspected && !task.hidden).length;
-        const issue = connection.issue || ['missing','offline','error','incompatible','format'].includes(remote.state?.status) ||
-            ['format', 'error'].includes(snapshot.monitor.status) ||
-            (snapshot.monitor.status === 'off' && connection.optional);
-        status.command = waiting || running ? 'codexChime.history' : issue ? 'codexChime.check' : 'codexChime.open';
-        const icon = !settings.enabled || muted ? 'bell-slash' : issue ? 'warning' : 'bell';
+        trackIssues();
+        const issue = !settings.presentation && settings.enabled && issues[0]?.severity === 'error' && issues[0];
+        status.command = issue ? 'codexChime.check' : waiting || running ? 'codexChime.history' : 'codexChime.open';
+        status.backgroundColor = issue ? new vscode.ThemeColor('statusBarItem.errorBackground') : undefined;
+        const icon = issue ? 'warning' : !settings.enabled || muted ? 'bell-slash' : 'bell';
         status.text = '$(' + icon + ') Chime';
+        if (issue) status.text += tr(' · 接入异常', ' · Setup error');
         const presenting = tr('演示模式中', 'Presentation mode on');
         if (settings.presentation) status.text += ' · ' + presenting;
         if (running) status.text += ' · ' + running + tr(' 个运行中', ' running');
@@ -217,9 +312,10 @@ function activate(context) {
         const hint = settings.presentation ? tr('点击查看演示状态或退出', 'View or exit presentation mode') :
             waiting || running ? tr('打开任务中心', 'Open tasks') :
             issue ? tr('打开接入检查', 'Open setup') : tr('点击调整声音和提醒', 'Open sounds and notifications');
-        status.tooltip = 'Codex Chime · ' + label + '\n' + hint;
+        status.tooltip = 'Codex Chime · ' + (issue ? issue.title + '\n' + issue.detail : label) + '\n' +
+            (issue ? tr('查看接入检查', 'Open setup') : hint);
         status.show();
-        if (!offered && !panel && !busy && !muted && settings.enabled && settings.monitor &&
+        if (!offered && !panel && !busy && !issues.length && !muted && settings.enabled && settings.monitor &&
             vscode.window.state.focused && vscode.workspace.isTrusted && context.globalState) {
             const target = remote.state;
             if (target ? target.supportsConsent && target.approval === 'off' : connection.optional) {
@@ -241,8 +337,10 @@ function activate(context) {
             connection: { ...connection, reloadPending, issue: translatedIssue(connection.issue, settings.language),
                 lastHookAt: entries.find(entry => entry.trigger === 'hook' && entry.event === 'approval')?.at },
             monitor: snapshot.monitor, remote: remote.state, tasks: snapshot.tasks, counts: { running, pending: waiting },
+            issues, focusIssue,
             diagnostics, entries: activeTab === 'history' ? entries : []
         });
+        focusIssue = undefined;
     }
 
     async function offerSetup(host) {
@@ -262,7 +360,6 @@ function activate(context) {
     function readConnection() {
         const id = ++request;
         connection = integration.inspect(home, context.extensionPath);
-        trust = {};
         busy = true;
         refresh();
         return id;
@@ -522,6 +619,7 @@ function activate(context) {
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'tab':
                 if (['sounds', 'rules', 'history', 'check'].includes(message.tab)) activeTab = message.tab;
+                if (activeTab === 'check') focusIssue = issues[0]?.target;
                 return activeTab === 'check' ? diagnose() : refresh();
             case 'scope':
                 if (message.value === 'add') return addProject();
@@ -713,8 +811,9 @@ function activate(context) {
         });
     }
 
-    function open(tab) {
-        activeTab = tab || (connection.issue || ['missing','error','offline'].includes(remote.state?.status) ? 'check' : 'sounds');
+    function open(tab, target) {
+        activeTab = tab || (issues[0]?.severity === 'error' ? 'check' : 'sounds');
+        focusIssue = activeTab === 'check' ? target || issues[0]?.target : undefined;
         if (panel) {
             panel.reveal();
             return safeHandle({ type: 'ready' });
@@ -773,6 +872,7 @@ function activate(context) {
         }
     }, 350);
     const timer = setInterval(() => {
+        void pollNotices().catch(() => {});
         if (live?.leader && pending && !checking) {
             checking = true;
             const script = path.join(context.extensionPath, 'chime-pending.ps1');
@@ -795,6 +895,7 @@ function activate(context) {
     }, 5000);
     context.subscriptions.push(
         status,
+        notices,
         floating,
         shared,
         remote,

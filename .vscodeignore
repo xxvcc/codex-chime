@@ -44,6 +44,8 @@
 !codex-sound-complete.wav
 !extension.js
 !settings.js
+!setup-health.js
+!setup-notices.js
 !auto-read.js
 !integration.js
 !hooks.js

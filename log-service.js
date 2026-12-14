@@ -169,7 +169,9 @@ function logService(options) {
     const cards = watchCards({
         ...options,
         onProjectApproval(projectCard) {
-            dispatch(options, { kind: 'approval', projectCard }).catch(() => update('error'));
+            dispatch(options, { kind: 'approval', projectCard }).catch(() => {
+                if (leader && enabled) options.onDeliveryError?.();
+            });
         }
     }, () => [...tasks, ...remoteTasks], event => schedule(event, monitor));
 
@@ -208,7 +210,7 @@ function logService(options) {
                 if (!event.remote && current === monitor) publish(current.checkpoint(pending));
             }, () => {
                 pending.delete(event);
-                if (current === monitor) update('error');
+                if (current === monitor) options.onDeliveryError?.();
             });
         }, delay);
         timers.add(timer);

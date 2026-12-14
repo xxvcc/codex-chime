@@ -74,6 +74,39 @@ nav { margin-top: 26px; gap: 28px; border-bottom: 1px solid var(--line); }
 nav button, .link { padding: 10px 0; background: none; border: none; border-radius: 0; color: var(--muted); }
 nav button { font-size: 14px; font-weight: 500; border-bottom: 2px solid transparent; }
 nav [aria-pressed=true], nav button:hover { color: var(--accent); border-color: var(--accent); }
+[data-severity=error] { --signal: var(--red); }
+[data-severity=warning] { --signal: var(--orange); }
+#state[data-severity], #check [data-severity] strong, #check [data-severity] .indicator { color: var(--signal); }
+#issueCount {
+    display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px; border-radius: 10px;
+    color: var(--bg); background: var(--signal); font-size: 12px; line-height: 18px; font-weight: 600;
+}
+#setupBanner, #check [data-severity] {
+    background: color-mix(in srgb, var(--signal) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--signal) 57%, var(--bg));
+    border-radius: 12px;
+}
+#setupBanner, #remoteMonitor { display: flex; align-items: center; gap: 14px; }
+#setupBanner { margin-top: 19px; padding: 17px 20px; }
+#setupBanner > div, #remoteMonitor > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#issueTitle { font-size: 15px; color: var(--signal); }
+#issueDetail { margin: 4px 0 0; font-size: 13px; }
+#reviewIssue, #check [data-severity=warning] .primary { background: var(--signal); border-color: transparent; color: var(--bg); font-weight: 600; }
+#reviewIssue::after { content: ' →'; }
+#reviewIssue:hover { filter: brightness(1.08); }
+#check [data-severity] { scroll-margin: 14px; }
+#check [data-severity]:focus-visible { outline-offset: -4px; }
+#check .card:has(> .integrationStatus[data-severity]) { border-color: transparent; }
+#setupBanner::before, #check .integrationStatus[data-severity]::before {
+    content: '⚠'; display: grid; place-items: center; color: var(--signal); font: 21px/1 'Segoe UI Symbol', sans-serif;
+    width: 34px; height: 34px; border-radius: 9px; background: color-mix(in srgb, var(--signal) 13%, transparent);
+}
+#setupBanner[data-severity=error]::before, #check .integrationStatus[data-severity=error]::before { content: '⊗'; }
+#check .integrationStatus[data-severity]:not(#remoteMonitor) { padding-left: 70px; }
+#check .integrationStatus[data-severity]:not(#remoteMonitor)::before { float: left; margin-left: -49px; }
+#remoteMonitor button.primary::before { content: '↻ '; }
+#remoteMonitor button.primary { flex-shrink: 0; }
+.environmentIssue { margin: 0; padding: 15px 22px; color: var(--signal); }
 .toolbar { margin: 24px 0 14px; color: var(--muted); }
 .toolbar h2 { color: var(--fg); margin-right: auto; }
 .readToolbar { flex-wrap: wrap; }
@@ -293,6 +326,10 @@ summary:hover { color: var(--accent); }
     #scope { max-width: 55%; }
 }
 @media(max-width: 560px) {
+    #setupBanner, #remoteMonitor { flex-wrap: wrap; gap: 12px; padding: 14px; }
+    #reviewIssue, #remoteMonitor button.primary { width: 100%; }
+    nav button[data-tab=check] { white-space: nowrap; }
+    #issueCount { margin-left: 3px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
     body { font-size: 13px; }
     .brand h1 { font-size: 20px; }
     header img { width: 38px; height: 38px; }

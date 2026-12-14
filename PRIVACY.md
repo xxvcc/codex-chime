@@ -41,6 +41,7 @@ Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和�
 | 文件或目录 | 数据及用途 |
 |---|---|
 | `settings.json` | 项目与音频路径、项目颜色和名称、声音、播报文案及规则。会话偏好按会话 ID 保存本地别名、置顶标记、收起轮次的摘要值和绑定的窗口标识及项目路径。导入音频和托管运行文件另存于本机。 |
+| `setup-notices.json` | 本机各窗口用主机与故障原因的组合摘要、窗口标识摘要、随机通知标识和时间戳协调弹窗与稍后提醒。所有相关窗口确认恢复时清除。窗口关闭后保留 2 分钟，已选稍后提醒时保留至提醒时间后 2 分钟。异常退出的窗口记录在心跳中断 2 分钟后失效，过期记录在下次同步故障时清理。 |
 | `workspaces/<进程号>.json` | 扩展宿主进程号、随机窗口标识、工作区名称和根路径、前台状态、编辑器及侧边栏活动所对应的会话 ID。正常退出时移除，下次启动时检查失效记录。 |
 | `live.json` | 窗口间共享的本机快照，包含监听状态、项目名和归属依据、会话标题或别名、任务和提醒标识、状态、待办计数、时间戳，以及跳转所需的项目路径、工作区名称、前台状态、宿主、窗口和会话标识。开启并行汇总时，另保存最近 40 次结束事件的会话和轮次组合摘要值及汇总计数，用于与原生提醒去重。 |
 | `float.json` | 显示器名称、窗口位置与偏移、置顶、折叠、透明度、筛选和分组等显示偏好。 |
@@ -99,6 +100,7 @@ Chime stores its data under `codex-chime` in `CODEX_HOME`, normally `%USERPROFIL
 | File or directory | Contents and purpose |
 |---|---|
 | `settings.json` | Project and audio paths, project colors and names, sounds, speech templates and rules. Preferences keyed by session ID include local aliases, pins, a digest of the dismissed turn and a bound window ID and project path. Imported audio and the managed player also reside locally. |
+| `setup-notices.json` | Local windows coordinate setup notifications using hashes of host and cause, hashed window IDs, random notification IDs and timestamps. Records clear when all reporting windows recover. On close they remain for two minutes or until two minutes after a deferred reminder is due. A crashed window expires after two minutes without a heartbeat. Chime removes expired records at the next fault sync. |
 | `workspaces/<pid>.json` | Extension host process ID, random window ID, workspace name and roots, focus state and session IDs from Codex editors and sidebar activity. Chime removes entries on normal exit and checks for stale entries at startup. |
 | `live.json` | Local snapshot shared across windows, including monitor state, project labels and sources, titles or aliases, task and notification IDs, status, pending counts, timestamps and navigation data such as project paths, workspace names, focus state and host, window and session IDs. With parallel summaries enabled, it also stores up to 40 combined conversation and turn ID hashes and summary counts for deduplication with native notifications. |
 | `float.json` | Monitor name, window coordinates and offsets, pin, collapse, opacity, filtering and grouping preferences. |

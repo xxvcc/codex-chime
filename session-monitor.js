@@ -459,6 +459,8 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     let lastRead = null;
     let lastParsed = null;
     let previousHealth;
+    let sweepFailed = false;
+    const unreadable = new Set();
     let queue = Promise.resolve();
 
     async function update(file, initial, batch) {
@@ -604,6 +606,19 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
         }
     }
 
+    // Consumers switch to an error state outside scan(). The next successful
+    // scan must republish health even when no session has changed.
+    function reportError(error) {
+        if (disposed) return;
+        previousHealth = undefined;
+        onError(error);
+    }
+
+    function scanFailed(error) {
+        sweepFailed = true;
+        reportError(error);
+    }
+
     function watch() {
         if (watcher || disposed) return;
         try {
@@ -621,10 +636,10 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
             watcher.on('error', error => {
                 watcher?.close();
                 watcher = undefined;
-                if (!disposed && error.code !== 'ENOENT') onError(error);
+                if (error.code !== 'ENOENT') reportError(error);
             });
         } catch (error) {
-            if (error.code !== 'ENOENT') onError(error);
+            if (error.code !== 'ENOENT') reportError(error);
         }
     }
 
@@ -663,18 +678,25 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     async function scan(changed, initial) {
         if (disposed) return;
         const scanStart = Date.now();
-        let errorSeen = false;
         const batch = [];
-        for (const file of changed ?? await listFiles()) {
+        const files = changed ?? await listFiles();
+        // A successful change in a different file cannot clear a read failure.
+        if (!changed) {
+            sweepFailed = false;
+            unreadable.clear();
+        }
+        for (const file of files) {
             if (disposed) return;
+            unreadable.delete(file);
             try { await update(file, initial, batch); } catch (error) {
                 if (error.code === 'ENOENT') cursors.delete(file);
                 else {
-                    errorSeen = true;
+                    unreadable.add(file);
                     onError(error);
                 }
             }
         }
+        const errorSeen = sweepFailed || unreadable.size > 0;
         const recent = [...cursors.values()];
         const formatFiles = recent.filter(state => state.malformed || (state.main && state.parsed && !state.status)).length;
         const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
@@ -695,7 +717,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     }
 
     function refresh(changed, initial = false) {
-        queue = queue.then(() => scan(changed, initial)).catch(onError);
+        queue = queue.then(() => scan(changed, initial)).catch(scanFailed);
         return queue;
     }
 
@@ -703,6 +725,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     // newest day folders between full sweeps, including across UTC midnight.
     async function hotFiles() {
         const files = new Set(cursors.keys());
+        for (const file of unreadable) files.add(file);
         watch();
         for (const at of [Date.now(), Date.now() - day]) {
             const folder = path.join(root, ...new Date(at).toISOString().slice(0, 10).split('-'));
@@ -719,10 +742,10 @@ function createMonitor({ sessionsDir, resume, remoteProject, onEvent = () => {},
     // A periodic rescan repairs missed/coalesced watch events and a missing sessions root.
     let lastSweep = Date.now();
     const timer = setInterval(() => {
-        if (remoteProject && Date.now() - lastSweep < 300000) {
+        if (remoteProject && !sweepFailed && Date.now() - lastSweep < 300000) {
             queue = queue.then(async () => {
                 if (!disposed) await scan(await hotFiles(), false);
-            }).catch(onError);
+            }).catch(scanFailed);
         } else {
             lastSweep = Date.now();
             refresh();

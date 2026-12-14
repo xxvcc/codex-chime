@@ -47,8 +47,15 @@
     <button data-tab="sounds" data-text="sounds"></button>
     <button data-tab="rules" data-text="rules"></button>
     <button data-tab="history" data-text="history"></button>
-    <button data-tab="check" data-text="check"></button>
+    <button data-tab="check"><span data-text="check"></span><span id="issueCount" hidden></span></button>
   </nav>
+  <aside id="setupBanner" hidden>
+    <div role="status">
+      <strong id="issueTitle"></strong>
+      <p id="issueDetail"></p>
+    </div>
+    <button id="reviewIssue" data-text="reviewIssue"></button>
+  </aside>
   <p id="error" role="alert" hidden></p>
   <section id="sounds" hidden>
     <div class="toolbar">
@@ -307,13 +314,15 @@
         <button data-remote="retry" data-text="refresh"></button>
       </div>
       <div class="card">
-        <div class="integrationStatus">
-          <strong id="remoteTransport"></strong>
-          <span class="indicator" id="remoteStatus" role="status"></span>
-          <p class="note" id="remoteInfo"></p>
-          <p class="note" id="remoteHint"></p>
-          <div class="actions">
-            <button data-remote="test" data-text="testRemote"></button>
+        <div class="integrationStatus" id="remoteMonitor">
+          <div>
+            <strong id="remoteTransport"></strong>
+            <span class="indicator" id="remoteStatus" role="status"></span>
+            <p class="note" id="remoteHint"></p>
+            <p class="note" id="remoteInfo"></p>
+            <div class="actions">
+              <button data-remote="test" data-text="testRemote"></button>
+            </div>
           </div>
         </div>
         <div id="remoteEvents"></div>
@@ -336,7 +345,7 @@
       <h2 id="integrationTitle" data-text="connection"></h2>
       <button id="refresh" data-text="refresh"></button>
     </div>
-    <div class="card">
+    <div class="card" id="localMonitor">
       <div class="rule">
         <div>
           <label for="monitor" data-text="monitor"></label>
@@ -349,8 +358,8 @@
     </div>
     <div class="toolbar"><h2 id="enhancements" data-text="enhancements"></h2></div>
     <div class="card">
-      <div class="integrationStatus">
-        <strong data-text="localHook"></strong> <code>PermissionRequest</code>
+      <div class="integrationStatus" id="localHooks">
+        <strong id="localHookTitle" data-text="localHook"></strong> <code>PermissionRequest</code>
         <span class="indicator" id="localHookStatus" role="status"></span>
         <p class="note" id="localHookHint"></p>
         <p class="note" id="localHookEvent"></p>

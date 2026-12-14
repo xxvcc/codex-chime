@@ -112,6 +112,10 @@ const text = {
     on: ['提醒已开启', 'Alerts on'],
     off: ['提醒已关闭', 'Alerts off'],
     setup: ['请检查接入', 'Check setup'],
+    reviewIssue: ['查看接入检查', 'Open setup'],
+    refreshLocal: ['重新检测本机', 'Check local setup'],
+    refreshRemote: ['重新检测远程', 'Retry remote monitor'],
+    setupCount: ['待处理的接入问题', 'Setup issues'],
     scope: ['应用范围', 'Scope'],
     global: ['全局默认', 'Global defaults'],
     add: ['＋ 添加项目…', '＋ Add project…'],
@@ -340,7 +344,8 @@ const text = {
     sessionLog: ['会话日志', 'Session logs'],
     remoteLogHint: ['请确认远端 Codex 正在当前项目写入日志。自定义数据目录可在本机设置 codexChime.remoteHomes。', 'Check that remote Codex is writing logs for this project. For a custom data directory, set codexChime.remoteHomes locally.'],
     remoteCodexMissing: ['未找到远端 Codex 扩展，Hook 信任状态可在远端 Codex 的 /hooks 中核对。', 'Remote Codex extension not found. Review hook trust with /hooks on the host.'],
-    remoteOffline: ['请重新连接 SSH 后检测。离线任务保留上次状态。', 'Reconnect to SSH and check again. Offline tasks keep their last known state.'],
+    remoteOffline: ['请确认 VS Code 已连接到该主机，再检测远程监听。', 'Check that VS Code is connected to this host, then retry the remote monitor.'],
+    reconnecting: ['正在自动重连', 'Reconnecting automatically'],
     monitor: ['自动监听会话日志', 'Monitor session logs'],
     monitorHint: ['在本机和已连接的 Linux SSH 主机上读取会话日志，识别任务进度、提问和异常。疑似待审批只在界面提示。', 'Read session logs on Windows and connected Linux SSH hosts for progress, questions and errors. Possible approvals are shown silently.'],
     starting: ['启动中', 'Starting'],
@@ -1157,7 +1162,7 @@ function renderApprovalHook(host, { label, editable, hint, lastHookAt, verified,
     byId(host + 'HookEvent').textContent = received;
 }
 
-function renderRemote(remote) {
+function renderRemote(remote, issue) {
     byId('remote').hidden = !remote;
     byId('integrationTitle').textContent = t(remote ? 'localConnection' : 'connection');
     if (!remote) return;
@@ -1165,7 +1170,7 @@ function renderRemote(remote) {
     const { status, reason, approval, transport } = remote;
     const transportLabel = transport === 'embedded' ? 'remoteEmbedded' :
         transport === 'legacy' ? 'remoteLegacy' : 'remoteMonitor';
-    byId('remoteTransport').textContent = t(transportLabel);
+    byId('remoteTransport').textContent = issue?.title || t(transportLabel);
     const indicator = byId('remoteStatus');
     const active = ['listening', 'waiting', 'format', 'unverified'].includes(status);
     const [major, minor] = (remote.version || '').split('.').map(Number);
@@ -1173,6 +1178,7 @@ function renderRemote(remote) {
     indicator.classList.toggle('success', status === 'listening');
     indicator.classList.toggle('failed', ['missing', 'incompatible', 'error', 'offline', 'format'].includes(status));
     const info = [];
+    if (status === 'offline') info.push(t('reconnecting'));
     if (remote.version) info.push('v' + remote.version);
     if (remote.lastHeartbeat) info.push(t('heartbeat') + ' ' + clock(remote.lastHeartbeat));
     if (Number.isFinite(remote.rtt)) info.push(t('roundTrip') + ' ' + Math.round(remote.rtt) + ' ms');
@@ -1185,7 +1191,12 @@ function renderRemote(remote) {
     if (active && remote.codex === false) hints.add('remoteCodexMissing');
     byId('remoteHint').textContent = [...hints].map(key => t(key)).join(' ');
     remoteButton('test').hidden = !active;
-    remoteButton('retry').hidden = ['unsupported', 'off', 'starting'].includes(status);
+    const retry = remoteButton('retry');
+    retry.hidden = ['unsupported', 'off', 'starting'].includes(status);
+    retry.textContent = t('refreshRemote');
+    retry.classList.toggle('primary', !!issue);
+    const container = issue ? byId('remoteMonitor') : byId('remoteTitle').parentElement;
+    if (retry.parentElement !== container) container.append(retry);
     const events = byId('remoteEvents');
     events.hidden = !active;
     events.replaceChildren();
@@ -1218,8 +1229,9 @@ function renderRemote(remote) {
     remoteButton('removeHook').hidden = !installed && approval !== 'unknown';
 }
 
-function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, monitor, settings }) {
-    renderRemote(remote);
+function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, monitor, settings, issues = [], focusIssue }) {
+    const byTarget = new Map(issues.map(item => [item.target, item]));
+    renderRemote(remote, byTarget.get('remoteMonitor'));
     byId('reloadNotice').hidden = !connection.reloadPending && !remote?.reloadPending;
     const monitorStatus = byId('monitorStatus');
     const status = monitor?.status || 'starting';
@@ -1249,6 +1261,8 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
     }
     const approval = integrationStatus('approval');
     const managed = connection.approvalManaged === true;
+    const localIssue = byTarget.get('localHooks');
+    byId('localHookTitle').textContent = localIssue && !needsTrust(approval) ? localIssue.title : t('localHook');
     let hookHint;
     if (connection.optional) hookHint = t('approvalHint') + ' ' + t('trustLater');
     else if (!managed && needsTrust(approval)) hookHint = t('trustHint');
@@ -1272,7 +1286,7 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
     byId('uninstall').hidden = !connection.managed;
     byId('uninstall').textContent = t(approvalOnly ? 'removeApproval' : 'uninstall');
     byId('refresh').disabled = busy;
-    byId('refresh').textContent = t(busy ? 'checking' : 'refresh');
+    byId('refresh').textContent = t(busy ? 'checking' : remote ? 'refreshLocal' : 'refresh');
     byId('diagnostics').hidden = false;
     const env = byId('environment');
     env.replaceChildren();
@@ -1290,8 +1304,44 @@ function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, 
         appendRow(env, [t('lastEvent'), eventLabel || t('none')], 'details');
         appendRow(env, [t('lastError'), errorLabel || t('none')], lastError ? 'details warning' : 'details');
     }
-    env.hidden = !diagnostics;
+    const environment = byTarget.get('environment');
+    if (environment) env.prepend(element('p', 'environmentIssue', environment.detail));
+    env.hidden = !diagnostics && !environment;
     byId('runtime').textContent = connection.runtimeScript ? t('runtime') + ' · ' + connection.runtimeScript : '';
+    for (const node of document.querySelectorAll('#check [data-severity]')) {
+        if (!byTarget.has(node.id)) {
+            delete node.dataset.severity;
+            node.removeAttribute('aria-label');
+            node.removeAttribute('tabindex');
+        }
+    }
+    for (const item of issues) {
+        const node = byId(item.target);
+        node.dataset.severity = item.severity;
+        node.setAttribute('aria-label', item.title);
+        node.tabIndex = -1;
+    }
+    if (focusIssue && byTarget.has(focusIssue)) {
+        const target = byId(focusIssue);
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'nearest' });
+    }
+}
+
+function renderSetupBanner(issues, tab) {
+    const first = issues[0];
+    const badge = byId('issueCount');
+    const banner = byId('setupBanner');
+    badge.hidden = !first;
+    banner.hidden = !first || tab === 'check';
+    if (!first) return;
+    badge.textContent = issues.length;
+    badge.dataset.severity = first.severity;
+    badge.setAttribute('aria-label', t('setupCount') + ' ' + issues.length);
+    banner.dataset.severity = first.severity;
+    // Avoid repeating an assistive announcement on every heartbeat.
+    if (byId('issueTitle').textContent !== first.title) byId('issueTitle').textContent = first.title;
+    if (byId('issueDetail').textContent !== first.detail) byId('issueDetail').textContent = first.detail;
 }
 
 window.addEventListener('message', ({ data }) => {
@@ -1337,6 +1387,8 @@ window.addEventListener('message', ({ data }) => {
     }
     byId('error').hidden = data.type !== 'fault';
     if (data.type === 'fault') {
+        byId('setupBanner').hidden = true;
+        byId('issueCount').hidden = true;
         byId('error').textContent = data.message;
         stopReading();
         lastHistory = undefined;
@@ -1374,15 +1426,18 @@ window.addEventListener('message', ({ data }) => {
     }
     const muted = settings.muteUntil > Date.now();
     const mode = settings.mode || 'normal';
-    const monitorIssue = ['error', 'format'].includes(data.monitor?.status) || (data.monitor?.status === 'off' && data.connection.optional);
-    const issue = monitorIssue ? monitorLabels[data.monitor.status] : data.connection.issue && 'setup';
+    const issues = data.issues || [];
+    const issue = issues[0];
+    renderSetupBanner(issues, tab);
     byId('enabled').checked = settings.enabled;
     byId('state').textContent = !settings.enabled ? t('off') :
-        muted ? t('until') + ' ' + clock(settings.muteUntil) : issue ? t(issue) :
+        muted ? t('until') + ' ' + clock(settings.muteUntil) : issue ? t('setup') :
         mode === 'normal' ? t('on') : t(mode + 'Mode');
+    if (issue && settings.enabled && !muted) byId('state').dataset.severity = issue.severity;
+    else delete byId('state').dataset.severity;
     byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !issue);
     const host = byId('host');
-    host.hidden = !data.remote || tab === 'check';
+    host.hidden = !data.remote || tab === 'check' || issue?.target === 'remoteMonitor' || issue?.target === 'remoteHooks';
     if (data.remote) {
         host.textContent = [data.remote.host || 'Remote-SSH', t(remoteLabels[data.remote.status] || 'remoteMissing')].join(' · ');
         host.title = t('check') + ' · ' + host.textContent;
@@ -1483,6 +1538,10 @@ byId('enabled').onchange = event => send('enabled', { value: event.target.checke
 byId('scope').onchange = event => send('scope', { value: event.target.value });
 onScopedEdit(byId('theme'), scope => send('theme', { scope, value: byId('theme').value }));
 byId('refresh').onclick = () => send('check');
+byId('reviewIssue').onclick = () => {
+    stopReading();
+    send('tab', { tab: 'check' });
+};
 byId('host').onclick = () => send('tab', { tab: 'check' });
 for (const button of document.querySelectorAll('[data-remote]')) {
     button.onclick = () => {

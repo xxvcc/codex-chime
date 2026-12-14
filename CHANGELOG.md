@@ -1,5 +1,18 @@
 # Codex Chime 更新日志
 
+## 1.5.4 · 2026-12-14
+
+- 本机或 Remote-SSH 监听异常、必要运行文件缺失时，状态栏显示红色 **Chime · 接入异常**。故障持续至少 15 秒后，VS Code 右下角会弹出通知。
+- 同一主机的同一故障跨窗口只提醒一次。可选择 **30 分钟后提醒**，检测到恢复后自动取消。静音、免打扰和演示期间暂停弹窗。
+- 设置页新增异常横幅和接入检查角标。点击 **查看接入检查** 可定位问题，分别重新检测本机或远程监听。已安装的 Hook 待信任、运行文件可更新、窗口待重载时仅在设置页显示橙色提示。
+- 修复会话日志恢复可读后仍显示异常的问题。单次播放失败会触发组件复查，避免误报监听故障。
+
+### English
+
+Local and Remote-SSH monitoring failures and missing runtime files now turn the status bar red. After at least 15 seconds, VS Code shows one notification per host and cause across windows. Choose **Open setup** to jump to the affected control or **Remind in 30 min** to defer the alert. Recovery cancels the reminder. Muting, quiet hours and presentation mode pause notifications.
+
+Settings highlights issues and shows a count beside **Setup**. Amber notices cover pending hook trust, runtime updates and window reloads. Chime also clears stale errors when session logs become readable again and checks playback components separately after a delivery failure.
+
 ## 1.5.3 · 2026-12-14
 
 - 修复在另一个项目窗口继续 Codex 会话后，长时间运行的任务和新提醒可能重新显示原项目名的问题。

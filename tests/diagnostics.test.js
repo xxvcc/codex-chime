@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
-const { inspectAudio, diagnosticReport } = require('../diagnostics');
+const { inspectAudio, diagnosticReport, setupMuted } = require('../diagnostics');
 const { readSettings } = require('../settings');
 
 function sandbox(t) {
@@ -12,6 +12,27 @@ function sandbox(t) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
 }
+
+test('setup notices respect global switches and quiet hours across midnight', t => {
+    const settings = readSettings(sandbox(t));
+    const now = new Date(2026, 1, 1, 22, 0).getTime();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const quiet = options => setupMuted({ ...settings, ...options });
+    assert.equal(quiet({}), false);
+    for (const option of [{ enabled: false }, { presentation: true }, { mode: 'silent' }, { muteUntil: now + 1 }]) {
+        assert.equal(quiet(option), true);
+    }
+    assert.equal(quiet({ muteUntil: now }), false);
+    assert.equal(quiet({ quietStart: '21:00', quietEnd: '23:00' }), true);
+    assert.equal(quiet({ quietStart: '22:00', quietEnd: '22:00' }), false);
+    assert.equal(quiet({ quietStart: '21:00', quietEnd: '' }), false);
+    const overnight = { quietStart: '22:00', quietEnd: '08:00' };
+    assert.equal(quiet(overnight), true);
+    t.mock.timers.setTime(new Date(2026, 1, 2, 7, 59).getTime());
+    assert.equal(quiet(overnight), true);
+    t.mock.timers.setTime(new Date(2026, 1, 2, 8, 0).getTime());
+    assert.equal(quiet(overnight), false);
+});
 
 test('local checks count unique missing sounds and waiting jobs and read final delivery receipts', async t => {
     const dir = sandbox(t);

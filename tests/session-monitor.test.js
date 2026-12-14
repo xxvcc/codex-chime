@@ -346,6 +346,65 @@ test('reports an empty directory separately from recognized activity', async t =
     assert.equal(health.at(-1).files, 1);
 });
 
+test('a successful sweep restores unchanged health after directory failures', async t => {
+    const states = [];
+    const s = setup(t, {
+        onHealth: value => states.push(value.status),
+        onError: () => states.push('error')
+    });
+    fs.writeFileSync(s.file, meta(s.thread) + start('active'));
+    await s.restart();
+    const denied = t.mock.method(fs.promises, 'readdir', async () => {
+        throw Object.assign(new Error('Read denied'), { code: 'EACCES' });
+    });
+    await s.refresh();
+    await s.refresh();
+    assert.deepEqual(states, ['listening', 'error', 'error']);
+    denied.mock.restore();
+    await s.refresh();
+    await s.refresh();
+    assert.deepEqual(states, ['listening', 'error', 'error', 'listening']);
+});
+
+test('unrelated incremental scans cannot clear an unreadable remote log', async t => {
+    let notify;
+    t.mock.method(fs, 'watch', (root, options, callback) => {
+        notify = callback;
+        return { on() {}, close() {} };
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let resolveScan;
+    let status;
+    const s = setup(t, {
+        remoteProject: () => true,
+        onHealth: value => { status = value.status; },
+        onError: error => assert.equal(error.code, 'EACCES'),
+        onEvents: () => resolveScan?.()
+    });
+    const other = randomUUID();
+    fs.writeFileSync(s.file, meta(s.thread) + start('active'));
+    fs.writeFileSync(s.fileFor(other), meta(other) + start('other'));
+    await s.restart();
+    const lstat = fs.promises.lstat;
+    const denied = t.mock.method(fs.promises, 'lstat', async file => {
+        if (file === s.file) throw Object.assign(new Error('Read denied'), { code: 'EACCES' });
+        return lstat(file);
+    });
+    await s.refresh();
+    assert.equal(status, 'error');
+    function change(file) {
+        const scanned = new Promise(resolve => { resolveScan = resolve; });
+        notify('change', path.relative(s.sessionsDir, file));
+        t.mock.timers.tick(100);
+        return scanned;
+    }
+    await change(s.fileFor(other));
+    assert.equal(status, 'error');
+    denied.mock.restore();
+    await change(s.file);
+    assert.equal(status, 'listening');
+});
+
 test('incomplete and malformed logs leave healthy conversations available', async t => {
     const health = [];
     const s = setup(t, { onHealth: value => health.push(value) });

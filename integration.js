@@ -120,7 +120,8 @@ function state(home, extensionPath) {
     const actual = forwardedTo || script;
     const available = !!entry && fs.existsSync(actual)
         && assets.slice(1).every(name => fs.existsSync(path.join(path.dirname(actual), name)));
-    const needsUpdate = !!(script === runtime && entry && extensionPath
+    const bundledMissing = !!extensionPath && assets.some(name => !fs.existsSync(path.join(extensionPath, name)));
+    const needsUpdate = !!(script === runtime && entry && extensionPath && !bundledMissing
         && (!available || assets.some(name => digest(path.join(path.dirname(runtime), name)) !== digest(path.join(extensionPath, name)))));
     let issue = '';
     if (optional) issue = '';
@@ -130,6 +131,7 @@ function state(home, extensionPath) {
     else if (!available || (!approvalOnly && (!complete || !approval || !question))) issue = '接入尚未完成，可通过一键接入补齐。';
     const status = {
         complete, approval, question, managed, issue, optional, approvalOnly, needsUpdate: !optional && needsUpdate,
+        bundledMissing,
         approvalManaged: script === runtime && approval && managedApproval(text, config, runtime),
         script: available ? script : null,
         runtimeScript: available ? actual : null
