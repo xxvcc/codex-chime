@@ -62,7 +62,7 @@ const text = {
     suspected: ['疑似待审批', 'Possible approval'],
     suspectedHint: ['会话日志显示可能需要审批，请打开 Codex 核对。此状态仅在界面提示。', 'Session activity suggests a possible approval. Open Codex to check. This indicator is visual only.'],
     suspectedSource: ['日志推断 · 仅界面提示', 'Session logs · visual only'],
-    upgradeSuspected: ['需要 1.3.0 或更高版本的采集器', 'Requires collector 1.3.0 or later'],
+    upgradeSuspected: ['当前兼容模式不支持疑似审批检测', 'Possible approvals unavailable in this compatibility mode'],
     longCommand: ['等待命令结束', 'Awaiting command result'],
     activityAgo: ['距上次活动', 'Since last activity'],
     remaining: ['题待答', 'unanswered'],
@@ -284,9 +284,10 @@ const text = {
     privacy: ['最近 100 条记录保存在本机。', 'The last 100 entries stay on this device.'],
     connection: ['Codex 接入', 'Codex integration'],
     localConnection: ['本机 Codex 接入', 'Local Codex integration'],
-    collector: ['远端采集器', 'Remote collector'],
+    remoteMonitor: ['远程监听', 'Remote monitoring'],
+    remoteEmbedded: ['内置监听', 'Built-in monitor'],
+    remoteLegacy: ['兼容模式 · Codex Chime Remote', 'Compatibility mode · Codex Chime Remote'],
     testRemote: ['测试远程通道', 'Test remote connection'],
-    installRemote: ['在 SSH 主机安装采集器', 'Install collector on SSH host'],
     remoteHook: ['远端审批提醒', 'Remote approval alerts'],
     localHook: ['本机审批提醒', 'Local approval alerts'],
     trustHook: ['核对并信任 Hook', 'Review and trust hook'],
@@ -298,38 +299,40 @@ const text = {
     reloadHint: ['请先保存工作。其他已打开的窗口可能仍在使用旧配置，可分别重载。', 'Save your work first. Other open windows may still be using the previous settings. Reload them individually.'],
     reloadWindow: ['重载当前窗口', 'Reload this window'],
     lastHook: ['最近收到审批事件', 'Last approval event'],
-    remoteUpgrade: ['将远端采集器更新到 1.4.0 或更高版本，即可在这里管理信任。', 'Update the remote collector to 1.4.0 or later to manage trust here.'],
+    remoteUpgrade: ['当前兼容模式下，请在远端管理信任。', 'Manage trust on the host while using this compatibility mode.'],
     addRemoteHook: ['接入远端审批提醒', 'Add remote approval hook'],
     repairRemoteHook: ['检查并修复远端审批接入', 'Check and repair remote approval hook'],
     removeRemoteHook: ['移除远端接入', 'Remove remote approval hook'],
     hookVerified: ['已收到审批事件', 'Approval event received'],
     hookInstalled: ['已配置', 'Configured'],
-    remoteOldTrust: ['更新远端采集器至 1.2.1 或更高版本可检测信任状态。', 'Update the remote collector to 1.2.1 or later to check hook trust.'],
-    remoteQueryFailed: ['暂时无法读取远端 Hook 状态，请检查远端 Codex 后重新检测。', 'Check Codex on the remote host and retry the hook check.'],
+    remoteQueryFailed: ['无法核实远端 Hook 状态。请检查远端 Codex 扩展，或在该主机的 Codex 中使用 /hooks 核对。', 'Could not verify hook trust. Check the remote Codex extension or run /hooks in Codex on that host.'],
     remoteTrust: ['在此主机用同一用户打开 Codex 的 /hooks，核对并信任 Chime 的 PermissionRequest。', 'On this host, open /hooks in Codex as the same user to review and trust Chime’s PermissionRequest hook.'],
     hookRequires: ['可选接入，需要远端 Python 3 和可信的 PermissionRequest。', 'Optional. Requires Python 3 and a trusted PermissionRequest hook on the host.'],
     heartbeat: ['最近心跳', 'Last heartbeat'],
     received: ['已收事件', 'Events received'],
     roundTrip: ['往返耗时', 'Round trip'],
-    remoteMissing: ['采集器未响应', 'Collector unavailable'],
-    remoteMissingHint: ['在当前 SSH 主机上安装或启用 Codex Chime Remote，然后重新检测。', 'Install or enable Codex Chime Remote on this SSH host, then check again.'],
+    remoteMissing: ['远程监听未响应', 'Remote monitor unavailable'],
+    remoteMissingHint: ['确认 SSH 已连接，打开受信任的 Linux 项目文件夹后重新检测。', 'Check the SSH connection, open a trusted Linux project folder and try again.'],
+    remoteRuntime: ['远端需要 Node.js 18 或更高版本。请检查 VS Code Server 或系统的 Node.js。', 'Node.js 18 or later is required on Linux. Check the VS Code Server runtime or the system Node.js installation.'],
+    remoteBootstrap: ['内置监听启动失败。请检查远端终端能否启动，以及临时目录是否可写。', 'The built-in monitor could not start. Check the remote terminal and write access to temporary storage.'],
+    remoteTimeout: ['连接远程监听超时。请检查 SSH 连接后重新检测。', 'The remote monitor timed out. Check the SSH connection and try again.'],
     incompatible: ['版本不兼容', 'Incompatible versions'],
-    incompatibleHint: ['将本机与远端扩展更新到兼容版本后重新检测。', 'Update both extensions to compatible versions and check again.'],
-    unsupported: ['当前环境暂不支持远程提醒', 'Remote alerts unavailable in this environment'],
+    incompatibleHint: ['请更新本机 Codex Chime，重载 SSH 窗口后重新检测。', 'Update Codex Chime locally, reload the SSH window and try again.'],
+    unsupported: ['仅支持 Linux Remote-SSH', 'Requires Linux over Remote-SSH'],
     noWorkspace: ['请在远端打开项目文件夹。', 'Open a project folder on the remote host.'],
     permission: ['请检查远端用户读取 Codex 会话目录的权限。', 'Check that the remote user can read the Codex sessions directory.'],
     polling: ['文件监听不可用，正在轮询。', 'Polling while the file watcher is unavailable.'],
-    invalidConfig: ['请检查远端 Codex 配置与会话目录。', 'Check the remote Codex configuration and session directory.'],
-    storage: ['远端采集器无法保存状态，请检查目录权限和可用空间。', 'Check the collector’s storage permissions and free space on the host.'],
+    invalidConfig: ['请检查远端 Codex 配置。codexChime.remoteHomes 中的目录需要使用 Linux 绝对路径。', 'Check the remote Codex configuration. Paths in codexChime.remoteHomes must be absolute Linux paths.'],
+    storage: ['远端无法保存监听状态，请检查目录权限和可用空间。', 'Could not save monitor state. Check storage permissions and free space on the host.'],
     python: ['请在远端安装 Python 3 以使用审批提醒。', 'Install Python 3 on the host for approval alerts.'],
     overload: ['事件积压，正在等待重新同步。', 'Waiting for the event backlog to sync.'],
     remoteLog: ['任务完成与终止失败', 'Completion and terminal errors'],
     sessionLog: ['会话日志', 'Session logs'],
-    remoteLogHint: ['检查远端 CODEX_HOME，与运行 Codex 的用户和会话目录保持一致。', 'Check that CODEX_HOME matches the user and sessions directory used by remote Codex.'],
-    remoteCodexMissing: ['远端未检测到 Codex 扩展。', 'Codex extension undetected on the remote host.'],
+    remoteLogHint: ['请确认远端 Codex 正在当前项目写入日志。自定义数据目录可在本机设置 codexChime.remoteHomes。', 'Check that remote Codex is writing logs for this project. For a custom data directory, set codexChime.remoteHomes locally.'],
+    remoteCodexMissing: ['未找到远端 Codex 扩展，Hook 信任状态可在远端 Codex 的 /hooks 中核对。', 'Remote Codex extension not found. Review hook trust with /hooks on the host.'],
     remoteOffline: ['请重新连接 SSH 后检测。离线任务保留上次状态。', 'Reconnect to SSH and check again. Offline tasks keep their last known state.'],
     monitor: ['自动监听会话日志', 'Monitor session logs'],
-    monitorHint: ['读取本机会话日志，识别任务进度、提问和异常。疑似待审批只在界面提示。', 'Read session logs for progress, questions and errors. Possible approvals are shown silently.'],
+    monitorHint: ['在本机和已连接的 Linux SSH 主机上读取会话日志，识别任务进度、提问和异常。疑似待审批只在界面提示。', 'Read session logs on Windows and connected Linux SSH hosts for progress, questions and errors. Possible approvals are shown silently.'],
     starting: ['启动中', 'Starting'],
     listening: ['监听中', 'Listening'],
     monitorOff: ['监听已关闭', 'Monitor off'],
@@ -1048,6 +1051,11 @@ const remoteHints = {
     missing: 'remoteMissingHint', offline: 'remoteOffline', incompatible: 'incompatibleHint',
     waiting: 'remoteLogHint', unverified: 'remoteLogHint', error: 'remoteLogHint', format: 'remoteLogHint'
 };
+const remoteReasons = {
+    runtime: 'remoteRuntime', bootstrap: 'remoteBootstrap', timeout: 'remoteTimeout', missing: 'remoteLogHint',
+    noWorkspace: 'noWorkspace', permission: 'permission', polling: 'polling', invalidConfig: 'invalidConfig',
+    storage: 'storage', python: 'python', cancelled: 'cancelled', overload: 'overload', unsupported: 'unsupported'
+};
 const remoteApprovals = {
     off: 'notConnected', installed: 'hookInstalled', verified: 'hookInstalled', unavailable: 'unavailable', unknown: 'review'
 };
@@ -1083,26 +1091,30 @@ function renderRemote(remote) {
     byId('integrationTitle').textContent = t(remote ? 'localConnection' : 'connection');
     if (!remote) return;
     byId('remoteTitle').textContent = remote.host || 'Remote-SSH';
-    const { status, reason, approval } = remote;
-    const collector = byId('remoteStatus');
+    const { status, reason, approval, transport } = remote;
+    const transportLabel = transport === 'embedded' ? 'remoteEmbedded' :
+        transport === 'legacy' ? 'remoteLegacy' : 'remoteMonitor';
+    byId('remoteTransport').textContent = t(transportLabel);
+    const indicator = byId('remoteStatus');
     const active = ['listening', 'waiting', 'format', 'unverified'].includes(status);
-    const install = status === 'missing' || status === 'incompatible';
     const [major, minor] = (remote.version || '').split('.').map(Number);
-    collector.textContent = t(remoteLabels[status] || 'remoteMissing');
-    collector.classList.toggle('success', status === 'listening');
-    collector.classList.toggle('failed', install || ['error', 'offline', 'format'].includes(status));
+    indicator.textContent = t(remoteLabels[status] || 'remoteMissing');
+    indicator.classList.toggle('success', status === 'listening');
+    indicator.classList.toggle('failed', ['missing', 'incompatible', 'error', 'offline', 'format'].includes(status));
     const info = [];
     if (remote.version) info.push('v' + remote.version);
     if (remote.lastHeartbeat) info.push(t('heartbeat') + ' ' + clock(remote.lastHeartbeat));
     if (Number.isFinite(remote.rtt)) info.push(t('roundTrip') + ' ' + Math.round(remote.rtt) + ' ms');
     if (Number.isInteger(remote.received)) info.push(t('received') + ' ' + remote.received);
     byId('remoteInfo').textContent = info.join(' · ');
-    const reasons = ['noWorkspace', 'permission', 'polling', 'invalidConfig', 'storage', 'python', 'cancelled', 'overload', 'unsupported'];
-    const hint = reasons.includes(reason) ? reason : remoteHints[status];
-    byId('remoteHint').textContent = [hint && t(hint), remote.codex === false && t('remoteCodexMissing')].filter(Boolean).join(' ');
-    remoteButton('install').hidden = !install;
+    const hint = Object.hasOwn(remoteReasons, reason) ? remoteReasons[reason] : remoteHints[status];
+    const hints = new Set();
+    if (transport === 'legacy' && Object.hasOwn(remoteReasons, remote.fallbackReason)) hints.add(remoteReasons[remote.fallbackReason]);
+    if (hint) hints.add(hint);
+    if (active && remote.codex === false) hints.add('remoteCodexMissing');
+    byId('remoteHint').textContent = [...hints].map(key => t(key)).join(' ');
     remoteButton('test').hidden = !active;
-    remoteButton('retry').hidden = status === 'unsupported';
+    remoteButton('retry').hidden = ['unsupported', 'off', 'starting'].includes(status);
     const events = byId('remoteEvents');
     events.hidden = !active;
     events.replaceChildren();
@@ -1112,7 +1124,7 @@ function renderRemote(remote) {
         if (remote.lastParsed) details.push(t('monitorParsed') + ' ' + clock(remote.lastParsed));
         appendRow(events, [t('remoteLog'), details.join(' · ') || t(remoteLabels[status])], '');
         appendRow(events, [t('question'), t('sessionLog') + ' · ' + t(remoteLabels[status])], '');
-        const supported = major > 1 || (major === 1 && minor >= 3);
+        const supported = transport === 'embedded' || major > 1 || (major === 1 && minor >= 3);
         appendRow(events, [t('suspected'), t(supported ? 'suspectedSource' : 'upgradeSuspected')], '');
     }
     byId('remoteHooks').hidden = !active;
@@ -1121,7 +1133,7 @@ function renderRemote(remote) {
     const supportsTrust = remote.supportsConsent === true;
     let hookHint;
     if (!installed) hookHint = t('hookRequires') + (supportsTrust && approval === 'off' ? ' ' + t('trustLater') : '');
-    else if (!remote.approvalTrust) hookHint = t('remoteOldTrust');
+    else if (!remote.approvalTrust) hookHint = t('remoteTrust');
     else if (label === 'review') hookHint = t('remoteQueryFailed');
     else if (!supportsTrust && needsTrust(label)) hookHint = t('remoteUpgrade') + ' ' + t('remoteTrust');
     else if (remote.approvalManaged === false && needsTrust(label)) hookHint = t('remoteTrust');

@@ -1,10 +1,12 @@
 # Codex Chime
 
-[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Windows VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-1.4.0.vsix) · [Linux collector VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-remote-1.4.0.vsix) · [Privacy](PRIVACY.md)
+[中文](README.md) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [Download VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.0/codex-chime-1.5.0.vsix) · [Privacy](PRIVACY.md)
 
 **One chime means Codex finished a turn. Two mean it needs your reply.** When several projects are running in VS Code, open **Tasks** to see which conversation needs attention. Click its name to return to it. Each project can have its own sounds, spoken alerts and desktop cards.
 
-## Stable release 1.4.0
+## 1.5.0 · Built-in Remote-SSH monitoring
+
+**Install Chime once on Windows.** When you open a trusted Linux project in VS Code over Remote-SSH, Chime reads session logs on the host and delivers chimes, speech and desktop cards on Windows. Filter **Tasks** by host to distinguish projects with the same name.
 
 **Session monitoring works by default without hooks.** Windows can also recognize visible Codex approval cards. For background conversations, add the optional approval hook separately on Windows or on a specific SSH host. Chime uses the standard Codex startup process without an extra launcher. Codex handles commands, file changes and permission requests under your existing policies.
 
@@ -14,7 +16,7 @@
 
 Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech uses an installed Windows voice.
 
-1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan. For offline setup, open `codex-chime-1.4.0.vsix` using **Install from VSIX**. Reload the window when prompted.
+1. Search for `@id:Longlan.codex-chime` in Extensions and install Codex Chime by Longlan locally on Windows. For offline setup, open `codex-chime-1.5.0.vsix` using **Install from VSIX**. Reload the window when prompted.
 2. Open a trusted project, click **Chime** in the status bar and select **English**. Check that **Setup → Monitor session logs** is on and that Codex writes session logs.
 3. Use **Setup → Runtime → Test all channels** to check the chime, voice and desktop card. Start a Codex task to verify live alerts.
 
@@ -22,13 +24,23 @@ Use Windows 10 or 11, Windows PowerShell 5.1 and VS Code 1.95 or later. Speech u
 
 ### Remote-SSH
 
-1. Connect to Linux using Remote-SSH and open a trusted project directory. Install [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote) 1.4.0 on each SSH host. Search for `@id:Longlan.codex-chime-remote` or install `codex-chime-remote-1.4.0.vsix` on that host.
-2. In **Setup**, check the host, version and latest heartbeat. Select **Test remote connection**, then run a Codex task in this project.
-3. The remote default is `$CODEX_HOME/sessions` or `~/.codex/sessions`. For another location, set `codexChimeRemote.codexHome` in remote user settings to the absolute parent directory of `sessions`, then choose **Check again**.
+1. Connect to Linux using Remote-SSH and open a trusted project folder. Keep **Monitor session logs** enabled.
+2. In the SSH window, open **Chime → Setup** and check the host, **Built-in monitor** status and latest heartbeat. Select **Test remote connection**, then run a Codex task in this project.
+3. If startup fails, check that the host can launch a terminal, write temporary files and run Node.js 18 or later. Chime tries the Node.js runtime bundled with VS Code Server first, then the system runtime. Select **Check again** after fixing the problem.
 
-The collector parses logs on Linux and sends event metadata for projects inside the current workspace roots over the existing SSH connection. Windows handles chimes, speech and cards. Filter **Tasks** by host to distinguish projects with the same name. Opening a remote task targets the matching SSH window and requires a compatible Codex editor.
+Chime reads `$CODEX_HOME/sessions` or `~/.codex/sessions` on Linux. For custom locations, open **User Settings (JSON)** on Windows. Map each SSH alias to the absolute Linux path of the directory containing `sessions`. Save and select **Check again** in the corresponding window.
 
-Keep the SSH window online for live alerts. State can become stale during a disconnect. Recovery uses available logs and a short retry queue. Temporary prompts and some errors may disappear before reconnection. [Data and recovery](PRIVACY.md)
+```json
+{
+  "codexChime.remoteHomes": {
+    "dev-linux": "/srv/dev/.codex"
+  }
+}
+```
+
+**Upgrading from the separate collector?** You can keep Codex Chime Remote and existing approval hooks. With the default home, if the built-in monitor fails to start, Chime tries an installed collector and displays **Compatibility mode** when connected. Hosts listed in `codexChime.remoteHomes` use only the built-in monitor so an older collector cannot select another directory. The built-in monitor also recognizes the old `codexChimeRemote.codexHome` user setting if VS Code exposes it locally. If you set a custom path only on the remote host, add it under that host’s alias on Windows.
+
+The built-in monitor runs in a dedicated hidden terminal and sends task events for the current workspace roots over the existing SSH connection. Opening a remote task targets the matching SSH window and requires a compatible Codex editor. Keep the SSH window online for live alerts. State can become stale during a disconnect. Recovery uses available logs and a short retry queue. Temporary prompts and some errors may disappear before reconnection. [Data and recovery](PRIVACY.md)
 
 ## How alerts work
 
@@ -43,13 +55,13 @@ Card detection depends on the default window title, a visible English or Simplif
 
 ## Optional approval hook
 
-![Setup example showing an SSH host awaiting trust and the last approval event on Windows](docs/setup.png)
+![Setup showing a connected built-in monitor with a pending remote hook and a trusted local hook](docs/setup.png)
 
 1. In **Setup**, choose **Add approval alerts** or **Add remote approval hook** where Codex runs. The optional Linux hook needs system Python 3. Chime backs up existing configuration before adding `PermissionRequest` on a fresh install.
 2. Review the target host, configuration path and command in the VS Code dialog. Choose **Trust and Reload Window** to let Codex reload the configuration in this window. With tasks in progress, choose **Trust and Reload Later**. If you cancel, return to **Review and trust hook** on the same host. Other open windows may still use older settings. Save your work and reload them individually as needed.
 3. Select **Check again**. **Trusted** reflects the trust recorded by Codex. **Last approval event** shows when a request was received. To verify delivery, check that the time updates after a real approval request on that host.
 
-Trust applies to all projects sharing that user's Codex configuration on the selected host. Chime offers to trust only its own managed alert script. If the version is too old, the command has changed or the check fails, open **Codex Settings → Hooks** or run `/hooks` on the same host, as the same user, with the same `CODEX_HOME`. Earlier collectors can still send completion, question and failure events. Use 1.4.0 on both sides to manage remote trust in Setup.
+Trust applies to all projects sharing that user's Codex configuration on the selected host. Chime offers to trust only its own managed alert script. Remote trust management in Setup requires locating the executable bundled with the official Codex extension. If detection fails, the version is too old, the command has changed or the check fails, open **Codex Settings → Hooks** or run `/hooks` on the same host, as the same user, with the same `CODEX_HOME`.
 
 Existing `notify`, `PermissionRequest` and local `PreToolUse` integrations continue to work. Chime deduplicates events from logs and integrations. Choose **Update runtime** or **Repair integration** when prompted under **Setup** and check hook trust. If an older `codex-sound.ps1` forwards to another directory, update the complete set of scripts and audio files there too.
 
@@ -129,7 +141,7 @@ Expand **Diagnostic log** to filter the last 100 events by outcome. Check the tr
 
 ## Removal and development
 
-With default monitoring alone, uninstall directly. For managed hooks on each host, open **Setup** and select **Revoke trust**, then **Remove remote approval hook** or **Remove local approval hook**. Use **Disconnect** for older full integrations. Reload as prompted before uninstalling the collector and main extension. Manage custom hooks and forwarding scripts separately. [Retention and cleanup](PRIVACY.md)
+With default monitoring alone, uninstall directly. For managed hooks on each host, open **Setup** and select **Revoke trust**, then **Remove remote approval hook** or **Remove local approval hook**. Use **Disconnect** for older full integrations. Reload as prompted before uninstalling Chime. If you previously installed Codex Chime Remote, you can uninstall it separately on each SSH host. Manage custom hooks and forwarding scripts separately. [Retention and cleanup](PRIVACY.md)
 
 Build on Windows with Node 24, npm and Windows PowerShell 5.1. Run `npm ci`, `npm test` and `npm run package`. Press F5 in VS Code to start the Extension Development Host. Use a separate `CODEX_HOME` for testing.
 

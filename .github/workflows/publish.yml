@@ -24,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extension: ${{ fromJSON((github.event.release.tag_name || inputs.tag) == 'v1.1.0' && '["codex-chime"]' || '["codex-chime-remote","codex-chime"]') }}
+        # The standalone remote package was shipped only with the 1.2–1.4 releases.
+        extension: ${{ fromJSON((startsWith(github.event.release.tag_name || inputs.tag, 'v1.2.') || startsWith(github.event.release.tag_name || inputs.tag, 'v1.3.') || startsWith(github.event.release.tag_name || inputs.tag, 'v1.4.')) && '["codex-chime-remote","codex-chime"]' || '["codex-chime"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: marketplace

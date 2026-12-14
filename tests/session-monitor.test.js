@@ -178,9 +178,9 @@ test('retries, free text and utilization percentages cannot trigger terminal ale
 
 test('typed failures produce one alert and recovery needs a new assistant output in the same thread', async t => {
     const s = setup(t, { includeLifecycle: true, includeFailures: true });
+    await s.restart();
     const interrupted = done('one', { error: { codex_error_info: { response_stream_disconnected: {} } } });
     const response = line('response_item', { type: 'message', role: 'assistant' });
-    await s.restart();
     await s.append(meta(s.thread) + start('one') + interrupted + line('event_msg', { type: 'task_failed' }));
     assert.equal(s.tasks()[0].status, 'failed');
     const other = randomUUID();

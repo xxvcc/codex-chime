@@ -24,7 +24,7 @@ function consentMessage(code, en) {
 async function confirmHook(vscode, review, { en, remote, connected }) {
     const tr = (zh, english) => en ? english : zh;
     const grant = review.action === 'trust';
-    const host = (remote ? 'Linux SSH' : 'Windows') + ' · ' + os.hostname();
+    const host = (remote ? 'Linux SSH' : 'Windows') + ' · ' + (remote && review.host || os.hostname());
     const title = grant ? tr('信任叮咚的审批提醒 Hook？', 'Trust the Chime approval alert hook?')
         : tr('撤销叮咚审批提醒 Hook 的信任？', 'Revoke trust for the Chime approval alert hook?');
     const action = grant ? tr('信任并重载窗口', 'Trust and Reload Window') : tr('撤销信任并重载窗口', 'Revoke and Reload Window');

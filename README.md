@@ -1,10 +1,12 @@
 # Codex Chime · 叮咚
 
-[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 Windows 版 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-1.4.0.vsix) · [下载 Linux 采集器](https://github.com/xxvcc/codex-chime/releases/download/v1.4.0/codex-chime-remote-1.4.0.vsix) · [隐私说明](PRIVACY.md)
+[English](README.en.md) · [VS Code 扩展市场](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime) · [下载 VSIX](https://github.com/xxvcc/codex-chime/releases/download/v1.5.0/codex-chime-1.5.0.vsix) · [隐私说明](PRIVACY.md)
 
 **Codex 主任务完成响一声，等你回复响两声。** 多个项目同时运行时，在 VS Code 的任务中心查看哪个会话需要你，点击任务名称就能返回。还可以按项目设置铃声、语音播报和桌面卡片。
 
-## 1.4.0 正式版
+## 1.5.0 · 内置 Remote-SSH 监听
+
+**只需在 Windows 安装一次叮咚。** 在 VS Code 里通过 Remote-SSH 打开受信任的 Linux 项目时，叮咚自动在远端解析会话日志，在 Windows 播放铃声、语音和桌面卡片。每台主机都可以在任务中心单独筛选。
 
 **默认开启会话监听，无需配置 Hook。** Windows 可以识别已显示的 Codex 审批卡。在后台运行多个会话时，可在接入检查里为本机或指定 SSH 主机单独接入审批提醒。叮咚沿用官方 Codex 启动方式，无需额外启动器。命令执行、文件修改和权限申请仍由 Codex 按你的审批策略处理。
 
@@ -14,7 +16,7 @@
 
 适用于 Windows 10 或 11、Windows PowerShell 5.1、VS Code 1.95 及以上版本。语音播报使用 Windows 本地语音包。
 
-1. 在扩展视图搜索 `@id:Longlan.codex-chime`，安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.4.0.vsix`。按 VS Code 提示重新加载窗口。
+1. 在 Windows 的 VS Code 扩展视图搜索 `@id:Longlan.codex-chime`，在本机安装 Longlan 发布的 Codex Chime。离线安装可使用 **从 VSIX 安装** 打开 `codex-chime-1.5.0.vsix`。按 VS Code 提示重新加载窗口。
 2. 打开受信任的项目，点击状态栏 **Chime → 接入检查**。确认 **自动监听会话日志** 已开启，Codex 正在写入会话日志。
 3. 用 **运行环境 → 完整测试** 检查铃声、语音和卡片，再让 Codex 执行一次任务，确认实际提醒。
 
@@ -22,13 +24,23 @@
 
 ### Remote-SSH
 
-1. 通过 Remote-SSH 连接 Linux，打开受信任的项目目录。在每台 SSH 主机上安装 1.4.0 版 [Codex Chime Remote](https://marketplace.visualstudio.com/items?itemName=Longlan.codex-chime-remote)。可搜索 `@id:Longlan.codex-chime-remote` 或在该主机上安装 `codex-chime-remote-1.4.0.vsix`。
-2. 在 **接入检查** 查看主机、版本和最近心跳。选择 **测试远程通道**，再在当前项目运行一次 Codex 任务。
-3. 采集器默认读取远端 `$CODEX_HOME/sessions` 或 `~/.codex/sessions`。若位置不同，在 VS Code 远程用户设置里将 `codexChimeRemote.codexHome` 设为包含 `sessions` 的绝对路径，重新检测。
+1. 通过 Remote-SSH 连接 Linux，打开受信任的项目文件夹。保持 **自动监听会话日志** 开启。
+2. 在 SSH 窗口打开 **Chime → 接入检查**，查看主机名、**内置监听** 状态和最近心跳。选择 **测试远程通道**，再在当前项目运行一次 Codex 任务。
+3. 如启动失败，检查远端能否启动终端、写入临时目录和运行 Node.js 18 或更高版本。叮咚优先使用 VS Code Server 自带的 Node.js，其次是系统版本。修复后点击 **重新检测**。
 
-采集器在 Linux 解析日志，仅通过现有 SSH 连接上报当前工作区根目录及其子目录内的任务事件。Windows 负责声音、语音与卡片。任务中心可按主机筛选同名项目。点击远程任务时，Chime 尝试在对应 SSH 窗口打开会话，需要 Codex 支持会话编辑器。
+远端默认读取 `$CODEX_HOME/sessions` 或 `~/.codex/sessions`。如果 Codex 使用其他数据目录，在 Windows 的 VS Code **用户设置 (JSON)** 中，以 SSH 主机别名为键，填写包含 `sessions` 的 Linux 绝对路径。保存后在对应窗口重新检测。
 
-请保持对应的 SSH 窗口在线。断线后，任务状态可能过期。重连时采集器会尝试用可用日志和短期队列恢复，临时弹窗和部分错误可能无法补报。[数据与恢复](PRIVACY.md)
+```json
+{
+  "codexChime.remoteHomes": {
+    "dev-linux": "/srv/dev/.codex"
+  }
+}
+```
+
+**从独立采集器升级** 时，可保留 Codex Chime Remote 和已有的审批 Hook。使用默认目录时，若内置监听启动失败，叮咚会尝试使用已安装的采集器，接入页显示 **兼容模式**。为主机指定 `codexChime.remoteHomes` 后，该主机仅使用内置监听，避免旧采集器读取其他目录。内置监听也能沿用 VS Code 向本机扩展提供的旧版用户设置 `codexChimeRemote.codexHome`。如果只在远端设置过自定义目录，建议在本机按主机填写一次。
+
+内置程序通过专用隐藏终端运行，仅通过现有 SSH 连接上报当前工作区目录下的任务事件。点击远程任务时，Chime 尝试在对应 SSH 窗口打开会话，需要 Codex 支持会话编辑器。请保持该窗口在线。断线后任务状态可能过期，重连时会尝试用可用日志和短期队列恢复，临时弹窗和部分错误可能无法补报。[数据与恢复](PRIVACY.md)
 
 ## 哪些情况会触发提醒
 
@@ -43,13 +55,13 @@
 
 ## 可选接入审批 Hook
 
-![接入检查示例，远端主机待信任，本机已信任并显示最近收到审批事件的时间](docs/setup.png)
+![接入检查示例，内置监听已连接，远端审批 Hook 待信任，本机已信任](docs/setup.png)
 
 1. 在 **接入检查** 下按 Codex 实际运行位置选择 **接入审批提醒** 或 **接入远端审批提醒**。Linux 仅此项需要系统 Python 3。Chime 先备份已有配置，新接入只添加 `PermissionRequest`。
 2. 在 VS Code 确认框核对主机、配置路径和提醒命令。选择 **信任并重载窗口**，让当前窗口中的 Codex 重新读取配置。任务还在运行时，可选 **仅信任，稍后重载**。如果取消，可稍后回到该主机选择 **核对并信任 Hook**。其他已打开的窗口可能仍在用旧配置，请分别保存工作并按需重载。
 3. 选择 **重新检测**。**已信任** 表示 Codex 已记录该命令的信任。**最近收到审批事件** 显示上次收到请求的时间。要验证实际接入，请在该主机完成一次需要审批的操作，检查时间是否更新。
 
-每台主机的信任单独保存，对共用该用户 Codex 配置的所有项目生效。叮咚只为自己管理的提醒脚本请求信任。若版本过旧、命令被改动或查询失败，可在对应主机以同一用户、同一 `CODEX_HOME` 打开 Codex 的 **设置 → Hooks** 或 CLI 的 `/hooks` 核对。旧采集器仍可发送完成、提问和失败提醒，在接入页管理远端信任需要两端升级到 1.4.0。
+每台主机的信任单独保存，对共用该用户 Codex 配置的所有项目生效。叮咚只为自己管理的提醒脚本请求信任。在接入页管理远端信任需要能定位官方 Codex 扩展附带的程序。若无法定位、版本过旧、命令被改动或查询失败，可在对应主机以同一用户、同一 `CODEX_HOME` 打开 Codex 的 **设置 → Hooks** 或 CLI 的 `/hooks` 核对。
 
 已有的 `notify`、`PermissionRequest` 和本机 `PreToolUse` 可继续使用。Chime 会对日志和已有接入收到的同一事件去重。若 **接入检查** 提示更新，选择 **更新运行文件** 或 **补齐接入**，再核对 Hook 信任。旧版 `codex-sound.ps1` 若转发到其他目录，请同步更新目标目录中的整套脚本和音频文件。
 
@@ -129,7 +141,7 @@
 
 ## 完全卸载
 
-只使用默认监听时可直接卸载。接入过 Hook 时，在每台对应主机的 **接入检查** 中先 **撤销信任**，再选择 **移除远端接入** 或 **移除本机接入**。旧版完整接入选择 **撤销接入**。按提示重载后再卸载采集器与主扩展。手动配置的 Hook 和转发脚本由原配置管理。[数据保留和清理](PRIVACY.md)
+只使用默认监听时可直接卸载。接入过 Hook 时，在每台对应主机的 **接入检查** 中先 **撤销信任**，再选择 **移除远端接入** 或 **移除本机接入**。旧版完整接入选择 **撤销接入**。按提示重载后再卸载叮咚。以前单独安装的 Codex Chime Remote 可在相应 SSH 主机上独立卸载。手动配置的 Hook 和转发脚本由原配置管理。[数据保留和清理](PRIVACY.md)
 
 ## 开发与参考
 

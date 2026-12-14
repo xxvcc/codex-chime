@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { trustStates } = require('./hooks');
+const { embeddedChannel, sshAlias, mappedHome } = require('./embedded');
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const rootId = /^[\da-f]{32,64}$/;
@@ -38,8 +39,8 @@ function clientId(folder) {
 }
 
 function hostLabel(authority) {
-    const alias = authority?.match(/^ssh-remote\+([\w.-]{1,64})$/i)?.[1];
-    if (alias && !/^[a-f0-9]{24,}$/i.test(alias)) return 'SSH · ' + alias;
+    const alias = sshAlias(authority);
+    if (/^[\w.-]{1,64}$/.test(alias || '')) return 'SSH · ' + alias;
     return 'SSH · ' + digest(authority || '').slice(0, 6);
 }
 
@@ -126,7 +127,7 @@ async function timed(request, timeout) {
     let timer;
     try {
         return await Promise.race([request, new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Chime timeout')), timeout);
+            timer = setTimeout(() => reject(Object.assign(new Error('Chime timeout'), { code: 'timeout' })), timeout);
         })]);
     } finally { clearTimeout(timer); }
 }
@@ -148,11 +149,45 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
     let busy = false;
     let inspectTrust = false;
     let lastSource;
+    let embedded;
+
+    function disconnect() {
+        embedded?.dispose();
+        embedded = undefined;
+        if (enabled && channel?.snapshotId) {
+            // Stop pending claims immediately, even while VS Code itself is still alive.
+            try { writeState(Date.now(), false); }
+            catch { /* The inbox also expires snapshots if local storage is unavailable. */ }
+        }
+        if (channel && !channel.worker) {
+            void Promise.resolve(vscode.commands.executeCommand('codexChimeRemote.connect', {
+                protocol: 1, clientId: channel.clientId, windowId, token: channel.token, enabled: false
+            })).catch(() => {});
+        }
+        channel = undefined;
+        register(false);
+    }
+
+    function offline() {
+        disconnect();
+        state.status = 'offline';
+        retryAt = Date.now() + 3000;
+        changed();
+    }
+
+    function send(active, action, en) {
+        if (active.worker) return active.worker.manage(action, en);
+        return vscode.commands.executeCommand('codexChimeRemote.manage', { token: active.token, action, en });
+    }
 
     function register(active) {
         updateWindow(active ? { sourceId: channel.sourceId, hostLabel: state.host,
             roots: channel.roots.map(key => 'ssh:' + channel.sourceId + '/' + key),
             names: channel.names, codex: state.codex } : null);
+    }
+
+    function writeState(at, online) {
+        atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks, snapshotId: channel.snapshotId });
     }
 
     function receive(message) {
@@ -172,7 +207,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
                 channel.snapshotId = digest([channel.token, message.seq]);
             }
             const online = !['error', 'off', 'format'].includes(message.status);
-            atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks, snapshotId: channel.snapshotId });
+            writeState(at, online);
             if (data.batch.length) {
                 const key = digest([windowId, channel.token, message.seq]);
                 const snapshots = new Map((data.tasks || channel.tasks).map(task => [task.threadId, task]));
@@ -227,8 +262,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         changed();
         let trust = 'hookQueryFailed';
         try {
-            const reply = await timed(vscode.commands.executeCommand('codexChimeRemote.manage',
-                { token: active.token, action: 'checkTrust' }), 12000);
+            const reply = await timed(send(active, 'checkTrust'), 15000);
             if (reply?.ok && [...trustStates, 'codexMissing', 'hookTimeout', 'hookNotFound'].includes(reply.trust)) {
                 trust = reply.trust;
             }
@@ -242,22 +276,49 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         const id = ++revision;
         const started = Date.now();
         busy = true;
-        channel = undefined;
+        disconnect();
         state.approvalTrust = undefined;
         state.supportsConsent = false;
         state.approval = 'unknown';
-        register(false);
+        state.transport = undefined;
+        state.fallbackReason = undefined;
+        state.reason = '';
+        state.version = '';
         state.status = enabled ? 'starting' : 'off';
         const token = randomUUID();
         const folders = vscode.workspace.workspaceFolders || [];
         const names = folders.map(root => root.name.replace(/[\x00-\x1f]/g, '').slice(0, 64));
         state.host = hostLabel(folders[0]?.uri.authority);
+        const current = () => !disposed && revision === id && enabled && vscode.workspace.isTrusted;
         try {
+            if (!current()) return;
+            if (!folders.length) { state.status = 'error'; state.reason = 'noWorkspace'; return; }
             fs.mkdirSync(folder, { recursive: true });
-            const result = await timed(vscode.commands.executeCommand('codexChimeRemote.connect', {
-                protocol: 1, clientId: clientId(folder), windowId, token, enabled
-            }), 12000);
-            if (disposed || revision !== id || !enabled) return;
+            const request = { protocol: 1, clientId: clientId(folder), windowId, token, enabled: true };
+            let result;
+            if (vscode.window?.createTerminal) {
+                try {
+                    embedded = embeddedChannel(vscode, folders, request, receive, () => {
+                        if (current()) offline();
+                    });
+                    result = await timed(embedded.open(), 35000);
+                } catch (error) {
+                    if (!current()) return;
+                    embedded?.dispose();
+                    embedded = undefined;
+                    state.fallbackReason = ['runtime', 'timeout', 'storage', 'permission', 'unsupported', 'invalidConfig']
+                        .includes(error.code) ? error.code : 'bootstrap';
+                    // Older collectors cannot honor the per-host directory override.
+                    if (['unsupported', 'invalidConfig'].includes(state.fallbackReason) ||
+                        mappedHome(vscode, folders[0].uri.authority) !== undefined) throw error;
+                }
+            }
+            if (!current()) return;
+            if (!embedded) {
+                result = await timed(vscode.commands.executeCommand('codexChimeRemote.connect', request), 12000);
+            }
+            if (!current()) return;
+            state.transport = embedded ? 'embedded' : 'legacy';
             if (result?.protocol !== 1) { state.status = 'incompatible'; return; }
             updateHealth(result);
             state.codex = result.codex === true;
@@ -269,18 +330,25 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
                 result.roots.every(key => rootId.test(key)));
             channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
+                worker: embedded, clientId: request.clientId,
                 supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
             state.supportsConsent = result.supportsConsent === true;
             if (lastSource !== channel.sourceId) state.reloadPending = false;
             lastSource = channel.sourceId;
             register(true);
+            embedded?.listen();
             if (inspectTrust) void checkTrust();
         } catch {
-            if (id === revision && enabled) state.status = state.lastHeartbeat ? 'offline' : 'missing';
+            if (current()) {
+                disconnect();
+                state.reason = state.fallbackReason || 'storage';
+                state.status = state.lastHeartbeat ? 'offline' : 'error';
+            }
         } finally {
             if (!disposed && id === revision) {
+                if (!channel) disconnect();
                 busy = false;
-                retryAt = Date.now() + 15000;
+                retryAt = Date.now() + (['runtime', 'unsupported', 'invalidConfig', 'noWorkspace'].includes(state.reason) ? 300000 : 15000);
                 changed();
             }
         }
@@ -288,13 +356,14 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
 
     const receiver = vscode.commands.registerCommand('codexChime.receiveRemote', receive);
     const folders = vscode.workspace.onDidChangeWorkspaceFolders(() => { if (enabled) void connect(); });
+    const config = vscode.workspace.onDidChangeConfiguration?.(event => {
+        if (enabled && (event.affectsConfiguration('codexChime.remoteHomes') ||
+            event.affectsConfiguration('codexChimeRemote.codexHome'))) void connect();
+    });
     const timer = setInterval(() => {
         if (!enabled || busy || disposed) return;
         if (channel && Date.now() - state.lastHeartbeat > 45000) {
-            channel = undefined;
-            register(false);
-            state.status = 'offline';
-            changed();
+            offline();
         }
         if (!channel && Date.now() > retryAt) void connect();
     }, 5000);
@@ -310,16 +379,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
             void connect();
         },
         async manage(action, options = {}) {
-            if (action === 'install') {
-                const selection = await vscode.window.showOpenDialog({
-                    title: 'Codex Chime Remote · VSIX', canSelectMany: false, filters: { VSIX: ['vsix'] },
-                    defaultUri: vscode.Uri.file(require('node:os').homedir())
-                });
-                if (!selection) { state.reason = 'cancelled'; return false; }
-                if (!/^codex-chime-remote-[\d.]+\.vsix$/i.test(path.basename(selection[0].fsPath))) return false;
-                await vscode.commands.executeCommand('workbench.extensions.installExtension', selection[0]);
-            }
-            if (action === 'install' || action === 'retry') {
+            if (action === 'retry') {
                 await connect();
                 return !!channel;
             }
@@ -328,8 +388,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
                 !(consent ? state.supportsConsent : ['test', 'installHook', 'removeHook'].includes(action))) return false;
             const active = channel;
             const before = active.seq;
-            const reply = await timed(vscode.commands.executeCommand('codexChimeRemote.manage',
-                { token: active.token, action, en: options.en }), action === 'test' ? 10000 : 180000);
+            const reply = await timed(send(active, action, options.en), action === 'test' ? 10000 : 180000);
             if (channel !== active || disposed || !enabled || !vscode.workspace.isTrusted) return false;
             if (consent && reply?.ok) {
                 if (reply.trust !== (action === 'trustHook' ? 'trusted' : 'untrusted')) return false;
@@ -356,9 +415,11 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
         },
         dispose() {
             disposed = true;
+            disconnect();
             clearInterval(timer);
             receiver.dispose();
             folders.dispose();
+            config?.dispose();
         }
     };
 }

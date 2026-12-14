@@ -436,7 +436,7 @@ function activate(context) {
     }
 
     async function manageRemote(action) {
-        if (!remote.manage || !['install', 'retry', 'test', 'installHook', 'removeHook', 'trustHook', 'revokeHook'].includes(action)) return;
+        if (!remote.manage || !['retry', 'test', 'installHook', 'removeHook', 'trustHook', 'revokeHook'].includes(action)) return;
         const options = { en: settings.language === 'en', reload: reloadWindow };
         let ok = await remote.manage(action, options).catch(() => false);
         if (ok && action === 'test') {
@@ -447,7 +447,7 @@ function activate(context) {
             ['untrusted', 'modified'].includes(remote.state.approvalTrust)) return manageRemote('trustHook');
         let message = ok ? tr('远程操作已完成', 'Remote action completed') :
             consentMessage(remote.state.reason, options.en) ||
-            tr('远程操作未完成，请检查采集器与 SSH 连接。', 'Check the remote collector and SSH connection.');
+            tr('远程操作未完成，请检查远端监听与 SSH 连接。', 'Check remote monitoring and the SSH connection.');
         if (ok && action === 'installHook' && remote.state.approvalTrust !== 'trusted') {
             message = tr('请在远端 Codex 的 /hooks 核对审批提醒。', 'Review the hook with /hooks in remote Codex.');
         }

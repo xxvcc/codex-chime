@@ -1,5 +1,15 @@
 # Codex Chime 更新日志
 
+## 1.5.0 · 2026-12-14
+
+- Remote-SSH 监听已内置。只需在 Windows 安装叮咚，打开受信任的 Linux SSH 文件夹即可自动接入。
+- 接入检查显示内置监听状态、连接故障和修复提示。内置监听启动失败时，可使用已安装的 Codex Chime Remote 进入兼容模式。
+- 在本机设置 `codexChime.remoteHomes` 可按 SSH 别名指定 Linux 上的 Codex 数据目录。已有远端审批 Hook 可继续使用。
+
+### English
+
+Install Chime once on Windows for local and Linux Remote-SSH projects. Opening a trusted SSH folder starts the built-in monitor. Setup shows connection issues and identifies compatibility mode when Chime falls back to an existing collector. Use `codexChime.remoteHomes` in local settings to specify a custom Codex home for each SSH alias. Existing remote approval hooks continue to work.
+
 ## 1.4.0 正式版 · 2026-12-14
 
 - 本机与 Linux Remote-SSH 采集器同步进入正式版。默认使用会话日志识别完成、提问和终止失败，疑似审批保持静音。

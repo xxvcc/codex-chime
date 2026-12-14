@@ -20,11 +20,15 @@ Codex Chime 在本机处理提醒。扩展不提供遥测、远程推送或云�
 
 ### Remote-SSH
 
-安装 Linux 采集器并启用监听后，采集器在远端解析该用户的 Codex 日志，只上报匹配当前 SSH 窗口工作区根目录的任务。Chime 通过 VS Code 现有 SSH 连接发送来源、窗口、会话、轮次和请求标识、项目键、事件类别、任务状态、时间、计数及组件健康信息。项目键由远端目录和仅保存在该主机的随机值计算。聊天正文、会话标题、回复摘要、工具参数和输出、完整日志路径及凭据均排除在事件数据之外。主机与项目显示名来自 VS Code 窗口信息或本机设置，可能出现在语音、卡片与历史中。
+启用自动监听并通过 Remote-SSH 打开受信任的 Linux 项目文件夹后，Chime 使用 VS Code 的专用隐藏终端启动临时 Node.js 进程。它通过现有 SSH 连接和 VS Code 工作区文件系统传送内置程序及小型事件文件。远端启动前会校验程序。窗口关闭或失联约 45 秒后，程序会尝试退出并清理专用的 `/tmp/codex-chime-*` 目录。异常中断可能留下临时文件。若内置监听启动失败，Chime 会尝试连接用户已安装的旧采集器。
 
-在会话所在设备上判断疑似审批。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。符合审批卡检测条件时，采集器还会发送由会话、轮次和调用标识生成的摘要。远端状态可包含 Hook 接入与信任状态、最近收到审批事件的时间。原始工具命令、参数和日志正文留在来源设备。
+日志在 Linux 上解析，只上报匹配当前 SSH 窗口工作区根目录的任务。Chime 发送来源、窗口、会话、轮次和请求标识、项目键、事件类别、任务状态、时间、计数及组件健康信息。项目键由远端目录和仅保存在该主机的随机值计算。聊天正文、会话标题、回复摘要、工具参数和输出、完整日志路径及凭据均排除在事件数据之外。主机与项目显示名来自 VS Code 窗口信息或本机设置，可能出现在语音、卡片与历史中。
 
-Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。采集器扫描时清理超过 24 小时的审批记录。撤销接入并停止采集器后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
+可选的本机设置 `codexChime.remoteHomes` 保存 SSH 别名与远端 Codex 数据目录的对应关系。连接时，Chime 将匹配的目录传给该主机。你发起接入、移除或信任操作时，内置监听将相关主机名和配置路径发给本机原生确认框。核对信任或撤销信任时，确认框还会显示该 Hook 的提醒命令。
+
+在会话所在设备上判断疑似审批。远端快照包含疑似待审批数量、起始时间、日志文件标识摘要、修改时间、已读位置和快照时间，用于去重、排序和重连恢复。符合审批卡检测条件时，远端还会发送由会话、轮次和调用标识生成的摘要。远端状态可包含 Hook 接入与信任状态、最近收到审批事件的时间。原始工具命令、参数和日志正文留在来源设备。
+
+Linux 在远端 `CODEX_HOME/codex-chime-remote/` 保存来源标识、项目键生成数据、监听时间和短期重试队列。可选的审批脚本从 Hook 输入中提取会话和请求标识、时间及轮次、工具等字段的摘要值。远端程序扫描时清理超过 24 小时的审批记录。撤销接入并停止远端监听后，可移除该目录。配置备份保存在原配置旁，可能包含私有设置，请单独管理。
 
 Windows 在本机数据目录的 `remote/` 下保存客户端标识、来源和窗口快照、待投递事件及去重记录，`actions/` 用于传递临时卡片操作和响应。工作区登记、任务快照、设置与历史可能包含主机标签、项目键和跳转所需的会话标识。断线后保留的快照会在超过 24 小时后的扫描中清理。清空提醒记录会保留这些独立的状态文件。
 
@@ -72,11 +76,15 @@ If you add the optional approval hook, Chime registers its command in the local 
 
 ### Remote-SSH
 
-With the Linux collector installed and monitoring enabled, the collector parses the remote user’s Codex logs on that host. It reports tasks under the current SSH window’s workspace roots. Chime sends source, window, session, turn and request identifiers, project keys, event types, task state, timestamps, counts and component health over the existing VS Code SSH connection. Project keys use the remote directory and a random value stored only on that host. Events exclude conversation text, titles, summaries, tool arguments and output, full log paths and credentials. Host and project labels come from VS Code window information or local preferences and can appear in speech, cards and history.
+With monitoring enabled, opening a trusted Linux project folder over Remote-SSH starts a temporary Node.js process in a dedicated hidden VS Code terminal. Chime transfers the bundled program and small event files through the VS Code workspace file system over the existing SSH connection. The host checks the program before running it. When the window closes or the connection has been lost for about 45 seconds, the process attempts to exit and clean up its private `/tmp/codex-chime-*` directory. An abrupt interruption can leave temporary files behind. If startup fails, Chime tries to connect to a previously installed collector.
+
+Chime parses session logs on Linux and reports tasks under the current SSH window’s workspace roots. Chime sends source, window, session, turn and request identifiers, project keys, event types, task state, timestamps, counts and component health. Project keys use the remote directory and a random value stored only on that host. Events exclude conversation text, titles, summaries, tool arguments and output, full log paths and credentials. Host and project labels come from VS Code window information or local preferences and can appear in speech, cards and history.
+
+The optional `codexChime.remoteHomes` setting maps SSH aliases to Codex directories in local VS Code settings. Chime sends the selected directory to the corresponding host when connecting. When you initiate hook installation, removal or a trust review, the built-in monitor sends the host name and configuration path to a native confirmation dialog on Windows. The dialog also shows the hook command when you review or revoke trust.
 
 Chime evaluates possible approvals on the host running the session. Snapshots include a candidate count and timestamp, a digest identifying the log, its modification time, read position and snapshot time for ordering, deduplication and recovery. For eligible approval card checks, the collector also sends a digest of session, turn and call identifiers. Remote health data can include integration and trust status and the last approval event time. Raw tool commands, arguments and log contents stay on the source device.
 
-Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. Collector scans remove approval records older than 24 hours. After removing the hook and stopping the collector, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
+Linux stores the source identity, project key material, listener timestamp and short retry queue in the remote `CODEX_HOME/codex-chime-remote/` directory. The optional approval observer extracts session and request identifiers, timestamps and hashes of turn and tool fields from hook input. Remote scans remove approval records older than 24 hours. After removing the hook and stopping remote monitoring, you can delete this directory. Manage backups next to the original configuration separately as they can contain private settings.
 
 Windows stores the client ID, source and window snapshots, pending events and deduplication records under `remote/` in its Chime data folder. The `actions/` folder holds temporary card actions and responses. Workspace registrations, task snapshots, settings and history can include host labels, project keys and identifiers used for navigation. Scans remove disconnected snapshots older than 24 hours. These independent state files survive clearing alert history.
 

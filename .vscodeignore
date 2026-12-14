@@ -20,6 +20,14 @@
 !chime-history.ps1
 !workspace.js
 !remote-bridge.js
+!embedded.js
+!remote/loader.js
+!remote/runtime.js
+!remote/worker.js
+!remote/collector.js
+!remote/storage.js
+!remote/approvals.js
+!remote/approval.py
 !remote-inbox.js
 !activity.js
 !identity.js
