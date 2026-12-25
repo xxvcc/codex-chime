@@ -19,13 +19,22 @@ function Publish-ChimeFile([string]$Temporary, [string]$Destination) {
 }
 
 function Get-ChimeDigest {
-    param([string]$Key, [switch]$Hex)
+    param([string]$Key)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Key))
-        if ($Hex) { return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant() }
         return [Convert]::ToBase64String($bytes)
     } finally { $sha.Dispose() }
+}
+
+# Merge only alerts admitted under the same switch state. Local groups are
+# independent of SSH monitoring and retain the pre-upgrade key format.
+function Get-ChimeAlertStamp($Notice) {
+    $stamp = [string][long]$Notice.alertsSince
+    if ($Notice.client -ceq 'remote' -and $Notice.remoteAlertsSince) {
+        $stamp += '/' + [long]$Notice.remoteAlertsSince
+    }
+    return $stamp
 }
 
 function Register-ChimePrompt {
@@ -77,8 +86,8 @@ function Get-ChimeSessionPath {
 function Test-ChimeNewMessage([string]$Text) {
     # Keep the reply boundary consistent with session-monitor.js. Codex also
     # records injected context under the user role when resuming a thread.
-    return $Text.Trim() -and $Text -notmatch '<send_user_message_question_reply>' -and
-        $Text -notmatch '^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)'
+    return $Text.Trim() -and
+        $Text -notmatch '^\s*(?:<(?:environment_context|user_instructions|permissions_instructions|turn_aborted|subagent_notification|send_user_message_question_reply)(?:\s|>)|# AGENTS\.md instructions\b)'
 }
 
 function Get-ChimeLargeOutput([string]$Head, [string]$Tail) {
@@ -86,17 +95,22 @@ function Get-ChimeLargeOutput([string]$Head, [string]$Tail) {
     # A partial line or an unfamiliar output format cannot confirm resolution.
     $start = [regex]::Match($Head, '(?<!\\)"output"\s*:\s*(["\[])')
     if (-not $start.Success) { return }
-    $end = if ($start.Groups[1].Value -eq '"') {
+    $ends = if ($start.Groups[1].Value -eq '"') {
         [regex]::Match($Tail, '(?<!\\)(?:\\\\)*"\s*(?=,|})')
     } else {
-        [regex]::Match($Tail, '\]\s*(?=,|})')
+        # Text and nested items may themselves contain "]," or "]}". Work
+        # backwards over the bounded suffix and verify the outer JSON.
+        [regex]::Matches($Tail, '\]\s*(?=,|})', [Text.RegularExpressions.RegexOptions]::RightToLeft)
     }
-    if (-not $end.Success) { return }
-    $json = $Head.Substring(0, $start.Groups[1].Index) + 'null' + $Tail.Substring($end.Index + $end.Length)
-    try { $record = ConvertFrom-Json -InputObject $json } catch { return }
-    if ($record.type -eq 'response_item' -and $record.payload.call_id -is [string] -and
-        $record.payload.type -in @('function_call_output','custom_tool_call_output')) {
-        return @{ type = 'response_item'; payload = $record.payload; omittedOutput = $true }
+    $prefix = $Head.Substring(0, $start.Groups[1].Index) + 'null'
+    foreach ($end in $ends) {
+        if (-not $end.Success) { continue }
+        $json = $prefix + $Tail.Substring($end.Index + $end.Length)
+        try { $record = ConvertFrom-Json -InputObject $json } catch { continue }
+        if ($record.type -eq 'response_item' -and $record.payload.call_id -is [string] -and
+            $record.payload.type -in @('function_call_output','custom_tool_call_output')) {
+            return @{ type = 'response_item'; payload = $record.payload; omittedOutput = $true }
+        }
     }
 }
 
@@ -218,13 +232,14 @@ function Test-ChimeQuestionAcknowledged($Output) {
 
 function Get-ChimeTurnState {
     param([string]$Path, [string]$Turn, [string]$ApprovalId, [string]$ApprovalNameHash, [switch]$ForPrompt)
-    $state = @{ questions = @{}; duration = $null; approval = $false; started = $false; stale = $false; done = $false; asked = $false; resolved = $false }
+    $state = @{ questions = [hashtable]::new([StringComparer]::Ordinal); duration = $null; approval = $false; started = $false; stale = $false; done = $false; asked = $false; resolved = $false }
     if (-not $Path -or -not $Turn) { return $state }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $tools = [hashtable]::new([StringComparer]::Ordinal)
     $matchingCalls = [hashtable]::new([StringComparer]::Ordinal)
     $seenCalls = [hashtable]::new([StringComparer]::Ordinal)
     $current = $Turn
+    $targetQuestion = $null
     $hasUserInput = $false
     $truncated = $false
     foreach ($record in (Get-ChimeTurnRecords $Path ([ref]$truncated))) {
@@ -246,7 +261,10 @@ function Get-ChimeTurnState {
                 if (-not $state.questions[$key].async) { $state.questions.Remove($key) }
             }
         }
-        if ($record.type -eq 'turn_context') { continue }
+        if ($record.type -eq 'turn_context') {
+            if ($recordTurn -eq $Turn) { $state.started = $true }
+            continue
+        }
         switch ($item.type) {
             'task_started' {
                 if (-not $recordTurn -or $current -ne $Turn) { continue }
@@ -263,6 +281,10 @@ function Get-ChimeTurnState {
                 if ($failed) { $state.questions.Clear() }
                 if ($current -ne $Turn) { continue }
                 $state.done = $true
+                $completed = [DateTimeOffset]::MinValue
+                if ($record.timestamp -and [DateTimeOffset]::TryParse($record.timestamp, [ref]$completed)) {
+                    $state.completedAt = $completed.ToUnixTimeMilliseconds()
+                }
                 if ($failed) { $state.aborted = $true }
                 if ($null -ne $item.duration_ms) { $state.duration = $item.duration_ms }
             }
@@ -289,8 +311,8 @@ function Get-ChimeTurnState {
                     }
                     continue
                 }
-                if ($current -eq $Turn) { $state.asked = $true }
-                if ($record.timestamp -and ($now - [DateTimeOffset]::Parse($record.timestamp).ToUnixTimeMilliseconds()) -gt 86400000) { continue }
+                if ($current -eq $Turn -and (-not $ApprovalId -or $id -ceq $ApprovalId)) { $state.asked = $true }
+                if ($record.timestamp -and ($now - [DateTimeOffset]::Parse($record.timestamp).ToUnixTimeMilliseconds()) -ge 86400000) { continue }
                 $count = 1
                 try {
                     $argsData = $item.arguments
@@ -300,6 +322,7 @@ function Get-ChimeTurnState {
                 } catch { }
                 if ($count -eq 0) { continue }
                 $state.questions[$id] = @{ turn = $current; async = $item.name.EndsWith('_async'); count = $count; answered = @{} }
+                if ($current -eq $Turn -and $id -ceq $ApprovalId) { $targetQuestion = $state.questions[$id] }
             }
             { $_ -in @('function_call_output','custom_tool_call_output','exec_command_begin','exec_command_end','patch_apply_begin','patch_apply_end') } {
                 if (-not $id) { continue }
@@ -335,6 +358,11 @@ function Get-ChimeTurnState {
         foreach ($key in @($state.questions.Keys)) {
             if ($state.questions[$key].turn -ne $Turn) { $state.questions.Remove($key) }
         }
+    }
+    # Track the requested call separately. Other questions can remain open
+    # after this one is answered or superseded, even in a later turn.
+    if ($targetQuestion -and -not [object]::ReferenceEquals($targetQuestion, $state.questions[$ApprovalId])) {
+        $state.resolved = $true
     }
     # A missing prefix blocks completion but cannot dismiss an observed prompt.
     if ($truncated -and -not $ForPrompt) { $state.stale = $true }
@@ -397,11 +425,14 @@ function Test-ChimeResolved {
     if (-not $Notice.session_id -or -not $Notice.turn_id) { return $false }
     try {
         $state = Get-ChimeNoticeState $Notice
+        if ($Notice.kind -eq 'question' -and $Notice.tool_use_id -and
+            $state.questions.ContainsKey($Notice.tool_use_id)) { return $false }
+        # A detached async acknowledgement alone cannot prove an answer.
+        if ($state.resolved -and ($Notice.kind -eq 'approval' -or $state.asked)) { return $true }
         if (-not $state.started) { return [bool]$state.stale }
-        if ($Notice.kind -eq 'approval') { return $state.done -or $state.stale -or $state.resolved }
+        if ($Notice.kind -eq 'approval') { return $state.done -or $state.stale }
         if (-not $state.asked) { return $state.done }
-        if ($Notice.tool_use_id -and $state.questions.ContainsKey($Notice.tool_use_id)) { return $false }
-        return $state.questions.Count -eq 0 -or $state.resolved
+        return $state.questions.Count -eq 0
     } catch { return $false }
 }
 

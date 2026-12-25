@@ -22,10 +22,11 @@ function fixture(t) {
     const folders = ['/srv/api', '/srv/api/Sub'];
     let service;
     let connected = true;
-    async function start() {
+    async function start(options = {}) {
         service?.dispose();
         service = createCollector({
             home, clientId, token: randomUUID(), folders, codex: true, enabled: true,
+            turnProof: () => true, ...options,
             send(frame) {
                 frames.push(frame);
                 return { accepted: connected };
@@ -38,15 +39,22 @@ function fixture(t) {
         const file = path.join(logs, 'rollout-test-' + id + '.jsonl');
         fs.appendFileSync(file, JSON.stringify({ type, timestamp: new Date().toISOString(), payload }) + '\n');
     }
-    function begin(cwd = '/srv/api/Sub/hidden', id = threadId) {
-        append('session_meta', { source: 'vscode', id, cwd }, id);
+    function begin(cwd = '/srv/api/Sub/hidden', id = threadId, extra = {}) {
+        append('session_meta', { source: 'vscode', originator: 'codex_vscode', id, cwd, ...extra }, id);
         append('event_msg', { type: 'task_started', turn_id: turnId }, id);
+    }
+    async function current() {
+        await service.refresh();
+        const count = frames.length;
+        service.heartbeat();
+        await waitFor(() => frames.length > count);
+        return frames.findLast(frame => frame.token === service.token && frame.tasks?.length).tasks[0];
     }
     t.after(() => {
         service?.dispose();
         fs.rmSync(home, { force: true, recursive: true, maxRetries: 3 });
     });
-    return { home, frames, start, append, begin, threadId, turnId, disconnect() { connected = false; },
+    return { home, frames, start, append, begin, current, clientId, threadId, turnId, disconnect() { connected = false; },
         reconnect() { connected = true; } };
 }
 
@@ -58,6 +66,96 @@ async function waitFor(check) {
     }
     assert.fail('Expected a collector frame');
 }
+
+test('SSH rejects other apps in the same root, including hook approvals and waiting questions', async t => {
+    const s = fixture(t);
+    const service = await s.start({ turnProof: id => id === s.threadId });
+    assert.equal(hookState(service.directory, '/usr/bin/python3').change(false).ok, true);
+    const denied = [];
+    for (const meta of [
+        { source: 'cli', originator: 'codex_cli_rs' }, { source: 'exec', originator: 'codex_exec' },
+        { originator: 'Codex Desktop' }, { originator: 'codex_work_desktop' }, { originator: undefined },
+        { thread_source: 'subagent' }, { source: 'vscode', originator: 'codex_vscode' }
+    ]) {
+        const id = randomUUID();
+        denied.push(id);
+        s.begin('/srv/api/Sub', id, meta);
+        s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'other' }, id);
+        const request = { threadId: id, turnHash: digest(s.turnId), callHash: digest('other'),
+            toolHash: digest('exec_command'), at: Date.now() };
+        fs.writeFileSync(path.join(service.directory, 'approvals', randomUUID() + '.json'), JSON.stringify(request));
+        s.append('response_item', { type: 'function_call', name: 'request_user_input', call_id: 'question' }, id);
+    }
+    await service.refresh();
+    service.heartbeat();
+    const hello = service.handshake();
+    assert.equal(hello.vscodeOnly, true);
+    assert.equal(hello.turnVerified, true);
+    assert.equal(hello.approval, hookState(service.directory).status);
+    assert.equal(hello.lastHookAt, undefined);
+    s.begin();
+    const active = await s.current();
+    assert.equal(active.threadId, s.threadId);
+    assert.deepEqual(active.approvalIds, []);
+    for (const frame of s.frames) {
+        assert.equal(frame.vscodeOnly, true);
+        assert.equal(frame.turnVerified, true);
+        assert.equal(frame.lastHookAt, undefined);
+        for (const row of [...frame.events, ...(frame.tasks || []), ...(frame.checks || [])]) {
+            assert.equal(row.threadId, s.threadId);
+        }
+    }
+    for (const id of denied) assert.ok(!JSON.stringify(s.frames).includes(id));
+});
+
+test('SSH stays silent without server logs, even if an editor rollout is present', async t => {
+    const s = fixture(t);
+    const service = await s.start({ turnProof: undefined });
+    s.begin();
+    s.append('event_msg', { type: 'task_complete', turn_id: s.turnId });
+    await service.refresh();
+    service.heartbeat();
+    await waitFor(() => s.frames.some(frame => frame.tasks));
+    assert.ok(!JSON.stringify(s.frames).includes(s.threadId));
+    assert.deepEqual(fs.readdirSync(path.join(service.directory, 'outbox')), []);
+});
+
+test('a verified SSH turn cannot authorize a later turn in the same conversation', async t => {
+    const s = fixture(t);
+    const service = await s.start({ turnProof: (id, turn) => id === s.threadId && turn === s.turnId });
+    s.begin();
+    s.append('event_msg', { type: 'task_complete', turn_id: s.turnId });
+    await service.refresh();
+    const prior = await waitFor(() => s.frames.find(frame => frame.events.some(event => event.kind === 'complete')));
+    const next = randomUUID();
+    s.append('event_msg', { type: 'task_started', turn_id: next });
+    s.append('response_item', { type: 'function_call', name: 'request_user_input', call_id: 'other' });
+    s.append('event_msg', { type: 'task_complete', turn_id: next });
+    await service.refresh();
+    service.heartbeat();
+    await waitFor(() => s.frames.some(frame => frame.seq > prior.seq));
+    assert.ok(!JSON.stringify(s.frames).includes(next));
+});
+
+test('the VS Code SSH outbox cannot replay a pre-filter queued event into a matching thread', async t => {
+    const s = fixture(t);
+    s.begin();
+    const first = await s.start();
+    const roots = first.handshake().roots;
+    first.dispose();
+    const legacy = { threadId: s.threadId, turnId: s.turnId, projectKey: roots[1], startedAt: Date.now(),
+        updatedAt: Date.now(), kind: 'complete', terminal: true, callId: '' };
+    const key = digest(JSON.stringify([legacy.threadId, legacy.turnId, 'terminal', '']));
+    for (const namespace of [[], ['codex_vscode'], ['turnVerified']]) {
+        const prefix = digest(JSON.stringify([...namespace, s.clientId, roots.slice().sort()]));
+        const file = path.join(first.directory, 'outbox', prefix + '-' + key + '.json');
+        fs.writeFileSync(file, JSON.stringify(legacy), { mode: 0o600 });
+    }
+    const current = await s.start();
+    const frame = await waitFor(() => s.frames.find(item => item.token === current.token && item.tasks?.length));
+    assert.deepEqual(frame.events, []);
+    assert.equal(frame.tasks[0].threadId, s.threadId);
+});
 
 test('SSH filters POSIX roots, redacts payloads and retries unconfirmed events across restart', async t => {
     const s = fixture(t);
@@ -93,7 +191,7 @@ test('the SSH collector marks a partial queue until its last event frame', async
         [[32, true], [1, false]]);
 });
 
-test('an old SSH batch never uses a verification row from a different project', async t => {
+async function moveOfflineTask(t, newer) {
     const s = fixture(t);
     const first = await s.start();
     s.disconnect();
@@ -101,42 +199,55 @@ test('an old SSH batch never uses a verification row from a different project', 
     s.append('event_msg', { type: 'task_complete', turn_id: s.turnId });
     await first.refresh();
     const original = await waitFor(() => s.frames.find(frame => frame.events.length));
+    assert.equal(original.events.length, 2);
     first.dispose();
     const file = path.join(s.home, 'sessions', 'rollout-test-' + s.threadId + '.jsonl');
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('/srv/api/Sub/hidden', '/srv/api'));
     await delay(20);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < newer; i++) {
         const id = randomUUID();
         s.begin('/srv/api', id);
         s.append('event_msg', { type: 'task_complete', turn_id: s.turnId }, id);
     }
     s.reconnect();
     const second = await s.start();
-    const restored = await waitFor(() => s.frames.find(frame => frame.token === second.token && frame.events.length));
-    assert.deepEqual(restored.events, original.events);
+    const restored = await waitFor(() => s.frames.find(frame => frame.token === second.token && frame.tasks));
+    assert.deepEqual(restored.events, []);
+    assert.deepEqual(fs.readdirSync(path.join(second.directory, 'outbox')), []);
+    assert.equal(restored.tasks[0].projectKey, second.handshake().roots[0]);
+    return { restored, threadId: s.threadId };
+}
+
+test('an old SSH batch never uses a verification row from a different project', async t => {
+    const { restored, threadId } = await moveOfflineTask(t, 20);
     assert.equal(restored.tasks.length, 20);
-    assert.ok(restored.tasks.every(row => row.threadId !== s.threadId));
+    assert.ok(restored.tasks.every(row => row.threadId !== threadId));
     assert.equal(restored.checks, undefined);
 });
 
-test('SSH tracks command execution and cross-turn pending questions without sending text', async t => {
+test('moving a visible SSH conversation invalidates queued events for its previous root', async t => {
+    const { restored, threadId } = await moveOfflineTask(t, 0);
+    assert.equal(restored.tasks[0].threadId, threadId);
+});
+
+test('SSH retains cross-turn questions without sending command state or text', async t => {
     const s = fixture(t);
     const service = await s.start();
     s.begin();
     s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'shell123', arguments: 'private' });
     await service.refresh();
-    await waitFor(() => s.frames.some(frame => frame.tasks?.[0]?.longCommand));
+    await waitFor(() => s.frames.some(frame => frame.tasks?.[0]?.running));
     s.append('response_item', { type: 'function_call_output', call_id: 'shell123', output: 'private' });
     s.append('response_item', { type: 'function_call', name: 'request_user_input_async', call_id: 'private-question' });
     s.append('event_msg', { type: 'task_complete', turn_id: s.turnId });
     await service.refresh();
     const question = await waitFor(() => s.frames.find(frame => frame.events.some(item => item.kind === 'question')));
-    assert.equal(question.tasks[0].longCommand, false);
+    assert.doesNotMatch(JSON.stringify(s.frames), /longCommand|suspectedIds/);
     assert.equal(question.events[0].callId, question.tasks[0].questionIds[0]);
     assert.doesNotMatch(JSON.stringify(s.frames), /private|shell123|exec_command|"kind":"complete"/);
 });
 
-test('SSH retries scoped interactions without text and matches the original virtual question identity', async t => {
+test('SSH retries prompt resolution across turns without forwarding user activity or text', async t => {
     const s = fixture(t);
     const service = await s.start();
     s.begin();
@@ -144,6 +255,8 @@ test('SSH retries scoped interactions without text and matches the original virt
     await service.refresh();
     const sent = await waitFor(() => s.frames.find(frame => frame.events.some(event => event.kind === 'question')));
     const prompt = sent.events.find(event => event.kind === 'question');
+    assert.deepEqual(sent.tasks[0].questionIds, [prompt.callId]);
+    s.disconnect();
     const other = randomUUID();
     s.begin('/outside', other);
     s.append('event_msg', { type: 'user_message', message: 'private-elsewhere' }, other);
@@ -152,23 +265,21 @@ test('SSH retries scoped interactions without text and matches the original virt
     const reply = [{ questionItemId: ['request_user_input_async', 'private-call', 0], answer: 'private' }];
     s.append('event_msg', { type: 'user_message',
         message: '<send_user_message_question_reply>' + JSON.stringify(reply) + '</send_user_message_question_reply>' });
-    s.append('event_msg', { type: 'user_message', message: 'private-message' });
-    s.disconnect();
     await service.refresh();
-    const frame = await waitFor(() => s.frames.find(item => item.interactions?.length));
+    const resolved = item => item.tasks?.some(task => task.turnId === next && !task.questionIds.length);
+    const frame = await waitFor(() => s.frames.find(resolved));
     s.reconnect();
-    const retried = await waitFor(() => s.frames.find(item => item.seq > frame.seq && item.interactions?.length));
-    assert.deepEqual(retried.interactions, frame.interactions);
-    const [answer, message] = frame.interactions;
-    assert.equal(frame.interactions.length, 2);
-    assert.deepEqual([answer.kind, answer.threadId, answer.turnId, answer.callId, answer.projectKey],
-        ['answer', prompt.threadId, prompt.turnId, prompt.callId, prompt.projectKey]);
-    assert.deepEqual([message.kind, message.threadId, message.turnId, message.callId],
-        ['message', prompt.threadId, next, '']);
-    assert.doesNotMatch(JSON.stringify(s.frames), /private|send_user_message_question_reply/);
+    const retried = await waitFor(() => s.frames.find(item => item.seq > frame.seq && resolved(item)));
+    assert.deepEqual(retried.tasks, frame.tasks);
+    assert.deepEqual(retried.events.map(event => event.kind), ['started']);
+    s.append('event_msg', { type: 'user_message', message: 'private-message' });
+    s.append('event_msg', { type: 'task_complete', turn_id: next });
+    assert.equal((await s.current()).status, 'completed');
     const reloaded = await s.start();
-    const initial = await waitFor(() => s.frames.find(item => item.token === reloaded.token));
-    assert.equal(initial.interactions, undefined);
+    const initial = await waitFor(() => s.frames.find(item => item.token === reloaded.token && resolved(item)));
+    assert.deepEqual(initial.events, []);
+    assert.equal(initial.tasks.length, 1);
+    assert.doesNotMatch(JSON.stringify(s.frames), /private|send_user_message_question_reply|interactions/);
 });
 
 test('SSH sends only metadata for possible approvals, with ordered snapshots and no sound event', async t => {
@@ -282,6 +393,78 @@ test('SSH approvals remain pending for ambiguous concurrent tools', () => {
     assert.deepEqual(pendingApprovals(task, [record]), [record]);
     task.running = false;
     assert.deepEqual(pendingApprovals(task, [record]), []);
+});
+
+test('SSH retires only the matching approval on execution start while the shell keeps running', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    assert.equal(hookState(service.directory, '/usr/bin/python3').change(false).ok, true);
+    s.begin();
+    for (const [id, name] of [['first', 'exec_command'], ['second', 'exec_command'], ['edit', 'apply_patch']]) {
+        s.append('response_item', { type: 'function_call', name, call_id: id });
+        const request = { threadId: s.threadId, turnHash: digest(s.turnId), callHash: digest(id),
+            toolHash: digest(name), at: Date.now() };
+        fs.writeFileSync(path.join(service.directory, 'approvals', randomUUID() + '.json'), JSON.stringify(request));
+    }
+    assert.equal((await s.current()).approvalIds.length, 3);
+    const status = hookState(service.directory).status;
+    assert.equal(service.handshake().approval, status === 'installed' ? 'verified' : status);
+    assert.ok(service.handshake().lastHookAt);
+    s.append('event_msg', { type: 'exec_command_begin', call_id: 'first' });
+    s.append('event_msg', { type: 'exec_command_begin', call_id: 'first' });
+    s.append('event_msg', { type: 'patch_apply_begin', call_id: 'edit' });
+    const active = await s.current();
+    assert.deepEqual(active.approvalIds, [digest(JSON.stringify([s.threadId, digest(s.turnId), digest('second')]))]);
+    s.append('event_msg', { type: 'exec_command_end', call_id: 'second' });
+    const remaining = await s.current();
+    assert.deepEqual(remaining.approvalIds, []);
+    s.append('event_msg', { type: 'exec_command_end', call_id: 'first' });
+    assert.deepEqual((await s.current()).approvalIds, []);
+});
+
+test('a late SSH tool result resolves an evicted approval before and after restart', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    assert.equal(hookState(service.directory, '/usr/bin/python3').change(false).ok, true);
+    s.begin();
+    s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'original' });
+    const request = { threadId: s.threadId, turnHash: digest(s.turnId), callHash: digest('original'),
+        toolHash: digest('Bash'), at: Date.now() };
+    fs.writeFileSync(path.join(service.directory, 'approvals', randomUUID() + '.json'), JSON.stringify(request));
+    for (let i = 1; i <= 65; i++) {
+        s.append('response_item', { type: 'function_call', name: 'exec_command', call_id: 'sibling-' + i });
+        if (i >= 63) assert.equal((await s.current()).approvalIds.length, 1);
+    }
+    s.append('response_item', { type: 'function_call_output', call_id: 'original', output: 'private' });
+    assert.equal((await s.current()).approvalIds.length, 0);
+    const next = await s.start();
+    const restored = await waitFor(() => s.frames.find(frame => frame.token === next.token && frame.tasks?.length));
+    assert.deepEqual(restored.tasks[0].approvalIds, []);
+    assert.doesNotMatch(JSON.stringify(s.frames), /original|private|pendingTools|resolvedTools|sibling-/);
+});
+
+test('an active SSH monitor still expires old approval records after hook removal', async t => {
+    const s = fixture(t);
+    const service = await s.start();
+    const state = () => hookState(service.directory, '/usr/bin/python3');
+    assert.equal(state().change(false).ok, true);
+    assert.equal(state().change(true).ok, true);
+    const dir = path.join(service.directory, 'approvals');
+    const file = () => path.join(dir, randomUUID() + '.json');
+    const expired = file(), recent = file();
+    const old = JSON.stringify({ threadId: s.threadId, at: Date.now() - 86400001 });
+    fs.writeFileSync(expired, old);
+    fs.writeFileSync(recent, JSON.stringify({ threadId: s.threadId, at: Date.now() }));
+    service.heartbeat();
+    assert.equal(fs.existsSync(expired), false);
+    assert.equal(fs.existsSync(recent), true);
+    assert.equal(service.handshake().lastHookAt, undefined);
+    service.dispose();
+    fs.writeFileSync(expired, old);
+    const next = await s.start();
+    assert.equal(fs.existsSync(expired), false);
+    assert.equal(fs.existsSync(recent), true);
+    assert.equal(next.handshake().lastHookAt, undefined);
 });
 
 test('an exact approval stays resolved past the 64-tool window and a collector restart', async t => {

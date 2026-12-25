@@ -18,6 +18,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 public sealed class ChimeWindows {
     delegate bool Visitor(IntPtr hwnd, IntPtr param);
@@ -41,12 +42,19 @@ public sealed class ChimeWindows {
         rank = score;
     }
 
+    static readonly Regex EditorSuffix = new Regex(@" - Visual Studio Code(?: - Insiders)?(?: \[[^\]]+\])*$");
+
     // Prefer a matching workspace over an ancestor. Never choose among tied windows.
     public static int Rank(string title, string folder) {
         if (String.IsNullOrEmpty(folder)) return 0;
-        int end = title.LastIndexOf(" - ", StringComparison.Ordinal);
+        var suffixMatch = EditorSuffix.Match(title);
+        int end = suffixMatch.Success ? suffixMatch.Index : title.LastIndexOf(" - ", StringComparison.Ordinal);
         if (end < 1) return 0;
         string workspace = " - " + title.Substring(0, end).Trim();
+        // Display names such as "demo [SSH: dev]" are not filesystem paths.
+        // Path.GetFileName on Windows treats the colon as a drive separator.
+        if (!folder.Contains("\\") && !folder.Contains("/"))
+            return workspace.EndsWith(" - " + folder, StringComparison.OrdinalIgnoreCase) ? folder.Length : 0;
         string directory = folder.TrimEnd('\\');
         while (!String.IsNullOrEmpty(directory)) {
             string suffix = " - " + Path.GetFileName(directory);
@@ -281,16 +289,13 @@ function New-ChimeCardView {
         </DockPanel>
         <StackPanel Name="Info" Grid.Row="1" Background="Transparent" Margin="0,6,0,0">
             <TextBlock Name="Heading" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Height="25"/>
-            <DockPanel Height="20">
-                <TextBlock Name="Duration" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0"/>
-                <DockPanel HorizontalAlignment="Left">
-                    <StackPanel Name="Server" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="  ·  "/>
-                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE839;" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                        <TextBlock Name="HostName" FontSize="13" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                    <TextBlock Name="Project" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                </DockPanel>
+            <DockPanel Height="20" HorizontalAlignment="Left">
+                <StackPanel Name="Server" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="  ·  "/>
+                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE839;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                    <TextBlock Name="HostName" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <TextBlock Name="Project" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
             <TextBlock Name="Summary" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                        LineHeight="18" LineStackingStrategy="BlockLineHeight" MaxHeight="36" Margin="0,4,0,0"/>
@@ -307,7 +312,7 @@ function New-ChimeCardView {
 </Border>
 '@)
     $view = @{ Card = $card }
-    foreach ($name in 'Info','Clock','Client','ClientIcon','ClientLabel','Dismiss','Heading','Project','Duration','Server','HostName','Summary','Open','Later') {
+    foreach ($name in 'Info','Clock','Client','ClientIcon','ClientLabel','Dismiss','Heading','Project','Server','HostName','Summary','Open','Later') {
         $view[$name] = $card.FindName($name)
     }
     $light = (Get-ChimeCardTheme $Job.cardTheme) -eq 'light'
@@ -319,7 +324,7 @@ function New-ChimeCardView {
     $card.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$foreground)
     $view.Server.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$muted)
     $view.Client.SetValue([Windows.Documents.TextElement]::ForegroundProperty, [Windows.Media.Brush]$muted)
-    $view.Clock.Foreground = $view.Dismiss.Foreground = $view.Duration.Foreground = $muted
+    $view.Clock.Foreground = $view.Dismiss.Foreground = $muted
     $view.Project.Foreground = $view.Summary.Foreground = $detail
     $view.Later.Background = if ($light) { '#F0F3F7' } else { '#333C49' }
     $view.Later.BorderBrush = if ($light) { '#DDE3EB' } else { '#46505E' }
@@ -333,18 +338,12 @@ function New-ChimeCardView {
     $client = switch ($Job.notice.client) {
         'vscode' { @([char]0xE943, 'VS Code') }
         'remote' { @([char]0xE839, 'SSH') }
-        'desktop' { @([char]0xE7F4, $(if ($Job.language -eq 'en') { 'Desktop' } else { '桌面版' })) }
-        'cli' { @([char]0xE756, 'CLI') }
     }
     if ($client -and $Job.notice.kind -ne 'allDone') {
         $view.ClientIcon.Text = $client[0]
         $view.ClientLabel.Text = $client[1]
         $view.Client.ToolTip = $client[1]
     } else { $view.Client.Visibility = 'Collapsed' }
-    if ($Job.notice.kind -notin @('question','approval','timeout')) {
-        $view.Duration.Text = Format-ChimeDuration $Job.durationMs $Job.language
-    }
-    if (-not $view.Duration.Text) { $view.Duration.Visibility = 'Collapsed' }
     $view.Summary.Text = $Job.summary
     $hostLabel = [string]$Job.notice.route.hostLabel
     if ($hostLabel) {
@@ -395,9 +394,17 @@ function Show-ChimeCard {
     if (-not $position) {
         if ($Reminder) { return }
         if (-not $Job.id) { throw 'No free notification space.' }
+        if (Test-ChimeOutputBlocked $Job.notice -Channel desktop -RuleDirectory $Job.ruleDirectory -BeforeStart) {
+            $channels.desktop = 'off'
+            return
+        }
         $request = Start-ChimeCardAction $Job 'fallback'
         do {
             Start-Sleep -Milliseconds 150
+            if (Test-ChimeOutputBlocked $Job.notice -Channel desktop -RuleDirectory $Job.ruleDirectory) {
+                $channels.desktop = 'off'
+                return
+            }
             [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
             $result = Get-ChimeActionResult $request
         } while ($result -eq 'pending')
@@ -491,18 +498,15 @@ function Show-ChimeCard {
         $view.Card.Add_MouseEnter({ $elapsed.Stop() })
         $view.Card.Add_MouseLeave({ $elapsed.Start() })
         $poll = [Windows.Threading.DispatcherTimer]::new()
-        $poll.Interval = [TimeSpan]::FromMilliseconds(350)
+        $poll.Interval = [TimeSpan]::FromMilliseconds(180)
         $poll.Add_Tick({
-            try { $slot = Read-ChimeJson $position.name } catch { return }
-            if ($slot.id -ne $position.id) { $window.Close(); return }
-            if (Test-ChimeOutputBlocked $Job.notice) {
-                if ($speech -and -not $speech.finished) {
-                    try { $speech.synth.SpeakAsyncCancelAll() } catch { }
-                }
+            if (Test-ChimeOutputBlocked $Job.notice -Channel desktop -RuleDirectory $Job.ruleDirectory -Preview:([bool]$TestChannel)) {
                 $window.Close()
                 return
             }
             [void](Complete-ChimeSpeech $speech $channels $Job $ticket)
+            try { $slot = Read-ChimeJson $position.name } catch { return }
+            if ($slot.id -ne $position.id) { $window.Close(); return }
             if ($action.request) {
                 $result = Get-ChimeActionResult $action.request
                 if ($result -eq 'ok') {
@@ -530,6 +534,12 @@ function Show-ChimeCard {
             }
         })
         try {
+            # Loading WPF and locating a source window can take longer than
+            # the polling interval. Never briefly show an already blocked card.
+            if (Test-ChimeOutputBlocked $Job.notice -Channel desktop -RuleDirectory $Job.ruleDirectory -BeforeStart -Preview:([bool]$TestChannel)) {
+                $channels.desktop = 'off'
+                return
+            }
             $window.Show()
             if ($Job.id -and -not $Reminder) {
                 $channels.desktop = 'ok'
@@ -550,7 +560,8 @@ function Show-ChimeCard {
 }
 
 function Start-ChimeSpeech {
-    param([string]$Language, [string]$Text, [int]$Volume, [switch]$Async, [string]$VoiceName, [int]$Rate)
+    param([string]$Language, [string]$Text, [int]$Volume, [switch]$Async, [string]$VoiceName, [int]$Rate,
+        $Notice, [string]$RuleDirectory)
 
     Add-Type -AssemblyName System.Speech
     $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
@@ -565,6 +576,7 @@ function Start-ChimeSpeech {
         $synth.Volume = $Volume
         $synth.Rate = $Rate
         if ($Async) {
+            if (Test-ChimeOutputBlocked $Notice -Channel voice -RuleDirectory $RuleDirectory -BeforeStart) { return }
             $prompt = $synth.SpeakAsync($Text)
             return @{ synth = $synth; prompt = $prompt }
         }
@@ -574,11 +586,27 @@ function Start-ChimeSpeech {
     }
 }
 
+function Stop-ChimeSpeech($Speech) {
+    if (-not $Speech -or $Speech.finished -or $Speech.cancelled) { return }
+    try {
+        if (-not $Speech.prompt.IsCompleted) {
+            $Speech.synth.SpeakAsyncCancelAll()
+            $Speech.cancelled = $true
+        }
+    } catch { }
+}
+
 function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
     if (-not $Speech -or $Speech.finished) { return $true }
     try {
-        if (-not $Speech.prompt.IsCompleted -and $Speech.clock.Elapsed.TotalSeconds -lt 25) { return $false }
-        $Channels.voice = if ($Speech.prompt.IsCompleted) { 'ok' } else { 'error' }
+        if (-not $Speech.prompt.IsCompleted -and $Speech.clock.Elapsed.TotalSeconds -lt 25) {
+            # This runs from the card timer as well as the voice-only worker.
+            if (-not $Speech.cancelled -and (Test-ChimeOutputBlocked $Job.notice -Channel voice -RuleDirectory $Job.ruleDirectory)) {
+                Stop-ChimeSpeech $Speech
+            }
+            return $false
+        }
+        $Channels.voice = if ($Speech.cancelled) { 'off' } elseif ($Speech.prompt.IsCompleted) { 'ok' } else { 'error' }
     } catch { $Channels.voice = 'error' }
     $Speech.finished = $true
     $Speech.synth.Dispose()
@@ -587,41 +615,25 @@ function Complete-ChimeSpeech($Speech, $Channels, $Job, $Ticket) {
     return $true
 }
 
-function Get-ChimeDeliveryBlock($Job, $Channels) {
+function Get-ChimeDeliveryBlock($Job, $Channels, [switch]$RequirePolicy) {
     $notice = $Job.notice
     $settings = Read-ChimePolicy
-    if (Test-ChimeSourceDisabled $settings $notice.client) { return 'disabled' }
-    if ($notice.route.approvalProject) {
-        $group = Get-ChimeApprovalProject $notice
-        if (-not $group) { return 'resolved' }
-    } elseif ($notice.route.remote) {
-        if ($notice.kind -in @('question','approval','timeout')) {
-            $kind = if ($notice.kind -eq 'timeout') { $notice.promptKind } else { $notice.kind }
-            $remote = Get-ChimeRemotePrompt $notice $kind
-            if ($remote -eq 'offline') { return 'expired' }
-            if ($remote -eq 'resolved') { return 'resolved' }
-        } elseif (-not (Get-ChimeRemoteTask $notice.route)) { return 'expired' }
-    } elseif ($notice.kind -in @('question','approval') -and (Test-ChimeResolved $notice)) { return 'resolved' }
+    if ($RequirePolicy -and -not $settings) { return 'disabled' }
+    if (Test-ChimeNoticeBlocked $settings $notice) { return 'disabled' }
+    if ($notice.kind -in @('question','approval','timeout')) {
+        $block = Get-ChimePromptBlock $notice
+        if ($block) { return $block }
+    } elseif ($notice.route.remote -and -not (Get-ChimeRemoteTask $notice.route)) { return 'expired' }
     if ($Job.settleSeconds -and (Test-ChimeProjectBusy $notice.chimeProject)) { return 'expired' }
-    if ($notice.route.approvalProject) {
-        foreach ($item in $group.candidates) {
-            if (Test-ChimeSessionMuted $settings $item.threadId $item.turnId) { return 'muted' }
-        }
-    }
     if ($notice.kind -eq 'stalled' -and -not (Test-ChimeStalled $notice $settings)) { return 'resolved' }
-    if ($notice.kind -eq 'timeout' -and -not $notice.route.remote -and
-        -not (Test-ChimePending $notice $notice.promptKind)) { return 'resolved' }
     if (-not $settings) { return }
     $profile = Get-ChimeProfile $settings $Job.ruleDirectory
     $rule = Get-ChimeRule $settings $profile $notice.kind $notice.promptKind
-    if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
+    if ($rule.enabled -eq $false) { return 'disabled' }
     if ($notice.kind -eq 'timeout' -and ($profile.events.($notice.promptKind).enabled -eq $false -or
         $settings.repeatSeconds -ne $Job.repeatSeconds)) { return 'disabled' }
     if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
     if ($notice.route.approvalProject -and $profile.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
-    if ($notice.kind -eq 'complete' -and (Test-ChimeSessionMuted $settings $notice.route.session $notice.turn_id)) {
-        return 'muted'
-    }
     $mode = Get-ChimeMode $settings $profile $notice.kind
     if ($mode -in @('quiet','silent')) { return 'quiet' }
     if ($settings.focusQuiet -or $Job.awaySeconds) {
@@ -650,13 +662,20 @@ function Get-ChimeDeliveryBlock($Job, $Channels) {
     }
     if (-not $settings.showSummary -and $notice.kind -ne 'allDone') { $Job.summary = '' }
     if ($Job.speakTitle -and -not $settings.speakTitle) { $Job.speakTitle = $false }
-    if ($Channels.Count -and -not $Channels.outcome -and -not ($Job.ring -or $Job.desktop -or $Job.voice -or $Job.flash)) { return 'silent' }
+    if ($Channels.Count -and -not $Channels.outcome -and -not ($Job.ring -or $Job.desktop -or $Job.voice -or $Job.flash)) {
+        # A prompt can lose its last channel in the queue while an independent
+        # timeout alert is still scheduled. Keep waiting just as for a silent prompt.
+        if (-not $Job.delay) { return 'silent' }
+        $Channels.outcome = 'silent'
+    }
 }
 
 function Invoke-ChimeWorker {
     param($Job)
     $channels = @{}
     $notice = $Job.notice
+    # Reject jobs from older workers before they can join a delivery batch.
+    if (Test-ChimeSourceBlocked $null $notice) { return }
     $directory = if ($notice.kind -eq 'allDone') { '' } elseif ($notice.chimeProject) { $notice.chimeProject } else { $notice.cwd }
     $projectName = if ($Job.label) { $Job.label } else { [IO.Path]::GetFileName($directory) }
     $titles = Get-ChimeTitles $Job.language
@@ -679,7 +698,9 @@ function Invoke-ChimeWorker {
     }
     try {
         $skip = $null
-        if ($Job.awaySeconds) {
+        if (Test-ChimeNoticeBlocked (Read-ChimePolicy) $notice) {
+            $skip = 'disabled'
+        } elseif ($Job.awaySeconds) {
             $skip = Wait-ChimeAway $Job
             $channels.outcome = 'played'
         } elseif ($Job.settleSeconds -or $Job.batchSeconds) {
@@ -690,10 +711,11 @@ function Invoke-ChimeWorker {
         Save-ChimeReceipt $Job @{ outcome = $skip; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
         return
     }
-    if ($Job.ring -or $Job.voice) {
-        $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge) $notice.client
-        if ($ticket.status -eq 'merged') {
-            Save-ChimeReceipt $Job @{ outcome = 'merged'; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
+    # Short completion grouping also applies to desktop-only (meeting) jobs.
+    if ($Job.ring -or $Job.voice -or $Job.merge) {
+        $ticket = Enter-ChimePlayback $notice.kind $directory ([bool]$Job.merge) $notice.client $notice
+        if ($ticket.status -in @('merged', 'disabled')) {
+            Save-ChimeReceipt $Job @{ outcome = $ticket.status; sound = 'off'; voice = 'off'; desktop = 'off'; flash = 'off' }
             return
         }
         if ($ticket.status -eq 'expired') {
@@ -720,31 +742,48 @@ function Invoke-ChimeWorker {
         if ($Job.batchSeconds) {
             $projectName = if ($Job.language -eq 'en') { 'Completion summary' } else { '任务汇总' }
             $Job.spoken = ''
-            $notice.route = $null
             $directory = ''
             if ($Job.flash) { $Job.flash = $false; $channels.flash = 'off' }
         }
     }
-    if ($Job.flash) { $channels.flash = Invoke-ChimeFlash $notice.route }
-    if ($Job.ring) {
-        try {
-            Play-ChimeSound $Job.clip $Job.volume
-            $channels.sound = 'ok'
-        } catch { $channels.sound = 'error' }
-        # PlaySync can hold this worker for several seconds. Recheck the remaining
-        # channels without changing the result of an already delivered sound or flash.
-        if ($Job.voice -or $Job.desktop) {
+    if ($Job.flash) {
+        $channels.flash = Invoke-ChimeFlash $notice.route $notice $Job.ruleDirectory
+        # Resolving a window can take longer than the approval itself.
+        if ($notice.kind -in @('question','approval','timeout')) {
             try { $blocked = Get-ChimeDeliveryBlock $Job $channels }
             catch { $blocked = 'error' }
             if ($blocked) {
-                $channels.voice = $channels.desktop = 'off'
+                $channels.sound = $channels.voice = $channels.desktop = 'off'
+                if ($channels.flash -ne 'ok') { $channels.outcome = $blocked }
                 Exit-ChimePlayback $ticket
                 Save-ChimeReceipt $Job $channels
                 return
             }
         }
     }
-    if ($Job.voice -and (Test-ChimeOutputBlocked $Job.notice)) {
+    if ($Job.ring) {
+        try {
+            if (Test-ChimeOutputBlocked $Job.notice -Channel sound -RuleDirectory $Job.ruleDirectory) { $channels.sound = 'off' }
+            else {
+                $played = Play-ChimeSound $Job.clip $Job.volume $Job.notice $Job.ruleDirectory
+                $channels.sound = if ($played -eq 'off') { 'off' } else { 'ok' }
+            }
+            if ($channels.sound -eq 'off') { $Job.ring = $false }
+        } catch { $channels.sound = 'error' }
+        # Recheck the remaining channels without changing a delivered sound or flash.
+        if ($Job.voice -or $Job.desktop -or $channels.sound -eq 'off') {
+            try { $blocked = Get-ChimeDeliveryBlock $Job $channels }
+            catch { $blocked = 'error' }
+            if ($blocked) {
+                $channels.voice = $channels.desktop = 'off'
+                if ($channels.sound -eq 'off' -and $channels.flash -ne 'ok') { $channels.outcome = $blocked }
+                Exit-ChimePlayback $ticket
+                Save-ChimeReceipt $Job $channels
+                return
+            }
+        }
+    }
+    if ($Job.voice -and (Test-ChimeOutputBlocked $Job.notice -Channel voice -RuleDirectory $Job.ruleDirectory)) {
         $Job.voice = $false
         $channels.voice = 'off'
     }
@@ -758,8 +797,9 @@ function Invoke-ChimeWorker {
         if ($sessionTitle) { $spokenName += ' · ' + $sessionTitle }
         try {
             $text = if ($notice.kind -eq 'allDone') { $Job.summary } else { Format-ChimeSpeech $Job $spokenName $title }
-            $speech = Start-ChimeSpeech $Job.language $text $Job.voiceVolume -Async -VoiceName $Job.voiceName -Rate $Job.rate
-            $speech.clock = [Diagnostics.Stopwatch]::StartNew()
+            $speech = Start-ChimeSpeech $Job.language $text $Job.voiceVolume -Async -VoiceName $Job.voiceName -Rate $Job.rate -Notice $Job.notice -RuleDirectory $Job.ruleDirectory
+            if ($speech) { $speech.clock = [Diagnostics.Stopwatch]::StartNew() }
+            else { $channels.voice = 'off' }
         }
         catch { $channels.voice = 'error' }
     }
@@ -767,17 +807,28 @@ function Invoke-ChimeWorker {
     Save-ChimeReceipt $Job $channels
     $cardResult = $null
     if ($Job.desktop) {
-        if (Test-ChimeOutputBlocked $Job.notice) { $channels.desktop = 'off' }
+        # Keep the originating task for delivery checks. A cross-project card
+        # has no single chat to open, but still needs the SSH monitoring policy.
+        if ($Job.batchSeconds -and $count -gt 1) {
+            $notice.route = if ($notice.route.remote) { @{remote=$true} }
+        }
+        if (Test-ChimeOutputBlocked $Job.notice -Channel desktop -RuleDirectory $Job.ruleDirectory) { $channels.desktop = 'off' }
         else {
             try { $cardResult = Show-ChimeCard $directory $title $projectName }
             catch { $channels.desktop = 'error' }
         }
     }
     while (-not (Complete-ChimeSpeech $speech $channels $Job $ticket)) {
-        if (Test-ChimeOutputBlocked $Job.notice) {
-            try { $speech.synth.SpeakAsyncCancelAll() } catch { }
-        }
         Start-Sleep -Milliseconds 180
+    }
+    # A final card or voice check may have stopped the only remaining output.
+    # Override the initial "played" history row only once all channels finish.
+    if ((-not $channels.outcome -or $channels.outcome -eq 'played') -and
+        $channels.Values -notcontains 'ok' -and $channels.Values -notcontains 'fallback' -and
+        $channels.Values -notcontains 'error') {
+        try { $blocked = Get-ChimeDeliveryBlock $Job @{} }
+        catch { $blocked = 'error' }
+        $channels.outcome = if ($blocked) { $blocked } else { 'silent' }
     }
     Save-ChimeReceipt $Job $channels
     if ($cardResult -eq 'snoozed' -and $notice.kind -in @('question', 'approval') -and
@@ -787,14 +838,12 @@ function Invoke-ChimeWorker {
         $Job.delay = 0
         $channels = @{}
         $expires = (Get-Date).ToUniversalTime().AddMinutes(6)
-        Start-Sleep -Seconds 300
+        if (-not (Wait-ChimeReminder $notice 300000)) { return }
         try {
             if ((Get-Date).ToUniversalTime() -gt $expires) { return }
             if ([IO.File]::Exists((Join-Path $chimeDirectory "receipts\$($Job.id).done"))) { return }
             if (-not (Test-ChimePending $notice $notice.kind)) { return }
-            if (Get-ChimeDeliveryBlock $Job $channels) { return }
-            $policy = Read-ChimePolicy
-            if (-not $policy -or -not $Job.desktop -or (Test-ChimePresentationActive $policy)) { return }
+            if ((Get-ChimeDeliveryBlock $Job $channels -RequirePolicy) -or -not $Job.desktop) { return }
             [void](Show-ChimeCard $directory $title $projectName -Reminder)
         } catch {
             # A lost session or unreadable policy cannot confirm a pending reminder.
@@ -804,7 +853,7 @@ function Invoke-ChimeWorker {
     }
     if ($Job.delay -gt 0) {
         $remaining = $notice.at + 1000 * $Job.delay - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
+        if (-not (Wait-ChimeReminder $notice $remaining)) { return }
         $payload = ConvertTo-Json -InputObject $notice -Depth 4 -Compress
         & (Join-Path $PSScriptRoot 'codex-sound.ps1') -Signal Repeat -EventJson $payload
     }
@@ -870,9 +919,15 @@ function Start-ChimeNotification {
         delay = $delay
         notice = @{
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            alertsSince = [long]$Settings.alertsSince
+            remoteAlertsSince = [long]$Settings.remoteAlertsSince
+            hasSwitch = $Settings.enabled -is [bool]
             kind = $Kind
             client = $delivery.client
+            vscodeOnly = $true
+            turnVerified = $delivery.turnVerified
             promptKind = if ($Repeat) { $Notification.kind } else { $null }
+            repeatSeconds = if ($Repeat) { $Settings.repeatSeconds } else { $null }
             activityAt = $Notification.activityAt
             cwd = $Notification.cwd
             chimeProject = $Directory

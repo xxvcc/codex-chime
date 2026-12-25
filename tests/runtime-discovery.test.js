@@ -31,7 +31,8 @@ function installation({ custom = false, arch = 'x64' } = {}) {
     ]);
     const permissions = new Map();
     const calls = [];
-    const fixture = { folder, executable, entry, manifest, index, cli, calls, permissions, location: folder };
+    const env = {};
+    const fixture = { root, env, files, folder, executable, entry, manifest, index, cli, calls, permissions, location: folder };
     const modules = {
         'node:os': { userInfo: () => ({ homedir: home }) },
         'node:path': path.posix,
@@ -42,6 +43,10 @@ function installation({ custom = false, arch = 'x64' } = {}) {
             }
         },
         'node:fs': {
+            readdirSync(dir) {
+                return [...new Set([...files.keys()].filter(file => file.startsWith(dir + '/'))
+                    .map(file => file.slice(dir.length + 1).split('/')[0]))];
+            },
             lstatSync(file) {
                 return { uid: 1000, mode: 0o755, isFile: () => files.has(file),
                     isDirectory: () => !files.has(file), ...permissions.get(file) };
@@ -55,10 +60,54 @@ function installation({ custom = false, arch = 'x64' } = {}) {
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(require.resolve('../remote/runtime'), 'utf8'), {
         module, require: name => modules[name] || require(name),
-        process: { platform: 'linux', arch, execPath: node, getuid: () => 1000 }
+        process: { platform: 'linux', arch, execPath: node, env, getuid: () => 1000 }
     });
     return { ...module.exports, fixture };
 }
+
+test('the built-in collector only discovers Codex logs under its own Linux server', () => {
+    const { discoverTurnLogs, extensionTurnLogs, fixture } = installation({ custom: true });
+    const { files, root, permissions } = fixture;
+    const one = root + '/data/logs/20261223T192055/exthost1';
+    const two = root + '/data/logs/20261224T093155/exthost2';
+    const codex = '/openai.chatgpt/Codex.log';
+    const window = one + '/Longlan.codex-chime-remote';
+    const found = () => [...discoverTurnLogs()].map(item => item.file);
+    assert.deepEqual(found(), []);
+    files.set(one + codex, '');
+    files.set(two + codex, '');
+    files.set('/home/test/.vscode-server/data/logs/20261224T220000/exthost1' + codex, '');
+    files.set(one + '/other/Codex.log', '');
+    files.set(one + '/openai.chatgpt/Codex.log.1', '');
+    files.set(root + '/data/logs/recent/exthost1' + codex, '');
+    files.set(root + '/data/logs/20261224T100000/window1/exthost' + codex, '');
+    assert.deepEqual(found(), [two + codex, one + codex]);
+    assert.deepEqual([...extensionTurnLogs(window)].map(item => item.file), [one + codex]);
+    assert.equal(extensionTurnLogs().length, 0);
+    for (const [file, change] of [
+        [one, { isDirectory: () => false }],
+        [one + '/openai.chatgpt', { mode: 0o777 }],
+        [one + codex, { uid: 1234 }],
+        [one + codex, { isFile: () => false }]
+    ]) {
+        permissions.set(file, change);
+        assert.deepEqual(found(), [two + codex]);
+        assert.equal(extensionTurnLogs(window).length, 0);
+        permissions.clear();
+    }
+    files.delete(one + codex);
+    assert.equal(extensionTurnLogs(window).length, 0);
+});
+
+test('a system runtime cannot redirect log evidence to a workspace or a conflicting agent directory', () => {
+    const { discoverTurnLogs, fixture } = installation();
+    const suffix = '/data/logs/20261224T135358/exthost1/openai.chatgpt/Codex.log';
+    fixture.files.set('/project' + suffix, '');
+    fixture.files.set(fixture.root + suffix, '');
+    assert.equal(discoverTurnLogs()[0].file, fixture.root + suffix);
+    fixture.env.VSCODE_AGENT_FOLDER = '/project';
+    assert.equal(discoverTurnLogs().length, 0);
+});
 
 test('custom server locates Codex by ID and rejects arbitrary CLI paths', async () => {
     const { discoverCodex, fixture } = installation({ custom: true, arch: 'arm64' });
@@ -101,6 +150,27 @@ test('discovery rejects unsafe owners, writable or redirected installations and 
 });
 
 if (process.platform === 'linux') {
+    test('a standalone collector ignores sibling windows and a redirected output channel', t => {
+        const { extensionTurnLogs } = require('../remote/runtime');
+        const directory = fs.mkdtempSync('/tmp/chime-host-');
+        t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+        const host = path.join(directory, 'exthost1');
+        const other = path.join(directory, 'exthost2', 'openai.chatgpt');
+        const channel = path.join(host, 'openai.chatgpt');
+        const log = path.join(channel, 'Codex.log');
+        const discover = () => extensionTurnLogs(path.join(host, 'Longlan.codex-chime-remote'));
+        fs.mkdirSync(host, { mode: 0o700 });
+        fs.mkdirSync(other, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(other, 'Codex.log'), '', { mode: 0o600 });
+        assert.deepEqual(discover(), []);
+        fs.symlinkSync(other, channel);
+        assert.deepEqual(discover(), []);
+        fs.unlinkSync(channel);
+        fs.mkdirSync(channel, { mode: 0o700 });
+        fs.writeFileSync(log, '', { mode: 0o600 });
+        assert.deepEqual(discover(), [{ file: log }]);
+    });
+
     test('bootstrap refuses reused or invalid paths and does not inherit a Node preload', t => {
         const directory = '/tmp/codex-chime-' + randomUUID();
         const payload = 'console.log(process.cwd(), process.env.PATH, !!process.env.NODE_OPTIONS)';

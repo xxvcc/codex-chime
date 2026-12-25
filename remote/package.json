@@ -1,9 +1,9 @@
 {
   "name": "codex-chime-remote",
   "displayName": "Codex Chime Remote · 远程采集器",
-  "description": "Send scoped Codex events from Linux Remote-SSH workspaces to Codex Chime on Windows.",
+  "description": "Optional Linux Remote-SSH collector for Codex turns submitted through the VS Code extension. Codex Chime on Windows includes a built-in monitor.",
   "publisher": "Longlan",
-  "version": "1.4.0",
+  "version": "1.12.0",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/xxvcc/codex-chime#readme",

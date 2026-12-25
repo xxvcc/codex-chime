@@ -5,8 +5,9 @@ const path = require('node:path');
 const { version } = require('./package.json');
 const { source, privateDirectory, digest, readFile, save, uuid } = require('./storage');
 const { hookState, pendingApprovals, requests } = require('./approvals');
-const { createMonitor } = require(fs.existsSync(path.join(__dirname, 'session-monitor.js'))
-    ? './session-monitor' : '../session-monitor');
+const shared = fs.existsSync(path.join(__dirname, 'session-monitor.js')) ? './' : '../';
+const { createMonitor } = require(shared + 'session-monitor');
+const { createTurnProof } = require(shared + 'turn-origin');
 
 const minute = 60000;
 const maxQueued = 2048;
@@ -32,7 +33,9 @@ function eventKey(event) {
 // events per client and project set so an SSH host restart can retry delivery.
 function outbox(directory, clientId, roots) {
     const folder = privateDirectory(path.join(directory, 'outbox'));
-    const prefix = digest(JSON.stringify([clientId, roots.slice().sort()])) + '-';
+    // A session header alone cannot authenticate a turn. Never replay a
+    // previous collector's queue, even if the thread and project still match.
+    const prefix = digest(JSON.stringify(['turnVerified', clientId, roots.slice().sort()])) + '-';
     const filename = key => path.join(folder, prefix + key + '.json');
     const pending = new Map();
     for (const name of fs.readdirSync(folder)) {
@@ -43,7 +46,8 @@ function outbox(directory, clientId, roots) {
                 fs.unlinkSync(candidate);
             } else if (name.startsWith(prefix) && pending.size < maxQueued) {
                 const item = JSON.parse(readFile(candidate, 1024));
-                if (!uuid.test(item.threadId) || !uuid.test(item.turnId) || !roots.includes(item.projectKey) ||
+                if (item.turnVerified !== true || !uuid.test(item.threadId) || !uuid.test(item.turnId) ||
+                    !roots.includes(item.projectKey) ||
                     !Number.isSafeInteger(item.startedAt) || !Number.isSafeInteger(item.updatedAt) ||
                     !['started', 'complete', 'failed', 'quota', 'disconnected', 'cancelled', 'recovered',
                         'question', 'approval'].includes(item.kind) || typeof item.callId !== 'string' ||
@@ -74,7 +78,7 @@ function outbox(directory, clientId, roots) {
             }
             pending.set(key, event);
             try {
-                save(filename(key), JSON.stringify(event), true);
+                save(filename(key), JSON.stringify({ ...event, turnVerified: true }), true);
             } catch (error) {
                 if (error.code !== 'EEXIST') throw error;
             }
@@ -84,7 +88,8 @@ function outbox(directory, clientId, roots) {
     return { pending, enqueue, remove };
 }
 
-function createCollector({ home, folders, clientId, token, enabled, codex, send, executable }) {
+function createCollector({ home, folders, clientId, token, enabled, codex, send, executable,
+    turnLogs = () => [], turnProof = createTurnProof(turnLogs) }) {
     const { id, roots, directory, project } = source(home, folders);
     const sessionsDir = path.join(home, 'sessions');
     const inbox = privateDirectory(path.join(directory, 'approvals'));
@@ -97,13 +102,18 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     let approvalManaged = false;
     let hookRevision;
     let approvalTrust;
+    let approvalTrustSeq;
+    let trustRequest = 0;
     let lastAck = Date.now();
     let allowApprovalProbe = false;
     let rows = [];
     let latestRows = [];
     let lastOversizeAt;
+    const visible = new Map();
     const checks = new Map();
+    const evidence = event => visible.get(event.threadId) || checks.get(event.threadId);
     let records = [];
+    let lastHookAt;
     let tasks;
     let tasksAt;
     let lastSnapshot = '';
@@ -116,15 +126,15 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     let timer;
     let hookWatcher;
     let hookTimer;
-    const knownApprovals = new Set();
-    // Interaction records live only for this connection, including ACK retries.
-    const interactions = new Set();
+    const knownApprovals = new Map();
 
     function status() {
         const missing = active && !fs.existsSync(sessionsDir);
         const reason = !roots.length ? 'noWorkspace' : issue || (missing ? 'missing' : health.polling ? 'polling' : undefined);
-        return { status: health.status, partial: health.partial, reason, approval, approvalTrust, approvalManaged,
-            lastHookAt: records.at(-1)?.at, lastOversizeAt, protocol: 1, sourceId: id, now: Date.now() };
+        return { status: health.status, partial: health.partial, reason,
+            approval: approval === 'installed' && lastHookAt !== undefined ? 'verified' : approval,
+            approvalTrust, approvalTrustSeq, approvalManaged, lastHookAt, lastOversizeAt,
+            protocol: 1, vscodeOnly: true, turnVerified: true, sourceId: id, now: Date.now() };
     }
 
     function notify(delay = 0) {
@@ -143,8 +153,13 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         dirty = false;
         // Filesystem enumeration can return a terminal event before its start
         // after a restart even when both records have the same timestamp.
+        // The Windows ACK commits the whole frame. Keep unverified events
+        // here so recovery can still request checks for rows outside the UI.
+        // A partial scan can safely release the other readable sessions.
+        const readable = health.status !== 'error' || health.partial;
+        const cutoff = Date.now() - minute;
         const ready = [...queue.pending.values()]
-            .filter(item => item.updatedAt >= Date.now() - minute)
+            .filter(item => readable && item.updatedAt >= cutoff && evidence(item)?.projectKey === item.projectKey)
             .sort((a, b) => a.updatedAt - b.updatedAt || Number(b.kind === 'started') - Number(a.kind === 'started') ||
                 Number(!!a.terminal) - Number(!!b.terminal));
         const events = ready.slice(0, 32);
@@ -160,10 +175,6 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             if (row?.projectKey === event.projectKey) extra.add(row);
         }
         if (extra.size) frame.checks = [...extra];
-        if (interactions.size) {
-            for (const item of interactions) if (item.at < frame.now - minute) interactions.delete(item);
-            frame.interactions = [...interactions].slice(0, 32);
-        }
         if (include) {
             frame.tasks = tasks;
             frame.tasksAt = tasksAt;
@@ -175,8 +186,10 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             if (!ack?.accepted) throw new Error('No acknowledgment');
             lastAck = Date.now();
             if (include) lastSnapshot = next;
-            for (const item of frame.interactions || []) interactions.delete(item);
-            for (const event of events) queue.remove(eventKey(event));
+            for (const event of events) {
+                const key = eventKey(event);
+                if (queue.pending.get(key) === event) queue.remove(key);
+            }
             for (const [key, event] of queue.pending) {
                 if (event.updatedAt < Date.now() - minute) queue.remove(key);
             }
@@ -186,14 +199,28 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         } finally {
             clearTimeout(timeout);
             inFlight = false;
-            if (!stopped && (dirty || retry || queue.pending.size || interactions.size)) notify(retry);
+            // Rows awaiting a read retry wake on refresh or heartbeat, never
+            // in an immediate resend loop with no events.
+            if (!stopped && (dirty || retry || frame.moreEvents)) notify(retry);
         }
     }
 
     function refresh(batch) {
         if (stopped || !active) return;
+        // Match the hook inbox lifetime. An SSH window can stay open for
+        // weeks, and a completed approval cannot stay in memory indefinitely.
+        const cutoff = Date.now() - 86400000;
+        for (const [key, at] of knownApprovals) if (at < cutoff) knownApprovals.delete(key);
+        // The hook inbox is shared by all clients. Only a matching editor
+        // rollout may verify the hook or contribute an approval.
+        lastHookAt = undefined;
+        if (records.length) {
+            const turns = new Map(latestRows.map(row => [row.threadId, digest(row.turnId)]));
+            lastHookAt = records.findLast(row => row.turnHash && turns.get(row.threadId) === row.turnHash)?.at;
+        }
         const events = [];
         for (const item of batch) {
+            if (item.turnVerified !== true) continue;
             const root = project(item.cwd);
             if (!root || !item.turnId || !uuid.test(item.threadId)) continue;
             events.push({
@@ -209,7 +236,8 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             const base = identity(row, root);
             for (const request of approvals) {
                 if (knownApprovals.has(request.id)) continue;
-                knownApprovals.add(request.id);
+                knownApprovals.set(request.id, request.at);
+                if (knownApprovals.size > maxQueued) knownApprovals.delete(knownApprovals.keys().next().value);
                 if (request.at >= started) {
                     events.push({ ...base, updatedAt: request.at, callId: request.id, kind: 'approval' });
                 }
@@ -222,18 +250,22 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
                 suspectedSince: row.suspectedSince, suspectedCount: row.suspectedCount,
                 ...(allowApprovalProbe && typeof approvalProbeKey === 'string' &&
                     /^[a-f0-9]{32}$/.test(approvalProbeKey) && { approvalProbeKey }),
-                running: row.running, restored: !!row.restored, remaining: row.remaining, longCommand: row.longCommand,
+                running: row.running, restored: !!row.restored, remaining: row.remaining,
                 questionIds: row.questionIds.slice(-32).map(digest), approvalIds: approvals.slice(-32).map(item => item.id),
                 waitingSince: Number.isFinite(waitingSince) ? waitingSince : null
             });
         }
         latest.sort((a, b) => Number(!!b.waitingSince) - Number(!!a.waitingSince) || Number(b.running) - Number(a.running));
         const snapshot = latest.slice(0, 64);
-        // The monitor limits completed rows for display. Never use that limit
-        // to decide which turns can be delivered to the Windows player.
+        // The regular snapshot is bounded. Retain enough extra evidence for
+        // every queued event, even when it is outside that snapshot.
         checks.clear();
+        visible.clear();
         const needed = new Set([...queue.pending.values(), ...events].map(event => event.threadId));
-        for (const task of snapshot) needed.delete(task.threadId);
+        for (const task of snapshot) {
+            visible.set(task.threadId, task);
+            needed.delete(task.threadId);
+        }
         for (const row of latestRows) {
             if (!needed.size) break;
             if (!needed.has(row.threadId)) continue;
@@ -252,27 +284,35 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
             tasks = snapshot;
             tasksAt = Date.now();
         }
-        // A request can be answered while the SSH link is down.
+        // A request can be answered or its conversation moved to another
+        // workspace root while the SSH link is down. Missing evidence waits.
+        function keep(event) {
+            const task = evidence(event);
+            if (!task) return true;
+            if (task.projectKey !== event.projectKey) return false;
+            if (event.kind === 'question') return task.questionIds.includes(event.callId);
+            if (event.kind === 'approval') return task.approvalIds.includes(event.callId);
+            return true;
+        }
         for (const [key, event] of queue.pending) {
-            if (event.kind !== 'question' && event.kind !== 'approval') continue;
-            const task = tasks.find(item => item.threadId === event.threadId) || checks.get(event.threadId);
-            const ids = event.kind === 'question' ? task?.questionIds : task?.approvalIds;
-            if (ids && !ids.includes(event.callId)) {
+            if (!keep(event)) {
                 try { queue.remove(key); } catch { issue = 'storage'; }
             }
         }
         try {
-            if (queue.enqueue(events) || latest.length > 64) issue = 'overload';
+            if (queue.enqueue(events.filter(keep)) || latest.length > 64) issue = 'overload';
         } catch { issue = 'storage'; }
-        if (events.length || serialized !== lastSnapshot) notify(events.length ? 0 : 300);
+        if (events.length || queue.pending.size || serialized !== lastSnapshot) notify(events.length ? 0 : 300);
     }
 
     async function checkTrust(state) {
         const revision = state.revision;
         if (!revision || !folders.length) return;
+        const request = ++trustRequest;
         const result = await state.checkTrust(executable, folders[0]);
-        if (stopped || revision !== hookRevision) return;
+        if (stopped || revision !== hookRevision || request !== trustRequest) return;
         approvalTrust = result;
+        approvalTrustSeq = request;
         allowApprovalProbe = ['untrusted', 'disabled', 'modified'].includes(result);
         if (tasks) refresh([]);
         notify();
@@ -287,22 +327,27 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
         } catch { approval = 'unknown'; }
         approvalManaged = state?.managed === true;
         if (hookRevision !== state?.revision) {
+            trustRequest++;
             hookRevision = state?.revision;
             approvalTrust = undefined;
+            approvalTrustSeq = undefined;
             if (hookRevision && executable) void checkTrust(state);
         }
         allowApprovalProbe = state?.installed === false || ['untrusted', 'disabled', 'modified'].includes(approvalTrust);
-        if (active && state?.installed) {
-            try {
-                save(path.join(directory, 'listening'), '');
-                records = requests(inbox);
-                const marker = fs.lstatSync(path.join(directory, 'oversized'), { throwIfNoEntry: false });
-                lastOversizeAt = marker?.isFile() ? Math.floor(marker.mtimeMs) : undefined;
-                if (records.length && approval === 'installed') approval = 'verified';
-            } catch { issue = 'storage'; }
-        } else {
+        if (!active || !state?.installed) {
             records = [];
             lastOversizeAt = undefined;
+        }
+        if (active) {
+            try {
+                // Keep enforcing the 24-hour limit after uninstall, without
+                // advertising a listener or exposing the retained records.
+                records = requests(inbox, !!state?.installed);
+                if (!state?.installed) return;
+                save(path.join(directory, 'listening'), '');
+                const marker = fs.lstatSync(path.join(directory, 'oversized'), { throwIfNoEntry: false });
+                lastOversizeAt = marker?.isFile() ? Math.floor(marker.mtimeMs) : undefined;
+            } catch { issue = 'storage'; }
         }
     }
 
@@ -317,17 +362,10 @@ function createCollector({ home, folders, clientId, token, enabled, codex, send,
     updateApprovals();
     if (active) {
         monitor = createMonitor({
-            sessionsDir, remoteProject: project, includeLifecycle: true, includeFailures: true,
+            sessionsDir, remoteProject: project, turnProof, includeLifecycle: true, includeFailures: true,
             onChange(value, all = value) {
-                rows = value;
-                latestRows = all;
-            },
-            onInteraction({ kind, threadId, turnId, callId, at, projectKey }) {
-                if (stopped || !roots.includes(projectKey) || !uuid.test(threadId)) return;
-                if (interactions.size >= maxQueued) interactions.delete(interactions.values().next().value);
-                interactions.add({ kind, threadId, projectKey, at, turnId: turnId ? turnKey(turnId) : undefined,
-                    callId: callId ? digest(callId) : '' });
-                notify();
+                rows = value.filter(row => row.turnVerified === true);
+                latestRows = all.filter(row => row.turnVerified === true);
             },
             onHealth(value) {
                 health = value;

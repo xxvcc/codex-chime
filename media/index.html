@@ -8,14 +8,6 @@
   <title>Codex Chime</title>
 </head>
 <body>
-<main id="presenter" class="card" hidden>
-  <div>
-    <h1 data-text="presenting"></h1>
-    <p id="privateCounts" role="status"></p>
-    <p id="presentationEnd" class="note"></p>
-  </div>
-  <button id="exitPresentation" class="primary" data-text="exitPresentation"></button>
-</main>
 <main id="app">
   <header>
     <img src="{{media}}/icon.png" width="44" height="44" alt="">
@@ -29,18 +21,11 @@
         <option value="zh">中文</option>
         <option value="en">English</option>
       </select>
-      <select id="mute" data-label="mute"></select>
-      <label class="toggle"><input type="checkbox" id="enabled" data-label="master"><span></span></label>
-      <button id="more" popovertarget="moreOptions" data-label="more">•••</button>
-      <div id="moreOptions" popover aria-labelledby="presentationTitle">
-        <h2 id="presentationTitle" data-text="presentation"></h2>
-        <p class="note" data-text="presentationHint"></p>
-        <label for="presentationMinutes">
-          <span data-text="presentationDuration"></span>
-          <select id="presentationMinutes"></select>
-        </label>
-        <button id="presentation" class="primary" data-text="startPresentation"></button>
-      </div>
+      <select id="mute" data-label="mute" aria-describedby="state" disabled></select>
+      <label class="master" for="enabled">
+        <span data-text="master"></span>
+        <span class="toggle"><input type="checkbox" role="switch" id="enabled" aria-describedby="state" disabled><span></span></span>
+      </label>
     </div>
   </header>
   <nav data-label="nav">
@@ -68,7 +53,6 @@
       <div class="names">
         <label><span data-text="displayName"></span><input type="text" id="displayName" maxlength="40"></label>
         <label><span data-text="spokenName"></span><input type="text" id="spokenName" maxlength="40"></label>
-        <label><span data-text="color"></span><input type="color" id="color"></label>
         <button data-channel="voice" data-kind="complete" data-text="testName"></button>
       </div>
       <p class="note" id="namePreview"></p>
@@ -106,26 +90,6 @@
     <p class="note" data-text="wav"></p>
   </section>
   <section id="rules" hidden>
-    <div class="toolbar"><h2 id="sourcesTitle" data-text="alertSources"></h2></div>
-    <div class="card sourceGrid" role="group" aria-labelledby="sourcesTitle" aria-describedby="sourcesHint">
-      <label class="sourceOption">
-        <span data-client="vscode" data-text="clientVscode"></span>
-        <span class="toggle"><input id="source-vscode" type="checkbox"><span></span></span>
-      </label>
-      <label class="sourceOption">
-        <span data-client="remote" data-text="clientRemote"></span>
-        <span class="toggle"><input id="source-remote" type="checkbox"><span></span></span>
-      </label>
-      <label class="sourceOption">
-        <span data-client="desktop" data-text="clientDesktop"></span>
-        <span class="toggle"><input id="source-desktop" type="checkbox"><span></span></span>
-      </label>
-      <label class="sourceOption">
-        <span data-client="cli" data-text="clientCli"></span>
-        <span class="toggle"><input id="source-cli" type="checkbox"><span></span></span>
-      </label>
-    </div>
-    <p class="note" id="sourcesHint" data-text="sourcesHint"></p>
     <div class="toolbar"><h2 data-text="allProjects"></h2></div>
     <div class="card">
       <div class="rule">
@@ -275,54 +239,13 @@
     </div>
   </section>
   <section id="history" hidden>
-    <div class="toolbar">
-      <h2 data-text="live"></h2>
-      <label for="floating" data-text="floating"></label>
-      <label class="toggle"><input id="floating" type="checkbox"><span></span></label>
-    </div>
-    <div class="taskTools">
-      <input id="searchTasks" type="search" data-label="searchTasks">
-      <select id="hostFilter" data-label="hostFilter" hidden></select>
-      <select id="liveFilter" data-label="liveFilter"></select>
-      <label><input type="checkbox" id="groupTasks"><span data-text="groupTasks"></span></label>
-    </div>
-    <div class="taskTools">
-      <span id="liveCounts" role="status"></span>
-      <button id="backTask" data-text="backTask"></button>
-      <button id="nextTask" data-text="nextTask"></button>
-    </div>
-    <div class="card" id="liveTasks"></div>
-    <p class="openResult" id="openLiveResult" role="status"></p>
-    <div id="lastAlert" hidden>
-      <div class="toolbar"><h2 data-text="lastAlert"></h2></div>
-      <div class="card" id="lastDelivery"></div>
-    </div>
-    <div class="toolbar readToolbar">
+    <div class="toolbar historyToolbar">
       <h2 data-text="recent"></h2>
-      <div class="actions" id="readOption">
-        <label for="autoRead" data-text="autoRead"></label>
-        <label class="toggle"><input id="autoRead" type="checkbox" role="switch"><span></span></label>
-      </div>
-      <button id="readAll" data-text="readAll"></button>
-    </div>
-    <div class="card stats" id="taskStats" role="group" data-label="tasksFilter">
-      <button data-task="all"><span data-text="allTasks"></span><strong></strong></button>
-      <button data-task="unread"><span data-text="unread"></span><strong></strong></button>
-      <button data-task="pending"><span data-text="waiting"></span><strong></strong></button>
-    </div>
-    <p class="openResult" id="openResult" role="status"></p>
-    <div class="card" id="tasks"></div>
-    <details>
-      <summary data-text="logTitle"></summary>
-      <div class="card stats" id="stats" role="group" data-label="filter">
-        <button data-filter="all"><span data-text="all"></span><strong></strong></button>
-        <button data-filter="played"><span data-text="played"></span><strong></strong></button>
-        <button data-filter="processing"><span data-text="channelPending"></span><strong></strong></button>
-        <button data-filter="skipped"><span data-text="skipped"></span><strong></strong></button>
-      </div>
-      <div class="card" id="log"></div>
+      <select id="historyFilter" data-label="filter"></select>
       <button id="clear" data-text="clear"></button>
-    </details>
+    </div>
+    <p id="openResult" role="status"></p>
+    <div class="card" id="log"></div>
     <p class="note" data-text="privacy"></p>
   </section>
   <section id="check" hidden>
@@ -367,7 +290,7 @@
       <p class="note" id="remoteResult" role="status"></p>
     </div>
     <div class="toolbar">
-      <h2 id="integrationTitle" data-text="connection"></h2>
+      <h2 data-text="connection"></h2>
       <button id="refresh" data-text="refresh"></button>
     </div>
     <div class="card" id="localMonitor">
@@ -375,10 +298,17 @@
         <div>
           <label for="monitor" data-text="monitor"></label>
           <span id="monitorStatus" class="indicator" role="status"></span>
-          <p data-text="monitorHint"></p>
+          <p id="monitorHint" data-text="monitorHint"></p>
           <p id="monitorDetails"></p>
         </div>
-        <label class="toggle"><input id="monitor" type="checkbox"><span></span></label>
+        <span class="toggle"><input id="monitor" type="checkbox" aria-describedby="monitorHint"><span></span></span>
+      </div>
+      <div class="rule dependent">
+        <div>
+          <label for="remoteMonitoring" data-text="remoteMonitor"></label>
+          <p id="remoteMonitoringHint"></p>
+        </div>
+        <span class="toggle"><input id="remoteMonitoring" type="checkbox" aria-describedby="remoteMonitoringHint"><span></span></span>
       </div>
     </div>
     <div class="toolbar"><h2 data-text="enhancements"></h2></div>
@@ -399,15 +329,6 @@
     </div>
     <p id="notice" aria-live="polite"></p>
     <div id="diagnostics" hidden>
-      <h2 data-text="replay"></h2>
-      <div class="card">
-        <div class="rule">
-          <label for="scenario" data-text="scenario"></label>
-          <select id="scenario"></select>
-          <button id="replay" data-text="runReplay"></button>
-        </div>
-        <p id="replayResult" role="status" data-text="replayHint"></p>
-      </div>
       <h2 data-text="environment"></h2>
       <div class="card" id="environment"></div>
       <p class="note" id="workspace"></p>
@@ -424,18 +345,45 @@
 </main>
 <template id="eventRow">
   <div class="event">
-    <div class="identity"><div class="glyph" aria-hidden="true"></div><h2></h2></div>
-    <div class="sound">
-      <select></select>
-      <button class="channelOptions" aria-expanded="false" data-text="eventChannels"></button>
+    <div class="eventHeader">
+      <div class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path/></svg></div>
+      <h2><button class="eventExpand" type="button" aria-expanded="false"></button></h2>
+      <span class="eventSummary" aria-live="polite"></span>
+      <label class="toggle"><input type="checkbox" role="switch" data-field="enabled"><span></span></label>
+      <span class="eventArrow" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </span>
     </div>
-    <div class="level"><input type="range" min="0" max="100" step="1"><output></output></div>
-    <button class="play"><i></i><span data-text="preview"></span></button>
-    <label class="toggle"><input type="checkbox" role="switch"><span></span></label>
-    <p class="eventHint" hidden></p>
-    <div class="eventChannels" hidden>
-      <label><span data-text="voice"></span><select data-field="voice"></select></label>
-      <label><span data-text="desktop"></span><select data-field="desktop"></select></label>
+    <div class="eventChannels" role="group" hidden>
+      <p class="eventHint" hidden></p>
+      <div class="eventChannel ringChannel">
+        <label>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2.4 6 2.4 7.4a1 1 0 0 1-1 1H4.6a1 1 0 0 1-1-1C3.6 15 6 14 6 9zM10 20.4a2.6 2.6 0 0 0 4 0M12 2v1"/></svg>
+          <span data-text="ring"></span>
+          <span class="toggle"><input type="checkbox" role="switch" data-field="ring"><span></span></span>
+        </label>
+        <div class="sound">
+          <select></select>
+          <div class="level"><input type="range" min="1" max="100" step="1"><output></output></div>
+          <button class="play" type="button"><i></i><span data-text="preview"></span></button>
+        </div>
+      </div>
+      <div class="eventChannel">
+        <label>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 10v4"/></svg>
+          <span data-text="voice"></span>
+          <span class="toggle"><input type="checkbox" role="switch" data-field="voice"><span></span></span>
+        </label>
+        <p class="voiceInfo"></p>
+      </div>
+      <div class="eventChannel">
+        <label>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5"/><path d="M8 21h8m-4-4v4M6.5 8h7m-7 4h4"/></svg>
+          <span data-text="desktop"></span>
+          <span class="toggle"><input type="checkbox" role="switch" data-field="desktop"><span></span></span>
+        </label>
+        <p class="desktopInfo"></p>
+      </div>
     </div>
   </div>
 </template>

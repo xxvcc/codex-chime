@@ -7,13 +7,14 @@ $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
 . (Join-Path $PSScriptRoot 'chime-history.ps1')
 . (Join-Path $PSScriptRoot 'chime-delivery.ps1')
 
-function Test-ChimeFinished($Notice, $Age) {
+function Test-ChimeFinished($Notice, $Age, $Item) {
+    if (-not (Get-ChimePendingClient $Item $Notice)) { return $true }
     if ($Age -lt 5000) { return $false }
     # Missing or incomplete local logs cannot prove a prompt was answered.
-    return $Age -gt 86400000 -or (Test-ChimeResolved $Notice)
+    return $Age -ge 86400000 -or (Test-ChimeResolved $Notice)
 }
 
-# All windows share this check. Reading a card is independent of resolving a prompt.
+# Serialize prompt resolution and history cleanup across windows.
 $lock = [Threading.Mutex]::new($false, 'Local\CodexChimePending')
 $owned = $false
 try {
@@ -45,7 +46,7 @@ try {
             if ([IO.File]::Exists("$file.done") -or -not [IO.File]::Exists("$file.ref")) { continue }
             $notice = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText("$file.ref"))
             if (-not $notice.waiting) { continue }
-            if (Test-ChimeFinished $notice ($now - $item.at)) {
+            if (Test-ChimeFinished $notice ($now - $item.at) $item) {
                 [IO.File]::WriteAllText("$file.done", '')
             }
         } catch { continue }

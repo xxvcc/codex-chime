@@ -3,7 +3,7 @@
   "displayName": "Codex Chime · 叮咚",
   "description": "%description%",
   "publisher": "Longlan",
-  "version": "1.6.1",
+  "version": "1.12.0",
   "homepage": "https://github.com/xxvcc/codex-chime#readme",
   "bugs": {
     "url": "https://github.com/xxvcc/codex-chime/issues"
@@ -14,7 +14,7 @@
     "sound",
     "voice",
     "windows",
-    "task monitor",
+    "alerts",
     "提醒"
   ],
   "galleryBanner": {
@@ -65,52 +65,12 @@
     },
     "keybindings": [
       {
-        "command": "codexChime.nextTask",
-        "key": "ctrl+alt+]",
-        "when": "isWindows && isWorkspaceTrusted"
-      },
-      {
-        "command": "codexChime.backTask",
-        "key": "ctrl+alt+[",
-        "when": "isWindows && isWorkspaceTrusted"
-      },
-      {
         "command": "codexChime.mute",
         "key": "ctrl+alt+shift+m",
-        "when": "isWindows && isWorkspaceTrusted"
-      },
-      {
-        "command": "codexChime.floating",
-        "key": "ctrl+alt+shift+j",
         "when": "isWindows && isWorkspaceTrusted"
       }
     ],
     "commands": [
-      {
-        "command": "codexChime.switchTask",
-        "title": "%switchTask%",
-        "category": "Codex Chime"
-      },
-      {
-        "command": "codexChime.presentation",
-        "title": "%presentation%",
-        "category": "Codex Chime"
-      },
-      {
-        "command": "codexChime.nextTask",
-        "title": "%nextTask%",
-        "category": "Codex Chime"
-      },
-      {
-        "command": "codexChime.backTask",
-        "title": "%backTask%",
-        "category": "Codex Chime"
-      },
-      {
-        "command": "codexChime.floating",
-        "title": "%floating%",
-        "category": "Codex Chime"
-      },
       {
         "command": "codexChime.open",
         "title": "%open%",
@@ -141,7 +101,7 @@
   "scripts": {
     "package": "vsce package",
     "package:preview": "vsce package --pre-release",
-    "test": "node --test tests/*.test.js && powershell.exe -NoProfile -NonInteractive -File tests/runtime.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/queue.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/modes.ps1 && powershell.exe -NoProfile -NonInteractive -STA -File tests/float.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/delivery.ps1"
+    "test": "node --test tests/*.test.js && powershell.exe -NoProfile -NonInteractive -File tests/runtime.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/queue.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/modes.ps1 && powershell.exe -NoProfile -NonInteractive -STA -File tests/windows.ps1 && powershell.exe -NoProfile -NonInteractive -File tests/delivery.ps1"
   },
   "dependencies": {
     "smol-toml": "1.9.1"

@@ -1,14 +1,9 @@
 {
-  "description": "Install once on Windows to track local and Linux Remote-SSH Codex tasks. Get chimes, speech and desktop cards for completions, questions, approvals and failures.",
+  "description": "Chimes for Codex completions, questions, approvals and failures on Windows and Linux Remote-SSH, with optional speech and desktop cards.",
   "remoteHomes": "Map an SSH host alias to an absolute Linux Codex home directory containing sessions, such as /srv/dev/.codex. Defaults to the remote CODEX_HOME or ~/.codex.",
-  "switchTask": "Switch Codex conversation",
   "open": "Sound settings",
   "rules": "Notification rules",
   "history": "Notification history",
-  "nextTask": "Go to next pending conversation",
-  "backTask": "Return to previous conversation",
-  "floating": "Toggle floating panel",
-  "presentation": "Toggle presentation mode",
-  "mute": "Snooze or resume",
+  "mute": "Pause or resume alerts",
   "check": "Check Codex integration"
 }

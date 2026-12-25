@@ -12,46 +12,112 @@ $ErrorActionPreference = 'Stop'
 $codexDirectory = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $chimeDirectory = Join-Path $codexDirectory 'codex-chime'
 $delivery = @{ id = [guid]::NewGuid().ToString(); sound = 'off'; voice = 'off'; desktop = 'off' }
+$nativeHost = $false
 . (Join-Path $PSScriptRoot 'chime-events.ps1')
 . (Join-Path $PSScriptRoot 'chime-history.ps1')
 . (Join-Path $PSScriptRoot 'chime-windows.ps1')
 
-function Get-ChimeSessionClient($Meta) {
-    if ($Meta.originator -ceq 'codex_work_desktop') { return 'desktop' }
-    if ($Meta.originator -ceq 'codex_vscode') { return 'vscode' }
-    if ($Meta.source -cin @('cli', 'exec')) { return 'cli' }
-    if (-not $Meta.originator -and $Meta.source -ceq 'vscode') { return 'vscode' }
+function Test-ChimeThreadId($Payload, $Session) {
+    foreach ($id in $Payload.thread_id, $Payload.threadId) {
+        if ($null -ne $id -and ($id -isnot [string] -or $id -cne $Session)) { return $false }
+    }
+    return $true
 }
 
-function Test-CodexMainTurn {
-    param($Payload, [ref]$Reason, [ref]$SessionPath, [ref]$Client)
-
-    if ($Reason) { $Reason.Value = 'unknown' }
-    try {
-        if ($Payload -is [string]) { $Payload = ConvertFrom-Json -InputObject $Payload }
-        if ($Payload.type -ne 'agent-turn-complete') { return $false }
-        $threadId = ([guid]$Payload.'thread-id').ToString()
-
-        $rollout = Get-ChimeSessionPath $threadId
-        if (-not $rollout) { return $false }
-        if ($SessionPath) { $SessionPath.Value = $rollout }
-
-        $header = Get-Content -LiteralPath $rollout -TotalCount 1 -Encoding UTF8 | ConvertFrom-Json
-        $meta = $header.payload
-        if ($header.type -ne 'session_meta' -or $meta.id -ne $threadId) { return $false }
-        if ($Client) { $Client.Value = Get-ChimeSessionClient $meta }
-        if ($meta.parent_thread_id -or $meta.source.subagent -or $meta.thread_source -eq 'subagent' -or
-            ($meta.agent_path -and $meta.agent_path -ne '/root')) {
-            if ($Reason) { $Reason.Value = 'child' }
-            return $false
-        }
-
-        if ($meta.thread_source -eq 'implement_todo') { return $meta.source -eq 'vscode' }
-        if ($meta.thread_source) { return $meta.thread_source -eq 'user' }
-        return $meta.source -in @('vscode', 'cli', 'exec', 'mcp')
-    } catch {
-        return $false
+# Match session-monitor.js. A main thread can move between clients. Its
+# creator is only an eligibility check, never proof of the current turn.
+function Test-ChimeMainHeader($Header, $Session) {
+    $meta = $Header.payload
+    if ($Header.type -isnot [string] -or $Header.type -cne 'session_meta' -or
+        $meta.id -isnot [string] -or $meta.id -cne $Session -or -not (Test-ChimeThreadId $meta $Session) -or
+        $meta.parent_thread_id -or $meta.parentThreadId) { return $false }
+    foreach ($path in $meta.agent_path, $meta.agentPath) {
+        if ($null -ne $path -and ($path -isnot [string] -or $path -cne '/root')) { return $false }
     }
+    foreach ($source in $meta.thread_source, $meta.threadSource) {
+        if ($null -ne $source -and ($source -isnot [string] -or $source -cnotin @('user','implement_todo'))) { return $false }
+    }
+    return $meta.source -is [string] -and $meta.originator -is [string] -and
+        (($meta.source -ceq 'vscode' -and $meta.originator -cin @('codex_vscode','Codex Desktop','codex_work_desktop')) -or
+         ($meta.source -ceq 'cli' -and $meta.originator -ceq 'codex_cli_rs'))
+}
+
+function Get-ChimeMainSessionPath($Session, $NativeTurn) {
+    if ($Session -isnot [string] -or -not (Test-ChimeRouteId $Session)) { return }
+    $file = $null
+    $turnMatched = $false
+    try {
+        $rollout = Get-ChimeSessionPath $Session
+        if (-not $rollout) { return }
+        $file = [IO.File]::Open($rollout, 'Open', 'Read', 'ReadWrite, Delete')
+        $end = $file.Length
+        # Match the monitor's 2 MiB header limit. Read only complete JSONL records.
+        $bytes = [byte[]]::new([Math]::Min([long]2MB, $end))
+        $used = 0
+        do {
+            $count = $file.Read($bytes, $used, [Math]::Min(64KB, $bytes.Length - $used))
+            if (-not $count) { return }
+            $newline = [Array]::IndexOf($bytes, [byte]10, $used, $count)
+            $used += $count
+        } while ($newline -lt 0)
+        $line = [Text.Encoding]::UTF8.GetString($bytes, 0, $newline).TrimStart([char]0xFEFF)
+        if (-not (Test-ChimeMainHeader (ConvertFrom-Json -InputObject $line) $Session)) { return }
+
+        # Recheck appended headers and bind a native event to the latest
+        # explicit task start in the same bounded pass. Never wait for a flush.
+        $start = [Math]::Max([long]($newline + 1), $end - 32MB)
+        $file.Position = $start - 1
+        $skip = $file.ReadByte() -ne 10
+        $used = 0
+        while ($file.Position -lt $end) {
+            $count = [int][Math]::Min([long]($bytes.Length - $used), $end - $file.Position)
+            if ($file.Read($bytes, $used, $count) -ne $count) { return }
+            $used += $count
+            $first = 0
+            if ($skip) {
+                $first = [Array]::IndexOf($bytes, [byte]10, 0, $used) + 1
+                if (-not $first) { $used = 0; continue }
+                $skip = $false
+            }
+            $last = [Array]::LastIndexOf($bytes, [byte]10, $used - 1, $used)
+            if ($last -ge $first) {
+                $block = [Text.Encoding]::UTF8.GetString($bytes, $first, $last - $first)
+                if ($block.Contains('"session_meta"') -or ($NativeTurn -and $block.Contains('"task_started"')) -or
+                    ($turnMatched -and $block.Contains('"turn_context"'))) {
+                    foreach ($line in $block.Split([char]10)) {
+                        if (-not ($line.Contains('"session_meta"') -or ($NativeTurn -and $line.Contains('"task_started"')) -or
+                            ($turnMatched -and $line.Contains('"turn_context"')))) { continue }
+                        $record = ConvertFrom-Json -InputObject $line
+                        if ($record.type -ceq 'session_meta') {
+                            if (-not (Test-ChimeMainHeader $record $Session)) { return }
+                            $turnMatched = $false
+                            continue
+                        }
+                        $item = $record.payload
+                        $started = $record.type -ceq 'event_msg' -and $item.type -ceq 'task_started'
+                        # A context may invalidate a previous start, never authenticate one.
+                        if (-not ($started -or ($turnMatched -and $record.type -ceq 'turn_context'))) { continue }
+                        $id = $item.turn_id
+                        if ($null -eq $id) { $id = $item.turnId }
+                        $turnMatched = $id -is [string] -and $id -ceq $NativeTurn -and
+                            ($null -eq $item.turnId -or ($item.turnId -is [string] -and $item.turnId -ceq $id)) -and
+                            (Test-ChimeThreadId $item $Session)
+                    }
+                }
+            }
+            $used -= $last + 1
+            if ($used -eq $bytes.Length) {
+                # An oversized tool result cannot be a valid session header.
+                $skip = $true
+                $used = 0
+            } elseif ($used) {
+                [Array]::Copy($bytes, $last + 1, $bytes, 0, $used)
+            }
+        }
+        if ($NativeTurn -and -not $turnMatched) { return }
+        return $rollout
+    } catch { return }
+    finally { if ($file) { $file.Dispose() } }
 }
 
 function Add-ChimeEntry {
@@ -150,29 +216,42 @@ function Invoke-ChimeEvent {
     }
     $repeat = $Signal -eq 'Repeat'
     if (-not $Preview) {
-        # Only Chime can supply a client via the log, card or repeat path.
-        # For native notify and Hooks read the validated rollout header once.
-        $client = $null
-        $skipReason = 'unknown'
-        $path = $null
-        $session = if ($Kind -in @('question','approval','timeout')) { $Notification.session_id } else { $Notification.'thread-id' }
-        if ($FromRemote -or (($repeat -or $FromCard) -and $Notification.route.remote)) {
-            $client = 'remote'
-        } elseif ($FromCard) {
-            $client = 'vscode'
-        } elseif ($Kind -eq 'complete') {
-            # Preserve a known log source if the rollout vanished before dispatch.
-            if ($FromLog -and $Notification.client -cin @('desktop','vscode','cli')) { $client = $Notification.client }
-            $main = Test-CodexMainTurn $Notification ([ref]$skipReason) ([ref]$path) ([ref]$client)
-        } elseif (($FromLog -or $repeat) -and $Notification.client -cin @('desktop','vscode','cli')) {
-            $client = $Notification.client
-        } elseif ($session) {
-            $origin = @{ type = 'agent-turn-complete'; 'thread-id' = $session }
-            [void](Test-CodexMainTurn $origin ([ref]$skipReason) ([ref]$path) ([ref]$client))
+        $native = -not ($FromLog -or $FromRemote -or $FromCard -or $repeat)
+        if ($native -and (-not $nativeHost -or $Kind -notin @('complete','approval','question'))) { return }
+        if (-not $native -and ((Test-ChimeSourceBlocked $settings $Notification) -or
+            ($FromLog -and $Notification.client -cne 'vscode') -or
+            ($FromRemote -and $Notification.client -cne 'remote'))) { return }
+        # Reject stale SSH events before they can reserve a turn or prompt ID.
+        if (-not $native -and $Notification.client -ceq 'remote' -and
+            [long]$settings.remoteAlertsSince -ne [long]$Notification.remoteAlertsSince) { return }
+
+        # A local rollout may have been resumed since the original prompt.
+        # UI-only cards rely on a verified snapshot and may not have a local log.
+        if ($native -or $FromLog -or ($repeat -and -not ($Notification.route.remote -or $Notification.route.approvalCard))) {
+            if ($Kind -eq 'complete' -and $Notification.type -cne 'agent-turn-complete') { return }
+            if ($Kind -in @('approval','question','timeout')) {
+                $session = $Notification.session_id
+                $turn = $Notification.turn_id
+            } else {
+                $session = $Notification.'thread-id'
+                $turn = $Notification.'turn-id'
+            }
+            if ($turn -isnot [string] -or [string]::IsNullOrWhiteSpace($turn)) { return }
+            if ($FromLog -and $Notification.route.session -and $Notification.route.session -cne $session) { return }
+            $nativeTurn = if ($native) { $turn }
+            $path = Get-ChimeMainSessionPath $session $nativeTurn
+            if (-not $path) { return }
         }
-        if (Test-ChimeSourceDisabled $settings $client) { return }
-        $delivery.client = $client
-        if ($skipReason -eq 'child') { return 'child' }
+        $delivery.client = if ($native) { 'vscode' } else { $Notification.client }
+        $delivery.turnVerified = $true
+        # Native hooks can start before a toggle and reach this point only
+        # after resolving the workspace. A running turn may legitimately
+        # finish after re-enabling, so never use the turn's start timestamp.
+        if ($native -and $settings.alertsSince) {
+            $process = [Diagnostics.Process]::GetCurrentProcess()
+            try { $receivedAt = [DateTimeOffset]::new($process.StartTime).ToUnixTimeMilliseconds() }
+            finally { $process.Dispose() }
+        }
 
         if ($Kind -eq 'complete' -and $FromRemote) {
             # The collector has already validated the main turn. Its rollout exists only on Linux.
@@ -181,10 +260,11 @@ function Invoke-ChimeEvent {
             if ($task.turnId -ceq $Notification.'turn-id' -and $task.questionIds.Count) { return 'pending' }
             $delivery.durationMs = $Notification.durationMs
         } elseif ($Kind -eq 'complete') {
-            if (-not $main) { return $skipReason }
-            $turn = $Notification.'turn-id'
             $state = Get-ChimeTurnState $path $turn
             if ($state.aborted -or $state.stale) { return 'invalid' }
+            if ($native -and $settings.alertsSince -and $state.completedAt) {
+                $receivedAt = [Math]::Min($receivedAt, $state.completedAt)
+            }
             $delivery.durationMs = $state.duration
             if ($state.questions.Count -or (-not $state.asked -and
                 (Test-ChimeRecentQuestion $Notification.'thread-id' $turn))) { return 'pending' }
@@ -211,7 +291,6 @@ function Invoke-ChimeEvent {
                 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                 $keys = [Collections.Generic.List[string]]::new()
                 foreach ($item in $group.candidates) {
-                    if (Test-ChimeSessionMuted $settings $item.threadId $item.turnId) { return 'muted' }
                     $turn = Get-ChimeDigest ($item.threadId + '/' + $item.turnId)
                     $call = Get-ChimeDigest $item.callId
                     $keys.Add("$turn/approval/$call|$now")
@@ -228,7 +307,6 @@ function Invoke-ChimeEvent {
             if (-not (Register-ChimeTurn $Notification)) { return 'duplicate' }
         }
         if ($Kind -eq 'complete') {
-            if (Test-ChimeSessionMuted $settings $Notification.'thread-id' $Notification.'turn-id') { return 'muted' }
             if ($settings.minSeconds -gt 0 -and $null -ne $delivery.durationMs -and
                 $delivery.durationMs -ge 0 -and $delivery.durationMs -lt 1000 * $settings.minSeconds) { return 'short' }
         }
@@ -248,6 +326,9 @@ function Invoke-ChimeEvent {
     if ($profile.spokenName) { $delivery.spoken = $profile.spokenName }
     if (-not $Preview) {
         if ($settings.enabled -eq $false -or $rule.enabled -eq $false) { return 'disabled' }
+        if ($native) {
+            if ($settings.alertsSince -and $receivedAt -le $settings.alertsSince) { return 'disabled' }
+        } elseif (Test-ChimeSwitchBlocked $settings $Notification) { return 'disabled' }
         if ($repeat -and $profile.events.($Notification.kind).enabled -eq $false) { return 'disabled' }
         if ($settings.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
         if ($delivery.route.approvalProject -and $profile.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { return 'muted' }
@@ -353,7 +434,7 @@ if (-not $Preview) {
         Refresh-ChimeRouteFocus $delivery.route
     } else {
         $session = if ($kind -eq 'complete') { $notification.'thread-id' } else { $notification.session_id }
-        $delivery.route = Resolve-ChimeRoute $Project $session $delivery.id
+        $delivery.route = Resolve-ChimeRoute $Project $session $delivery.id ([ref]$nativeHost)
         $Project = $delivery.route.project
     }
 }
@@ -370,7 +451,7 @@ try {
     if ($Preview) { throw }
     $reason = 'error'
 }
-if (-not $Preview -and $reason) {
+if (-not $Preview -and $reason -and $delivery.client) {
     if (($FromLog -or $FromRemote -or $FromCard) -and $reason -eq 'duplicate') { return }
     if ($delivery.kind) { $kind = $delivery.kind }
     try {
@@ -379,13 +460,15 @@ if (-not $Preview -and $reason) {
             at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             event = $kind
             project = $delivery.label
+            client = $delivery.client
+            vscodeOnly = $true
+            turnVerified = $delivery.turnVerified
             source = $delivery.route.source
             trigger = if ($FromCard) { 'card' } elseif ($FromRemote) { 'remote' } elseif ($FromLog) { 'log' } elseif ($Signal -eq 'Repeat') { 'repeat' } elseif ($Signal -eq 'TurnComplete') { 'notify' } else { 'hook' }
             reason = $reason
             durationMs = $delivery.durationMs
             channels = @{ sound = $delivery.sound; voice = $delivery.voice; desktop = $delivery.desktop }
         }
-        if ($delivery.client) { $entry.client = $delivery.client }
         if ($delivery.flash) { $entry.channels.flash = $delivery.flash }
         $waiting = -not $delivery.route.approvalProject -and $kind -in @('question','approval') -and $Signal -ne 'Repeat' -and
             $reason -in @('played','silent','error','muted','quiet','focus','deferred')
@@ -395,6 +478,9 @@ if (-not $Preview -and $reason) {
             $reference = @{
                 route = $delivery.route
                 waiting = $waiting
+                client = $delivery.client
+                vscodeOnly = $true
+                turnVerified = $delivery.turnVerified
                 kind = $kind
                 session_id = $notification.session_id
                 turn_id = if ($notification.'turn-id') { $notification.'turn-id' } else { $notification.turn_id }
@@ -403,7 +489,6 @@ if (-not $Preview -and $reason) {
                     Get-ChimeDigest $notification.tool_name
                 }
             }
-            if ($delivery.client) { $reference.client = $delivery.client }
             if ($kind -eq 'approval') { $reference.approvalDelay = $delivery.approvalDelay }
             [IO.File]::WriteAllText((Join-Path $folder "$($delivery.id).ref"), (ConvertTo-Json $reference -Compress -Depth 4))
         }

@@ -4,39 +4,16 @@ const { createHash } = require('node:crypto');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-function tail(file, limit) {
-    let fd;
-    try {
-        fd = fs.openSync(file, 'r');
-        const size = fs.fstatSync(fd).size;
-        const chunk = Buffer.alloc(Math.min(size, limit));
-        const length = fs.readSync(fd, chunk, 0, chunk.length, size - chunk.length);
-        return chunk.toString('utf8', 0, length);
-    } catch { return undefined; }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
+function validId(value) {
+    return typeof value === 'string' && value.length === 36 && uuid.test(value) &&
+        value !== '00000000-0000-0000-0000-000000000000';
 }
 
-let titleIndex;
-function titles(directory) {
-    const file = path.join(path.dirname(directory), 'session_index.jsonl');
-    let stat;
-    try { stat = fs.statSync(file); } catch { return new Map(); }
-    const stamp = [file, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('|');
-    if (titleIndex?.stamp === stamp) return titleIndex.names;
-    const names = new Map();
-    const text = tail(file, 1024 * 1024);
-    if (text === undefined) return names;
-    for (const line of text.split('\n')) {
-        if (!line.includes('thread_name')) continue;
-        try {
-            const { id, thread_name } = JSON.parse(line);
-            if (uuid.test(id) && typeof thread_name === 'string') {
-                names.set(id, thread_name.replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 80));
-            }
-        } catch { /* Skip incomplete or truncated index lines. */ }
-    }
-    titleIndex = { stamp, names };
-    return names;
+// Local sessions can reopen in another window. SSH also needs a host and project.
+function hasNotificationTarget(route) {
+    return validId(route?.session) && validId(route.id) && (!route.remote ||
+        (validId(route.sourceId) && validId(route.remoteSession) &&
+            typeof route.project === 'string' && route.project.length > 0));
 }
 
 // Only use activity markers from this extension host's own log directory.
@@ -110,7 +87,6 @@ function readSidebar(file, previous) {
         const state = append ? previous.state : { active: new Set(), selected: '' };
         let offset = append ? previous.offset : sidebarStart(fd, size);
         let skipPartial = append ? previous.skipPartial : offset > 0;
-        let reset = !append;
         let hint = append ? previous.hint : { sidebar: '', visible: '' };
         // Limit the initial lookback, but process every complete line in a burst of new records.
         const buffer = Buffer.alloc(Math.min(size - offset, sidebarScanLimit));
@@ -130,12 +106,11 @@ function readSidebar(file, previous) {
             const first = skipPartial ? chunk.indexOf(10) + 1 : 0;
             const text = chunk.toString('utf8', first, end);
             hint = sidebarHint(text, state);
-            reset ||= text.includes('Activating Codex extension');
             skipPartial = false;
             offset += end;
             if (reachedEnd) break;
         }
-        return { ino, birthtimeMs, size, offset, skipPartial, boundary: sidebarBoundary(fd, offset), state, hint, reset };
+        return { ino, birthtimeMs, size, offset, skipPartial, boundary: sidebarBoundary(fd, offset), state, hint };
     } catch { return undefined; }
     finally { if (fd !== undefined) fs.closeSync(fd); }
 }
@@ -149,9 +124,9 @@ function observeSidebar(context, changed) {
         cursor = readSidebar(file, cursor);
         const next = cursor?.hint || {};
         if (current.sidebar !== next.sidebar || current.visible !== next.visible ||
-            current.multiple?.join() !== next.multiple?.join() || cursor?.reset) {
+            current.multiple?.join() !== next.multiple?.join()) {
             current = next;
-            changed(cursor?.reset);
+            changed();
         }
     };
     fs.watchFile(file, { persistent: false, interval: 850 }, refresh);
@@ -159,22 +134,4 @@ function observeSidebar(context, changed) {
     return () => current;
 }
 
-function sessionPreferences(source) {
-    const result = {};
-    for (const [id, value] of Object.entries(source || {})) {
-        if (!uuid.test(id) || !value) continue;
-        const item = {};
-        if (typeof value.alias === 'string') item.alias = value.alias.replace(/[\x00-\x1f]/g, '').trim().slice(0, 60);
-        if (value.pinned === true) item.pinned = true;
-        if (Number.isSafeInteger(value.muteUntil) && value.muteUntil > Date.now()) item.muteUntil = value.muteUntil;
-        if (typeof value.mutedTurn === 'string' && value.mutedTurn.length <= 160) item.mutedTurn = value.mutedTurn;
-        if (typeof value.dismissed === 'string') item.dismissed = value.dismissed.slice(0, 64);
-        if (uuid.test(value.binding?.windowId) && typeof value.binding.project === 'string') {
-            item.binding = { windowId: value.binding.windowId, project: value.binding.project };
-        }
-        if (Object.keys(item).length) result[id] = item;
-    }
-    return result;
-}
-
-module.exports = { titles, observeSidebar, sidebarHint, sessionPreferences };
+module.exports = { observeSidebar, sidebarHint, validId, hasNotificationTarget };

@@ -7,6 +7,15 @@ $root = Split-Path $PSScriptRoot -Parent
 
 if ($Worker) {
     $chimeDirectory = $Sandbox
+    if ($Worker -like 'meeting*') {
+        . (Join-Path $root 'chime-modes.ps1')
+        . (Join-Path $root 'chime-windows.ps1')
+        function Read-ChimePolicy { return @{ mode = 'meeting'; mergeComplete = $true; desktop = $true } }
+        function Show-ChimeCard($Directory, $Title) {
+            [IO.File]::WriteAllText((Join-Path $Sandbox "$Worker.card"), $Title)
+            $channels.desktop = 'ok'
+        }
+    }
     $project = 'C:\One\App'
     $kind = 'complete'
     switch ($Worker) {
@@ -21,7 +30,18 @@ if ($Worker) {
         if ($clock.Elapsed.TotalSeconds -gt 12) { throw 'Startup barrier timed out.' }
         Start-Sleep -Milliseconds 20
     }
-    $client = if ($Worker -eq 'desktop') { 'desktop' } else { 'vscode' }
+    $client = if ($Worker -eq 'remote') { 'remote' } else { 'vscode' }
+    if ($Worker -like 'meeting*') {
+        $job = @{
+            id = [guid]::NewGuid().ToString(); merge = $true; desktop = $true; language = 'en'
+            notice = @{ kind = 'complete'; client = $client; vscodeOnly = $true; turnVerified = $true; chimeProject = 'C:\Meeting' }
+        }
+        Invoke-ChimeWorker $job
+        $receipt = Read-ChimeJson "receipts\$($job.id).json"
+        $status = if ($receipt.outcome) { $receipt.outcome } else { $receipt.desktop }
+        [IO.File]::WriteAllText((Join-Path $Sandbox "$Worker.result"), $status)
+        return
+    }
     $ticket = Enter-ChimePlayback $kind $project ($Worker -ne 'separate') $client
     if ($ticket.status -eq 'ready') {
         $record = Join-Path $Sandbox 'playback.txt'
@@ -45,7 +65,7 @@ function Wait-ChimeFiles([string]$Directory, [string]$Pattern, [int]$Count) {
 
 $chimeDirectory = Join-Path ([IO.Path]::GetTempPath()) ('chime-queue-' + [Guid]::NewGuid())
 $queue = Join-Path $chimeDirectory 'queue'
-$workers = @('first', 'peer', 'other', 'separate', 'desktop', 'approval', 'question')
+$workers = @('first', 'peer', 'other', 'separate', 'remote', 'approval', 'question', 'meeting1', 'meeting2')
 $processes = @()
 $holder = Enter-ChimePlayback 'complete' 'C:\Holder' $false
 try {
@@ -77,7 +97,35 @@ try {
         if ([int]$count -ne $expected) { throw "Wrong batch for $name" }
     }
     $results = foreach ($name in $workers) { [IO.File]::ReadAllText((Join-Path $chimeDirectory "$name.result")) }
-    if (@($results -eq 'merged').Count -ne 1 -or $results -contains 'expired') { throw 'Incorrect merge result.' }
+    if (@($results -eq 'merged').Count -ne 2 -or $results -contains 'expired') { throw 'Incorrect merge result.' }
+    $cards = [IO.Directory]::GetFiles($chimeDirectory, '*.card')
+    if ($cards.Length -ne 1 -or [IO.File]::ReadAllText($cards[0]) -ne '2 tasks complete') {
+        throw 'Meeting mode should display exactly one card for two nearby completions'
+    }
+
+    # Windows sometimes reports access denied while a previous lease is being
+    # deleted. A directory at the lock path raises the same exception reliably.
+    & {
+        $lockPath = Join-Path $queue 'playback.lock'
+        $probe = @{ retries = 0; transient = $true }
+        function Start-Sleep([int]$Milliseconds) {
+            if (++$probe.retries -gt 5) { throw 'Unbounded retry after a denied lock' }
+            if ($probe.transient) { [IO.Directory]::Delete($lockPath) }
+        }
+        [void][IO.Directory]::CreateDirectory($lockPath)
+        $next = Enter-ChimePlayback 'complete' 'C:\Next' $false 'vscode'
+        try {
+            if ($next.status -ne 'ready' -or $probe.retries -ne 1) { throw 'Transient lock denial lost a queued alert' }
+        } finally { Exit-ChimePlayback $next }
+        $probe.transient = $false
+        $probe.retries = 0
+        [void][IO.Directory]::CreateDirectory($lockPath)
+        $denied = Enter-ChimePlayback 'complete' 'C:\Next' $false 'vscode'
+        if ($denied.status -ne 'expired' -or $denied.lease -or $probe.retries -notin 1..5) {
+            throw 'Persistent denial should stop without taking a playback lease'
+        }
+        [IO.Directory]::Delete($lockPath)
+    }
 
     # Advance only the test clock to cover timeout without a real 20-second wait.
     $holder = Enter-ChimePlayback 'approval' 'C:\Holder' $false

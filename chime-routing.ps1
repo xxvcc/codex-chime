@@ -7,9 +7,23 @@ function Get-ChimeExtensionHost {
     $child = $processes[[uint32]$PID]
     for ($depth = 0; $child -and $depth -lt 8; $depth++) {
         $parent = $processes[$child.ParentProcessId]
-        if (-not $parent -or $parent.CreationDate -gt $child.CreationDate) { return }
+        if (-not $parent.CreationDate -or -not $child.CreationDate -or $parent.CreationDate -gt $child.CreationDate) { return }
         if ($child.Name -eq 'codex.exe') {
-            if ($parent.Name -in @('Code.exe', 'Code - Insiders.exe')) { return $parent }
+            # An integrated terminal also descends from Code, but codex.exe
+            # there is not a direct child of the registered extension host.
+            $editor = $processes[$parent.ParentProcessId]
+            if ($parent.Name -notin @('Code.exe', 'Code - Insiders.exe') -or $editor.Name -ne $parent.Name -or
+                -not $editor.CreationDate -or $editor.CreationDate -gt $parent.CreationDate) { return }
+
+            # Other extensions can start a CLI in the same host. Inspect only
+            # this PID and never persist its arguments. Config flags may precede
+            # app-server. A CLI prompt containing that word is not sufficient.
+            $fields = 'ProcessId','CreationDate','ExecutablePath','CommandLine'
+            $server = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.ProcessId)" -Property $fields -ErrorAction Stop
+            $binary = '\\\.vscode(?:-insiders)?\\extensions\\openai\.chatgpt-\d[\w.+-]*\\bin\\(?:windows|win32)-(?:x86_64|aarch64|x64|arm64)\\codex\.exe$'
+            $mode = '^\s*(?:"[^"]+"|[^\s"]+)\s+(?:(?:-c|--config)\s+(?:"(?:[^"\\]|\\.)*"|[^"\s]\S*)\s+)*app-server(?:\s|$)'
+            if ($server.ProcessId -eq $child.ProcessId -and $server.CreationDate -eq $child.CreationDate -and
+                $server.ExecutablePath -match $binary -and $server.CommandLine -cmatch $mode) { return $parent }
             return
         }
         if ($parent.Name -in @('Code.exe', 'Code - Insiders.exe')) { return }
@@ -22,19 +36,8 @@ function Test-ChimeRouteId([string]$Value) {
     return $Value.Length -eq 36 -and [guid]::TryParseExact($Value, 'D', [ref]$parsed) -and $parsed -ne [guid]::Empty
 }
 
-function Get-ChimeSessionPreference([string]$Session) {
-    if (-not (Test-ChimeRouteId $Session)) { return }
-    $file = Join-Path $chimeDirectory 'settings.json'
-    if ([IO.File]::Exists($file)) {
-        try { return (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))).sessions.$Session }
-        catch { return }
-    }
-}
-
 function Get-ChimeSessionTitle([string]$Session) {
     if (-not (Test-ChimeRouteId $Session)) { return }
-    $pref = Get-ChimeSessionPreference $Session
-    if ($pref.alias) { return $pref.alias }
     $file = Join-Path $codexDirectory 'session_index.jsonl'
     if (-not [IO.File]::Exists($file)) { return }
     try {
@@ -57,7 +60,8 @@ function Get-ChimeSessionTitle([string]$Session) {
     }
 }
 
-function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
+function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id, [ref]$VerifiedHost) {
+    if ($VerifiedHost) { $VerifiedHost.Value = $false }
     $directoryPath = $Directory.Replace('/', '\').TrimEnd('\') -replace '^\\\\\?\\', ''
     $route = @{
         project = $directoryPath
@@ -73,45 +77,23 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
     try {
         $hosts = Join-Path $chimeDirectory 'workspaces'
         if (-not [IO.Directory]::Exists($hosts)) { return $route }
-        $binding = (Get-ChimeSessionPreference $Session).binding
-        if (Test-ChimeRouteId $binding.windowId) {
-            foreach ($candidate in Get-ChildItem -LiteralPath $hosts -File -Filter '*.json') {
-                try {
-                    $entry = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($candidate.FullName))
-                    if ($entry.windowId -cne $binding.windowId -or $entry.roots -notcontains $binding.project -or
-                        [string]$entry.host -ne $candidate.BaseName) { continue }
-                    $process = Get-Process -Id $entry.host -ErrorAction Stop
-                    if ($candidate.LastWriteTimeUtc -lt $process.StartTime.ToUniversalTime()) { continue }
-                    $route.host = $entry.host
-                    $route.windowId = $entry.windowId
-                    $route.project = $binding.project
-                    $route.name = $entry.name
-                    $route.source = 'manual'
-                    Refresh-ChimeRouteFocus $route
-                    return $route
-                } catch { continue }
-            }
-        }
         $owner = Get-ChimeExtensionHost
         if (-not $owner -or -not $owner.CreationDate) { return $route }
-        $base = Join-Path $hosts ([string]$owner.ProcessId)
-        $file = [IO.FileInfo]::new("$base.json")
-        $legacy = -not $file.Exists
-        if ($legacy) { $file = [IO.FileInfo]::new("$base.txt") }
+        $file = [IO.FileInfo]::new((Join-Path $hosts "$($owner.ProcessId).json"))
         # A crashed extension host can leave a file behind after PID reuse.
         if (-not $file.Exists -or $file.LastWriteTimeUtc -lt $owner.CreationDate.ToUniversalTime()) { return $route }
-        $contents = [IO.File]::ReadAllText($file.FullName)
-        if ($legacy) {
-            $roots = @($contents)
-        } else {
-            $registration = ConvertFrom-Json -InputObject $contents -ErrorAction Stop
-            if ($registration.host -ne $owner.ProcessId -or -not (Test-ChimeRouteId $registration.windowId)) {
-                return $route
-            }
-            # Opening a task in a fallback editor does not transfer project ownership.
-            if ($route.session -and $registration.visiting -contains $route.session) { return $route }
-            $roots = @($registration.roots)
-        }
+        $registration = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName)) -ErrorAction Stop
+        $roots = $registration.roots
+        if (($registration.host -isnot [int] -and $registration.host -isnot [long]) -or
+            $registration.host -ne $owner.ProcessId -or $registration.windowId -isnot [string] -or
+            -not (Test-ChimeRouteId $registration.windowId) -or $roots -isnot [array] -or -not $roots.Count -or
+            $registration.sourceId -or $registration.remote) { return $route }
+        # Verify the process independently of project routing. Visiting a
+        # conversation can change its route but cannot authenticate a hook.
+        if ($VerifiedHost -and ($registration.editorPid -is [int] -or $registration.editorPid -is [long]) -and
+            $registration.editorPid -eq $owner.ParentProcessId) { $VerifiedHost.Value = $true }
+        # Opening a notification in a fallback editor does not transfer project ownership.
+        if ($route.session -and $registration.visiting -contains $route.session) { return $route }
 
         # A resumed thread may be outside a single-root window. Multi-root
         # windows require an actual path match, including the separator.
@@ -128,14 +110,12 @@ function Resolve-ChimeRoute([string]$Directory, [string]$Session, [string]$Id) {
         $route.project = $best
         $route.source = if ($roots.Count -gt 1) { 'multi' } else { 'workspace' }
         $route.name = [IO.Path]::GetFileName($best)
-        if (-not $legacy) {
-            $route.host = $owner.ProcessId
-            $route.windowId = $registration.windowId
-            if ($registration.name) { $route.name = [string]$registration.name }
-            if ($registration.focused -is [bool]) { $route.focused = $registration.focused }
-            if (Test-ChimeRouteId $registration.activeSession) { $route.activeSession = $registration.activeSession }
-            elseif (Test-ChimeRouteId $registration.visibleSidebar) { $route.activeSession = $registration.visibleSidebar }
-        }
+        $route.host = $owner.ProcessId
+        $route.windowId = $registration.windowId
+        if ($registration.name) { $route.name = [string]$registration.name }
+        if ($registration.focused -is [bool]) { $route.focused = $registration.focused }
+        if (Test-ChimeRouteId $registration.activeSession) { $route.activeSession = $registration.activeSession }
+        elseif (Test-ChimeRouteId $registration.visibleSidebar) { $route.activeSession = $registration.visibleSidebar }
     } catch {
         # Missing process information or inaccessible files fall back to the event cwd.
     }

@@ -10,7 +10,6 @@
 !chime-approval-card.ps1
 !approval-cards.js
 !chime-flash.ps1
-!chime-float.ps1
 !chime-events.ps1
 !chime-routing.ps1
 !chime-audio.ps1
@@ -31,9 +30,9 @@
 !remote-inbox.js
 !activity.js
 !identity.js
-!replay.js
 !chime-delivery.ps1
 !session-monitor.js
+!turn-origin.js
 !sources.js
 !log-service.js
 !live.js
@@ -47,7 +46,6 @@
 !settings.js
 !setup-health.js
 !setup-notices.js
-!auto-read.js
 !integration.js
 !hooks.js
 !consent.js

@@ -10,6 +10,7 @@ const terminal = new Set(['complete', 'failed', 'cancelled', 'quota', 'disconnec
 const events = new Set([...terminal, 'question', 'approval', 'started', 'recovered']);
 const statuses = new Set(['listening', 'waiting', 'off', 'format', 'unverified', 'error', 'starting']);
 const states = new Set(['running', 'question', 'approval', 'completed', 'failed', 'cancelled']);
+const trustResults = new Set([...trustStates, 'codexMissing', 'hookTimeout', 'hookNotFound', 'hookQueryFailed']);
 const day = 86400000;
 
 function digest(parts) {
@@ -25,8 +26,13 @@ function virtualId(...parts) {
 
 function atomic(file, value) {
     const tmp = file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(value), 'utf8');
-    fs.renameSync(tmp, file);
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(value), 'utf8');
+        fs.renameSync(tmp, file);
+    } catch (error) {
+        try { fs.unlinkSync(tmp); } catch { /* Preserve the original failure. */ }
+        throw error;
+    }
 }
 
 function clientId(folder) {
@@ -62,19 +68,28 @@ function compareSnapshots(left, right) {
 }
 
 function normalizeBatch(message, channel, at) {
-    check(message.protocol === 1 && message.sourceId === channel.sourceId && message.token === channel.token);
+    check(message.turnVerified === true && message.vscodeOnly === true && message.protocol === 1 && message.sourceId === channel.sourceId && message.token === channel.token);
     check(Number.isSafeInteger(message.now) && Number.isSafeInteger(message.seq) && message.seq >= 0);
     check(statuses.has(message.status) && Array.isArray(message.events) && message.events.length <= 32);
     const sourceId = channel.sourceId;
-    const localTime = value => Number.isSafeInteger(value) && value > 0 ? Math.min(at, at + value - message.now) : null;
-    function base(item) {
+    // SSH polling can deliver a frame several seconds after it was sent.
+    // Use the least delayed clock sample on this connection for events so a
+    // late frame cannot move an old completion past the master switch. Reset
+    // on a clock jump larger than the collector's one-minute replay window.
+    const offset = at - message.now;
+    const clockOffset = Math.abs(offset - channel.clockOffset) <= 60000 ? Math.min(offset, channel.clockOffset) : offset;
+    const sentAt = message.now + clockOffset;
+    const localTime = (value, anchor = at) => Number.isSafeInteger(value) && value > 0
+        ? Math.min(anchor, anchor + value - message.now) : null;
+    function base(item, anchor = at) {
+        check(item.client === undefined || item.client === 'remote');
         check(uuid.test(item.threadId) && uuid.test(item.turnId) && channel.roots.includes(item.projectKey));
         const project = 'ssh:' + sourceId + '/' + item.projectKey;
         return {
-            remote: true, client: 'remote', sourceId, remoteSession: item.threadId, hostLabel: channel.host,
+            remote: true, client: 'remote', turnVerified: true, sourceId, remoteSession: item.threadId, hostLabel: channel.host,
             projectName: channel.names[channel.roots.indexOf(item.projectKey)], cwd: project,
             threadId: virtualId(sourceId, item.threadId), turnId: virtualId(sourceId, item.threadId, item.turnId),
-            startedAt: localTime(item.startedAt), updatedAt: localTime(item.updatedAt) || at
+            startedAt: localTime(item.startedAt, anchor), updatedAt: localTime(item.updatedAt, anchor) || anchor
         };
     }
     function call(id) {
@@ -88,26 +103,9 @@ function normalizeBatch(message, channel, at) {
     const batch = message.events.map(event => {
         check(events.has(event.kind));
         const prompt = event.kind === 'approval' || event.kind === 'question';
-        return { ...base(event), kind: event.kind, terminal: terminal.has(event.kind),
+        return { ...base(event, sentAt), kind: event.kind, terminal: terminal.has(event.kind),
             callId: prompt ? call(event.callId) : '' };
     });
-    const interactions = [];
-    if (message.interactions !== undefined) {
-        check(Array.isArray(message.interactions) && message.interactions.length <= 32);
-        for (const item of message.interactions) {
-            const { kind, threadId, turnId, callId } = item;
-            check(typeof threadId === 'string' && uuid.test(threadId) && channel.roots.includes(item.projectKey));
-            check(Number.isSafeInteger(item.at) && item.at > 0 && item.at <= message.now && item.at >= message.now - 60000);
-            check(turnId === undefined || typeof turnId === 'string' && uuid.test(turnId));
-            check(kind === 'message' && callId === '' ||
-                kind === 'answer' && turnId && typeof callId === 'string' && /^[a-f0-9]{32}$/.test(callId));
-            interactions.push({
-                kind, sourceId, threadId: virtualId(sourceId, threadId),
-                turnId: turnId && virtualId(sourceId, threadId, turnId),
-                callId: callId ? call(callId) : '', at: localTime(item.at)
-            });
-        }
-    }
     let tasks;
     let checks = [];
     if (message.tasks !== undefined || message.checks !== undefined) {
@@ -136,7 +134,7 @@ function normalizeBatch(message, channel, at) {
                 suspectedSince: localTime(suspectedSince), suspectedCount,
                 status: task.status, running: task.running === true,
                 restored: task.restored === true, lastActivity: localTime(task.lastActivity),
-                longCommand: task.longCommand === true, waitingSince: localTime(task.waitingSince),
+                waitingSince: localTime(task.waitingSince),
                 remaining: Number.isSafeInteger(task.remaining) ? Math.max(0, task.remaining) : 0,
                 questionIds: ids(task.questionIds), approvalIds };
         });
@@ -148,7 +146,7 @@ function normalizeBatch(message, channel, at) {
             row.expires = at + 60000;
         }
     }
-    return { batch, tasks, checks, interactions, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
+    return { batch, tasks, checks, clockOffset, lastRead: localTime(message.lastRead), lastParsed: localTime(message.lastParsed) };
 }
 
 async function timed(request, timeout) {
@@ -160,7 +158,7 @@ async function timed(request, timeout) {
     } finally { clearTimeout(timer); }
 }
 
-function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInteraction) {
+function remoteBridge(vscode, directory, windowId, updateWindow, changed) {
     const name = vscode.env?.remoteName;
     if (name !== 'ssh-remote') return {
         state: name ? { host: name, status: 'unsupported' } : undefined,
@@ -171,6 +169,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
     const state = { host: '', status: 'starting', approval: 'unknown', received: 0 };
     let channel;
     let enabled;
+    let remoteAlertsSince = 0;
     let disposed = false;
     let revision = 0;
     let retryAt = 0;
@@ -217,7 +216,8 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
 
     function writeState(at, online) {
         const visible = new Set(channel.tasks.map(task => task.threadId));
-        atomic(file, { at, windowId, pid: process.pid, online, tasks: channel.tasks,
+        atomic(file, { vscodeOnly: true, turnVerified: true, at, windowId, pid: process.pid, online, tasks: channel.tasks,
+            remoteAlertsSince: channel.remoteAlertsSince,
             draining: online && channel.moreEvents ? channel.sourceId : undefined,
             checks: [...channel.checks.values()].filter(task => !visible.has(task.threadId)), snapshotId: channel.snapshotId });
     }
@@ -267,10 +267,14 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             channel.moreEvents = message.moreEvents === true ||
                 (message.moreEvents === undefined && message.events.length === 32);
             writeState(at, online);
-            if (data.batch.length) {
+            const snapshots = new Map(channel.tasks.map(task => [task.threadId, task]));
+            const batch = data.batch.filter(event => {
+                const task = snapshots.get(event.threadId) || channel.checks.get(event.threadId);
+                return !task || task.cwd === event.cwd;
+            });
+            if (batch.length) {
                 const key = digest([windowId, channel.token, message.seq]);
-                const snapshots = new Map((data.tasks || channel.tasks).map(task => [task.threadId, task]));
-                for (const event of data.batch) {
+                for (const event of batch) {
                     const task = snapshots.get(event.threadId) || channel.checks.get(event.threadId);
                     if (task) {
                         event.snapshotAt = task.snapshotAt;
@@ -279,26 +283,18 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
                         event.logModified = task.logModified;
                     }
                 }
-                atomic(path.join(folder, key + '.batch'), { at, events: data.batch });
+                atomic(path.join(folder, key + '.batch'), { vscodeOnly: true, turnVerified: true, at,
+                    remoteAlertsSince: channel.remoteAlertsSince, events: batch });
             }
             channel.seq = message.seq;
+            channel.clockOffset = data.clockOffset;
             state.lastHeartbeat = at;
             state.lastRead = data.lastRead;
             state.lastParsed = data.lastParsed;
             state.status = message.status;
-            state.received += data.batch.length;
+            state.received += batch.length;
             updateHealth(message);
             register(online);
-            if (online && onInteraction) {
-                for (const [index, interaction] of data.interactions.entries()) {
-                    // Retries get a new frame sequence and a new delivery time.
-                    const key = digest([interaction.threadId, interaction.turnId, interaction.callId, message.interactions[index].at]);
-                    if (channel.seenInteractions.has(key)) continue;
-                    channel.seenInteractions.add(key);
-                    if (channel.seenInteractions.size > 2048) channel.seenInteractions.delete(channel.seenInteractions.values().next().value);
-                    onInteraction(interaction);
-                }
-            }
             changed();
             return { accepted: true };
         } catch { return { accepted: false }; }
@@ -315,11 +311,21 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             state.approvalManaged = message.approvalManaged === true;
             state.lastHookAt = Number.isSafeInteger(message.lastHookAt) && Number.isSafeInteger(message.now)
                 ? Math.min(Date.now(), Date.now() + message.lastHookAt - message.now) : undefined;
-            if (trustStates.includes(message.approvalTrust)) {
-                if (state.approvalTrust && state.approvalTrust !== message.approvalTrust &&
-                    trustStates.includes(state.approvalTrust) &&
-                    [state.approvalTrust, message.approvalTrust].includes('trusted')) state.reloadPending = true;
-                state.approvalTrust = message.approvalTrust;
+            if (message.approvalTrust !== undefined) {
+                // A heartbeat can carry the cached result while a new query
+                // is in progress. Only a new result can supersede that query.
+                if (channel && Number.isSafeInteger(message.approvalTrustSeq)) {
+                    if (message.approvalTrustSeq <= channel.approvalTrustSeq) return;
+                    channel.approvalTrustSeq = message.approvalTrustSeq;
+                }
+                // Legacy heartbeats can omit trust entirely. An explicit
+                // failure is a new result and invalidates earlier queries.
+                if (channel) channel.trustRequest++;
+                const trust = trustResults.has(message.approvalTrust) ? message.approvalTrust : 'hookQueryFailed';
+                if (trustStates.includes(trust) && trustStates.includes(state.approvalTrust) &&
+                    trust !== state.approvalTrust && [state.approvalTrust, trust].includes('trusted')) state.reloadPending = true;
+                if (trustStates.includes(trust)) state.lastTrustAt = Date.now();
+                state.approvalTrust = trust;
             }
             else if (!['installed', 'verified'].includes(state.approval)) state.approvalTrust = undefined;
             else if (channel && inspectTrust && !state.approvalTrust) void checkTrust();
@@ -336,11 +342,12 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
         let trust = 'hookQueryFailed';
         try {
             const reply = await timed(send(active, 'checkTrust'), 15000);
-            if (reply?.ok && [...trustStates, 'codexMissing', 'hookTimeout', 'hookNotFound'].includes(reply.trust)) {
+            if (reply?.ok && trustResults.has(reply.trust)) {
                 trust = reply.trust;
             }
         } catch { /* The remote host may have disconnected during the check. */ }
         if (channel !== active || active.trustRequest !== request || disposed || !state.approvalTrust) return;
+        if (trustStates.includes(trust)) state.lastTrustAt = Date.now();
         state.approvalTrust = trust;
         changed();
     }
@@ -351,6 +358,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
         busy = true;
         disconnect();
         state.approvalTrust = undefined;
+        state.lastTrustAt = undefined;
         state.supportsConsent = false;
         state.approval = 'unknown';
         state.transport = undefined;
@@ -369,7 +377,11 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             if (!current()) return;
             if (!folders.length) { state.status = 'error'; state.reason = 'noWorkspace'; return; }
             fs.mkdirSync(folder, { recursive: true });
-            const request = { protocol: 1, clientId: clientId(folder), windowId, token, enabled: true };
+            // Network reconnects reuse the outbox. An intentional stop starts
+            // a distinct outbox even if the two machines' clocks differ.
+            const client = clientId(folder);
+            const request = { protocol: 1, windowId, token, enabled: true,
+                clientId: remoteAlertsSince ? virtualId(client, remoteAlertsSince) : client };
             let result;
             if (vscode.window?.createTerminal) {
                 try {
@@ -394,7 +406,15 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             }
             if (!current()) return;
             state.transport = embedded ? 'embedded' : 'legacy';
-            if (result?.protocol !== 1) { state.status = 'incompatible'; return; }
+            if (result?.protocol !== 1 || result.vscodeOnly !== true || result.turnVerified !== true) {
+                // A source-only collector cannot verify who started a resumed turn.
+                state.status = 'incompatible';
+                if (!embedded && result?.protocol === 1) {
+                    void Promise.resolve(vscode.commands.executeCommand('codexChimeRemote.connect',
+                        { ...request, enabled: false })).catch(() => {});
+                }
+                return;
+            }
             updateHealth(result);
             state.codex = result.codex === true;
             state.version = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(result.version) ? result.version : '';
@@ -405,8 +425,10 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
             check(uuid.test(result.sourceId) && Array.isArray(result.roots) && result.roots.length === names.length &&
                 result.roots.every(key => rootId.test(key)));
             channel = { sourceId: result.sourceId, roots: result.roots, names, token, host: state.host, tasks: [], seq: -1,
-                worker: embedded, clientId: request.clientId, seenInteractions: new Set(), checks: new Map(),
-                supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0 };
+                clockOffset: Number.isSafeInteger(result.now) ? state.lastHeartbeat - result.now : undefined,
+                worker: embedded, clientId: request.clientId, remoteAlertsSince, checks: new Map(),
+                supportsHookTrust: result.supportsHookTrust === true, trustRequest: 0,
+                approvalTrustSeq: Number.isSafeInteger(result.approvalTrustSeq) ? result.approvalTrustSeq : -1 };
             state.supportsConsent = result.supportsConsent === true;
             if (lastSource !== channel.sourceId) state.reloadPending = false;
             lastSource = channel.sourceId;
@@ -446,9 +468,10 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
     return {
         state,
         checkTrust,
-        sync(value) {
+        sync(value, since = 0) {
             const active = value && vscode.workspace.isTrusted;
-            if (enabled === active) return;
+            if (enabled === active && since === remoteAlertsSince) return;
+            remoteAlertsSince = since;
             enabled = active;
             if (!active) fs.rmSync(file, { force: true });
             void connect();
@@ -469,6 +492,7 @@ function remoteBridge(vscode, directory, windowId, updateWindow, changed, onInte
                 if (reply.trust !== (action === 'trustHook' ? 'trusted' : 'untrusted')) return false;
                 active.trustRequest++;
                 state.approvalTrust = reply.trust;
+                state.lastTrustAt = Date.now();
                 state.reloadPending = true;
                 changed();
                 if (reply.reload === true) await options.reload?.();

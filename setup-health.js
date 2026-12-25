@@ -1,5 +1,7 @@
+const { remoteMonitoring } = require('./sources');
+
 // One issue per affected setup control. Keys stay stable across language changes and retries.
-function setupIssues({ settings, monitor, remote, connection, trust, diagnostics, reloadPending }) {
+function setupIssues({ settings, monitor, remote, connection, trust, diagnostics, reloadPending, recordsUnavailable, invalidRecords }) {
     const tr = (zh, en) => settings.language === 'en' ? en : zh;
     const errors = [];
     const warnings = [];
@@ -12,7 +14,7 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
         warnings.push({ target, severity: 'warning', title, detail });
     }
     const needsTrust = value => value === 'untrusted' || value === 'modified';
-    const remoteEnabled = settings.monitor && settings.sources?.remote !== false;
+    const remoteEnabled = remoteMonitoring(settings);
     if (remoteEnabled && remote) {
         const status = remote.status;
         if (status === 'error' && remote.partial) {
@@ -22,8 +24,11 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
             error('remoteMonitor', 'offline', tr('远程监听已断开', 'Remote monitor disconnected'),
                 tr(host + ' 的任务提醒可能延迟，正在尝试重连。', 'Alerts from ' + host + ' may be delayed while Chime reconnects.'));
         } else if (['incompatible', 'missing', 'error', 'format'].includes(status) && remote.reason !== 'noWorkspace') {
-            error('remoteMonitor', status + '/' + (remote.reason || ''), tr('远程监听异常', 'Remote monitoring failed'),
-                tr(host + ' 的任务提醒可能漏报，请检查远程监听。', 'Check the monitor for ' + host + '. You may miss alerts.'));
+            const detail = status === 'incompatible'
+                ? tr(host + ' 的采集器无法逐轮核验 VS Code 来源。请恢复内置监听或升级采集器。',
+                    'Restore the built-in monitor or update the collector on ' + host + ' to verify VS Code submissions per turn.')
+                : tr(host + ' 的任务提醒可能漏报，请检查远程监听。', 'Check the monitor for ' + host + '. You may miss alerts.');
+            error('remoteMonitor', status + '/' + (remote.reason || ''), tr('远程监听异常', 'Remote monitoring failed'), detail);
         } else if (['listening', 'waiting', 'unverified'].includes(status) &&
             ['installed', 'verified'].includes(remote.approval) && needsTrust(remote.approvalTrust)) {
             warn('remoteHooks', tr('远端审批提醒脚本待信任', 'Remote approval hook needs review'),
@@ -52,13 +57,22 @@ function setupIssues({ settings, monitor, remote, connection, trust, diagnostics
         warn('environment', tr('自定义音效文件缺失', 'Custom sounds missing'),
             tr('请在声音设置中重新选择可用的音效文件。', 'Choose an available file in Sounds.'));
     }
+    if (recordsUnavailable) {
+        warn('environment', tr('提醒记录暂时无法读取', 'Notification history unavailable'),
+            tr('记录与待办可能不完整，将自动重试。请检查 history.jsonl 和 receipts 目录的读取权限。',
+                'History and pending counts may be incomplete. Retrying automatically. Check read access to history.jsonl and receipts.'));
+    } else if (invalidRecords > 0) {
+        warn('environment', tr('部分提醒记录不完整', 'Some notification records are incomplete'),
+            tr('发现 ' + invalidRecords + ' 条无效记录或回执。其他记录仍可使用。',
+                'Invalid records or receipts found (' + invalidRecords + '). Other records are still available.'));
+    }
     if (!connection.optional) {
         if (!connection.script && (connection.approval || connection.question || connection.complete)) {
             error('localHooks', 'runtime', tr('本机接入文件缺失', 'Local integration files missing'),
                 tr('已配置的提醒脚本或音频缺失，请检查接入路径或补齐运行文件。', 'Check the configured player path or restore the missing runtime files.'));
         } else if (connection.needsUpdate) {
             warn('localHooks', tr('运行文件可更新', 'Runtime update available'),
-                tr('请更新本机运行文件，使已接入的 Hook 和 notify 也按提醒来源开关工作。', 'Update the local runtime so existing hooks and notify follow your alert source settings.'));
+                tr('请更新本机运行文件，让 Hook 和 notify 逐轮核验 VS Code 来源。', 'Update the local runtime so hooks and notify can verify each VS Code turn.'));
         } else if (connection.issue) {
             warn('localHooks', tr('本机接入需要检查', 'Review local integration'), connection.issue);
         } else if (connection.approval && needsTrust(trust?.approval)) {

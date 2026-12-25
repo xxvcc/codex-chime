@@ -33,6 +33,8 @@ async function fixture(t, overrides = {}, executable) {
     const token = randomUUID();
     const options = { clientId: randomUUID(), windowId: randomUUID(), folders: ['/srv/project'], home, token, ...overrides };
     t.mock.method(runtime, 'discoverCodex', async () => executable);
+    const channel = path.join(home, 'Codex.log');
+    t.mock.method(runtime, 'discoverTurnLogs', () => [{ file: channel }]);
     const access = fs.accessSync;
     t.mock.method(fs, 'accessSync', (name, mode) => {
         if (name !== '/usr/bin/python3') access(name, mode);
@@ -51,23 +53,32 @@ async function fixture(t, overrides = {}, executable) {
         write('request-' + id + '.json', { action, ...properties });
         return waitFor(() => read('response-' + id + '.json'));
     }
-    return { dir, file, read, write, logs, home, request, token };
+    return { dir, file, read, write, logs, channel, home, request, token };
 }
 
 test('the worker exports scoped metadata and only a matching acknowledgment releases the next frame', async t => {
-    const { dir, logs, read, write, request, token } = await fixture(t);
+    const { dir, logs, channel, read, write, request, token } = await fixture(t);
     const hello = read('hello.json');
     assert.ok(hello.supportsConsent && hello.supportsHookTrust && hello.roots.length === 1);
     const first = await waitFor(() => read('frame.json'));
     assert.equal(first.token, token);
+    assert.equal(hello.vscodeOnly, true);
+    assert.equal(first.vscodeOnly, true);
+    assert.equal(hello.turnVerified, true);
+    assert.equal(first.turnVerified, true);
     write('ack.json', { token: randomUUID(), seq: first.seq });
     const thread = randomUUID();
     const turn = randomUUID();
+    const now = new Date();
+    const start = new Date(now.valueOf() - 50 - now.getTimezoneOffset() * 60000).toISOString().slice(0, 23).replace('T', ' ');
+    const prefix = start + ' [info] [extension-app-server-manager] Reasoning summary ';
+    fs.writeFileSync(channel, prefix + 'turn-start config resolved cloudFollowUp=false conversationId=' + thread + '\n' +
+        prefix + 'item completed itemId=1 summary=private summaryPartCount=1 threadId=' + thread + ' turnId=' + turn + '\n');
     const rows = [
-        ['session_meta', { source: 'vscode', id: thread, cwd: '/srv/project/private' }],
+        ['session_meta', { source: 'vscode', originator: 'codex_vscode', id: thread, cwd: '/srv/project/private' }],
         ['event_msg', { type: 'task_started', turn_id: turn }],
         ['event_msg', { type: 'task_complete', turn_id: turn, last_agent_message: 'private-answer' }]
-    ].map(([type, payload]) => JSON.stringify({ type, timestamp: new Date().toISOString(), payload }));
+    ].map(([type, payload]) => JSON.stringify({ type, timestamp: now.toISOString(), payload }));
     fs.writeFileSync(path.join(logs, 'rollout-test-' + thread + '.jsonl'), rows.join('\n') + '\n');
     assert.equal((await request('test')).ok, true);
     write('ack.json', { seq: first.seq + 1 });
@@ -79,7 +90,7 @@ test('the worker exports scoped metadata and only a matching acknowledgment rele
         if (frame.seq > first.seq) write('ack.json', { seq: frame.seq });
         return frame.events.some(event => event.kind === 'complete') && frame;
     });
-    assert.doesNotMatch(JSON.stringify([hello, complete]), /private|srv\/project|rollout-test/);
+    assert.doesNotMatch(JSON.stringify([hello, complete]), /private|srv\/project|rollout-test|Codex\.log|summary/);
     assert.equal(complete.events.at(-1).projectKey, hello.roots[0]);
     write('stop.json');
     await waitFor(() => !fs.existsSync(dir));

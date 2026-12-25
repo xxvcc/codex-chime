@@ -17,20 +17,27 @@ function failure(reason) {
     return Object.assign(new Error(code), { code });
 }
 
+function sshSuffix(authority) {
+    return authority?.match(/^ssh-remote\+(.+)$/i)?.[1];
+}
+
 function sshAlias(authority) {
-    const suffix = authority?.match(/^ssh-remote\+(.+)$/i)?.[1];
-    if (!suffix || !/^[0-9a-f]{24,1024}$/i.test(suffix)) return suffix;
+    const suffix = sshSuffix(authority);
+    if (!suffix || suffix.length % 2 || !/^[0-9a-f]{24,1024}$/i.test(suffix)) return suffix;
     try {
         const parsed = JSON.parse(Buffer.from(suffix, 'hex').toString('utf8'));
-        if (typeof parsed.hostName === 'string') return parsed.hostName;
-    } catch { /* Opaque authorities can still use the default home. */ }
+        if (typeof parsed.hostName === 'string' && parsed.hostName) return parsed.hostName;
+    } catch { /* A literal SSH alias can consist entirely of hex digits. */ }
+    return suffix;
 }
 
 // Only the machine/user preference can select the directory in which Codex
 // settings live. Workspace content cannot redirect hook installation.
 function mappedHome(vscode, authority) {
-    const alias = sshAlias(authority);
     const homes = vscode.workspace.getConfiguration('codexChime').inspect('remoteHomes')?.globalValue;
+    const raw = sshSuffix(authority);
+    if (raw && homes && Object.hasOwn(homes, raw)) return homes[raw] ?? '';
+    const alias = sshAlias(authority);
     if (alias && homes && Object.hasOwn(homes, alias)) return homes[alias] ?? '';
 }
 
@@ -48,7 +55,7 @@ function bundle(options) {
     for (const name of ['worker.js', 'runtime.js', 'collector.js', 'storage.js', 'approvals.js', 'approval.py']) {
         add(name, 'remote/' + name);
     }
-    for (const name of ['session-monitor.js', 'sources.js', 'hooks.js', 'node_modules/smol-toml/package.json',
+    for (const name of ['session-monitor.js', 'turn-origin.js', 'sources.js', 'hooks.js', 'node_modules/smol-toml/package.json',
         'node_modules/smol-toml/dist/index.cjs', 'node_modules/smol-toml/LICENSE']) add(name);
     files['package.json'] = JSON.stringify({ version: require('./package.json').version });
     return gzipSync(JSON.stringify({ files, options }));

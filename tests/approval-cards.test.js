@@ -17,7 +17,7 @@ function fixture(remote = false) {
     const owner = { windowId: randomUUID(), host: process.pid, roots: [cwd], sourceId, name: 'project',
         focused: false, activeSession: '', hostLabel: remote ? 'SSH · demo' : undefined };
     const task = {
-        threadId: randomUUID(), turnId: randomUUID(), status: 'running', running: true, cwd,
+        turnVerified: true, client: remote ? 'remote' : 'vscode', threadId: randomUUID(), turnId: randomUUID(), status: 'running', running: true, cwd,
         startedAt: Date.now(), updatedAt: Date.now(), approvalProbeKey: 'a'.repeat(32), remote,
         sourceId, online: true, questionIds: [], approvalIds: [], remoteSession: remote ? randomUUID() : undefined
     };
@@ -43,7 +43,7 @@ test('a matching card requires consecutive samples for the same window, turn and
 
 test('a desktop or CLI run in the same working directory never competes for an editor approval', () => {
     const { owner, task } = fixture();
-    const other = ['desktop', 'cli'].map(client => ({ ...task, client, threadId: randomUUID() }));
+    const other = ['desktop', 'cli', undefined, 'remote'].map(client => ({ ...task, client, threadId: randomUUID() }));
     assert.deepEqual(targets(other, [owner], false, true), []);
     const [match] = targets([...other, { ...task, client: 'vscode' }], [owner], false, true);
     assert.equal(match.task.threadId, task.threadId);
@@ -152,9 +152,10 @@ test('watcher deduplicates project and thread alerts across splits and sends onl
     });
     const projects = [];
     const alerts = [];
+    let projectAt;
     const watcher = watchCards({
         directory, extensionPath: directory, changed() {}, connection: () => ({}),
-        onProjectApproval: event => projects.push(event)
+        onProjectApproval(event, at) { projects.push(event); projectAt = at; }
     }, () => rows, event => alerts.push(event));
     t.after(watcher.stop);
     function sample(visible, count = 2) {
@@ -168,6 +169,7 @@ test('watcher deduplicates project and thread alerts across splits and sends onl
     const split = rows.map(row => row.threadId);
     sample(split, 3);
     assert.equal(projects.length, 1);
+    assert.equal(projectAt, now - 1000);
     assert.deepEqual(watcher.projects(), projects);
     assert.equal(watcher.project(task).approvalCardId, undefined);
     sample([task.threadId]);
@@ -179,6 +181,7 @@ test('watcher deduplicates project and thread alerts across splits and sends onl
     task.approvalProbeKey = 'b'.repeat(32);
     sample([task.threadId]);
     assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].updatedAt, now - 1000);
     sample(split);
     assert.equal(projects.length, 1);
     assert.equal(starts, 1);
@@ -199,7 +202,7 @@ test('project alerts respect mute rules, require current evidence and deduplicat
         const { owner, task } = fixture(remote);
         const other = { ...task, threadId: randomUUID(), turnId: randomUUID() };
         const tasks = [task, other];
-        const [{ project }] = targets(tasks, [owner], false, true);
+        let [{ project }] = targets(tasks, [owner], false, true);
         fs.writeFileSync(path.join(directory, 'workspaces', process.pid + '.json'), JSON.stringify(owner));
         const settings = { mode: 'silent', projects: [{ path: task.cwd, displayName: 'Alias' }] };
         function publish(cards) {
@@ -207,18 +210,24 @@ test('project alerts respect mute rules, require current evidence and deduplicat
             const data = snapshot(directory, { monitor: { status: 'listening' }, tasks, approvalProjects: cards },
                 settings, [], new Map());
             fs.writeFileSync(path.join(directory, 'live.json'), JSON.stringify(data));
-            assert.equal(data.tasks.some(row => row.pendingCount > 0), false);
+            assert.equal(data.pendingCount, 0);
         }
         const send = () => dispatch(options, { kind: 'approval', projectCard: project });
         const before = read().length;
         publish([]);
         await send();
         assert.equal(read().length, before);
-        settings.sessions = { [other.threadId]: { muteUntil: Date.now() + 60000 } };
+        settings.projects[0].muteUntil = Date.now() + 60000;
         publish([project]);
         await send();
         assert.equal(read().at(-1).reason, 'muted');
-        settings.sessions = {};
+        settings.projects[0].muteUntil = 0;
+        publish([project]);
+        await send();
+        assert.equal(read().length, before + 1, 'a muted approval must not replay on unmute');
+        // A different operation for each candidate must still be eligible.
+        for (const candidate of tasks) candidate.approvalProbeKey = 'b'.repeat(32);
+        [{ project }] = targets(tasks, [owner], false, true);
         publish([project]);
         await send();
         await send();
@@ -250,6 +259,7 @@ test('a short-lived card never claims delivery during review and can be confirme
     assert.equal(sample(5200), 0);
     assert.equal(sample(7199), 0);
     assert.equal(sample(7200), 1);
+    assert.equal(state.ready[0].updatedAt, 4200);
     assert.equal(sample(8500), 0);
 });
 
@@ -271,7 +281,7 @@ test('local and SSH approval cards require live evidence, deduplicate and clear 
         const publish = (entries = [], refs = new Map()) => {
             const data = snapshot(directory, { monitor: { status: 'listening' }, tasks: [task] }, settings, entries, refs);
             fs.writeFileSync(path.join(directory, 'live.json'), JSON.stringify(data));
-            return data.tasks[0];
+            return data;
         };
         const send = () => dispatch({ directory, extensionPath, powershell: 'powershell.exe' },
             { ...task, card: true, callId, kind: 'approval' });

@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createMonitor } = require('./session-monitor');
 const { signals, readSettings } = require('./settings');
-const { clients, sourceEnabled } = require('./sources');
+const { remoteMonitoring, taskClient } = require('./sources');
 const { registrations, routeFor, remoteRoute } = require('./workspace');
 const { remoteInbox } = require('./remote-inbox');
 const { watchCards } = require('./approval-cards');
@@ -90,16 +90,29 @@ function alreadyHandled(directory, { threadId, turnId, kind, callId }) {
     } catch { return false; }
 }
 
-async function dispatch(options, event, accept) {
+// Use the time the event occurred, not the time the listener's fallback
+// timer fired. SSH times have already been translated to the Windows clock.
+function predatesAlerts(event, settings, scheduledAt) {
+    const remote = event.remote || event.projectCard?.sourceId;
+    const since = Math.max(settings.enabled ? settings.alertsSince || 0 : 0, remote ? settings.remoteAlertsSince || 0 : 0);
+    if (!since) return false;
+    const at = event.kind === 'stalled' ? event.activityAt + settings.idleMinutes * 60000 : event.updatedAt;
+    return !Number.isSafeInteger(at) || Math.min(at, scheduledAt) <= since;
+}
+
+async function dispatch(options, event, accept, scheduledAt = Date.now()) {
     const { directory } = options;
     const { threadId, turnId, callId, cwd } = event;
+    const client = event.projectCard ? (event.projectCard.sourceId ? 'remote' : 'vscode') : taskClient(event);
+    if (!client || (event.projectCard && event.projectCard.turnVerified !== true)) return;
     if ((event.terminal || event.kind === 'question' || event.kind === 'complete' ||
         event.kind === 'approval' && callId) && alreadyHandled(directory, event)) return;
+    // A different window may have stopped monitoring since the watcher fired.
     const settings = readSettings(directory);
-    const client = event.projectCard ? (event.projectCard.sourceId ? 'remote' : 'vscode')
-        : event.remote ? 'remote' : event.client;
-    if (!sourceEnabled(settings.sources, client)) return;
-    const prefs = settings.sessions[threadId];
+    if (client === 'remote' ? !remoteMonitoring(settings) : !settings.monitor) return;
+    if (predatesAlerts(event, settings, scheduledAt)) return;
+    const alertsSince = settings.alertsSince || 0;
+    const remoteAlertsSince = client === 'remote' ? settings.remoteAlertsSince || 0 : undefined;
     const owners = registrations(directory);
     if (event.projectCard) {
         const { windowId, project, sourceId, approvalKey } = event.projectCard;
@@ -112,10 +125,11 @@ async function dispatch(options, event, accept) {
         const route = { id: '', project, windowId, host: owner.host, focused: !!owner.focused,
             activeSession: owner.activeSession || '', source: 'project', approvalProject: true,
             remote: !!sourceId, sourceId, remoteLabel, hostLabel: owner.hostLabel };
-        return play(options, 'approval', { client, cwd: project, tool_use_id: approvalKey, route }, ['-FromCard']);
+        return play(options, 'approval', { client, vscodeOnly: true, turnVerified: true, alertsSince, remoteAlertsSince,
+            cwd: project, tool_use_id: approvalKey, route }, ['-FromCard']);
     }
     const route = event.remote ? remoteRoute(owners, event, '')
-        : routeFor(owners, threadId, cwd, '', prefs?.binding);
+        : routeFor(owners, threadId, cwd, '', event.originWindowId);
     const profile = event.kind === 'allDone' ? settings : projectRule(settings, route.project, cwd) || settings;
     let kind = event.kind;
     if (!profile.events[kind].enabled) {
@@ -131,10 +145,13 @@ async function dispatch(options, event, accept) {
         tool_name: event.toolName, hook_event_name: kind === 'approval' ? 'PermissionRequest' : 'PreToolUse', cwd, route
     };
     payload.client = client;
+    payload.vscodeOnly = true;
+    payload.turnVerified = true;
+    payload.alertsSince = alertsSince;
     if (event.remote) {
         const label = [profile.displayName || event.projectName, event.hostLabel].filter(Boolean).join(' · ');
         Object.assign(route, { label, remoteLabel: label, turnId });
-        Object.assign(payload, { remote: true, sourceId: event.sourceId, remoteLabel: label,
+        Object.assign(payload, { remote: true, sourceId: event.sourceId, remoteLabel: label, remoteAlertsSince,
             durationMs: Math.max(0, event.updatedAt - event.startedAt) });
     }
     const flags = [];
@@ -174,13 +191,16 @@ function logService(options) {
     let monitor;
     let status = 'starting';
     let health = {};
+    let unavailable = [];
     let lastEvent = null;
     let tasks = [];
     let enabled = false;
-    let sources;
+    let remoteEnabled = true;
+    let remoteSince = 0;
     const timers = new Map();
     const reported = new Map();
     let groups = completionGroups();
+    let groupSince = 0;
     let summarize = false;
     let publish;
     const pending = new Set();
@@ -191,65 +211,94 @@ function logService(options) {
     let inboxError;
     const cards = watchCards({
         ...options,
-        onProjectApproval(projectCard) {
-            dispatch(options, { kind: 'approval', projectCard }).catch(() => {
-                if (leader && enabled) options.onDeliveryError?.();
+        onProjectApproval(projectCard, updatedAt) {
+            if (!leader || !enabled || !monitor || (projectCard.sourceId && !remoteEnabled)) return false;
+            dispatch(options, { kind: 'approval', projectCard, updatedAt }).catch(() => {
+                if (leader && enabled && (!projectCard.sourceId || remoteEnabled)) options.onDeliveryError?.();
             });
         }
     }, () => [...tasks, ...remoteTasks], event => schedule(event, monitor));
 
+    function syncGroups(since) {
+        if (groupSince !== since) groups = completionGroups();
+        groupSince = since;
+    }
+
     function plan(events) {
         if (!summarize) return events;
-        const { sessions } = readSettings(directory);
-        const allowed = item => {
-            const pref = sessions[item.threadId];
-            const round = createHash('sha256').update(String(item.turnId)).digest('hex');
-            return pref?.mutedTurn !== round && !(pref?.muteUntil > Date.now());
-        };
-        const included = events.filter(item => allowed(item) || !['started', 'complete'].includes(item.kind));
-        const suppressed = events.filter(item => !allowed(item) && ['started', 'complete'].includes(item.kind));
-        return [...groups.observe(included, [...tasks, ...remoteTasks].filter(allowed), true, draining), ...suppressed];
+        // A log or SSH frame can arrive before another window's settings
+        // change is observed. Never combine completions across that boundary.
+        const old = [];
+        if (events.length) {
+            let settings;
+            try { settings = readSettings(directory); } catch { return events; }
+            syncGroups(settings.alertsSince);
+            if (!settings.enabled) return events;
+            const now = Date.now();
+            const current = [];
+            for (const event of events) {
+                if (predatesAlerts(event, settings, now)) old.push(event);
+                else current.push(event);
+            }
+            events = current;
+        }
+        // Keep stale events on the normal dispatch path to acknowledge their
+        // SSH leases and advance the local monitor's handoff checkpoint.
+        return old.concat(groups.observe(events, [...tasks, ...remoteTasks], true, draining));
     }
 
     function poll(approvalDelay) {
-        if (!leader) return;
-        const remoteEnabled = enabled && sourceEnabled(sources, 'remote');
-        const result = inbox.scan(remoteEnabled);
+        if (!leader || !enabled) return;
+        if (!remoteEnabled) return cards.poll(approvalDelay);
+        const current = monitor;
+        const result = inbox.scan(true, Date.now(), remoteSince);
         remoteTasks = result.tasks;
         checks = result.checks;
         draining = result.draining;
         // An unscanned inbox must not clear a snoozed incident on window reload.
         const previousError = inboxError;
-        inboxError = remoteEnabled ? result.error ?? null : undefined;
-        if (enabled) cards.poll(approvalDelay);
+        inboxError = result.error ?? null;
+        cards.poll(approvalDelay);
+        if (!remoteEnabled || current !== monitor) return;
         if (!result.changed && !result.events.length && previousError === inboxError) return;
         const planned = plan(result.events);
         changed();
-        for (const event of planned) schedule(event, monitor, true);
+        for (const event of planned) schedule(event, current, true);
+    }
+
+    function active(event, current) {
+        return leader && enabled && current && current === monitor &&
+            taskClient(event) && (!event.remote || remoteEnabled);
     }
 
     function schedule(event, current, leased = false) {
-        // A refresh between planning and scheduling can change the source switches.
-        if (!sourceEnabled(sources, event.remote ? 'remote' : event.client)) return;
+        // changed() can synchronously stop or replace the monitor.
+        if (!active(event, current)) return;
         // Give an existing native handler first choice of workspace and summary.
         const delay = !event.remote && !event.card && connection()[event.kind] ? 1300 : 0;
+        const scheduledAt = Date.now();
         if (!event.remote) pending.add(event);
         const timer = setTimeout(() => {
             timers.delete(timer);
+            if (!active(event, current)) {
+                pending.delete(event);
+                return;
+            }
             let accepted = false;
             const accept = () => {
                 if (accepted) return;
+                if (!active(event, current)) throw new Error('Monitor stopped before handoff');
                 inbox.accept(event);
                 accepted = true;
             };
-            dispatch(options, event, leased ? accept : undefined).then(() => {
+            dispatch(options, event, leased ? accept : undefined, scheduledAt).then(() => {
                 // Disabled events and existing player receipts need no new process.
                 if (leased) accept();
                 pending.delete(event);
                 if (!event.remote && current === monitor) publish(current.checkpoint(pending));
             }).catch(() => {
                 pending.delete(event);
-                if (current === monitor) options.onDeliveryError?.();
+                if (active(event, current)) options.onDeliveryError?.();
             });
         }, delay);
         timers.set(timer, event);
@@ -266,17 +315,15 @@ function logService(options) {
         status = 'starting';
         let dirty = false;
         const current = createMonitor({
-            resume, sources,
+            resume, turnProof: options.turnProof,
             sessionsDir: path.join(path.dirname(directory), 'sessions'),
             includeSummary: options.includeSummary,
             includeFailures: true,
             includeLifecycle: true,
-            onInteraction(event) {
-                if (current === monitor) options.onInteraction?.(event);
-            },
-            onHealth(info) {
+            onHealth(info, unavailableSessions) {
                 if (current !== monitor) return;
                 health = info;
+                unavailable = unavailableSessions;
                 status = info.status;
                 dirty = true;
             },
@@ -285,8 +332,15 @@ function logService(options) {
                 tasks = next;
                 dirty = true;
             },
-            onError() {
-                if (current === monitor) update('error');
+            onError(error, scope) {
+                // Per-file failures are published atomically with the remaining tasks.
+                if (current === monitor && !scope?.partial) {
+                    const wasPartial = health.partial;
+                    health = {};
+                    unavailable = [];
+                    if (wasPartial && status === 'error') changed();
+                    else update('error');
+                }
             },
             onEvents(events) {
                 if (current !== monitor) return;
@@ -295,6 +349,7 @@ function logService(options) {
                     const planned = plan(events);
                     if (events.length) lastEvent = Date.now();
                     changed();
+                    if (current !== monitor || !enabled || !leader) return;
                     for (const event of planned) schedule(event, current);
                 }
                 publish(current.checkpoint(pending));
@@ -321,6 +376,7 @@ function logService(options) {
         groups = completionGroups();
         status = 'off';
         health = {};
+        unavailable = [];
         inboxError = undefined;
         tasks = [];
         remoteTasks = [];
@@ -328,61 +384,58 @@ function logService(options) {
         draining = undefined;
     }
 
-    function syncSources(next) {
-        const toggled = clients.filter(client => sourceEnabled(sources, client) !== sourceEnabled(next, client));
-        if (!toggled.length) return;
-        sources = { ...next };
-        monitor?.setSources(sources);
-        if (toggled.includes('remote')) {
-            remoteTasks = [];
-            checks = [];
-            draining = undefined;
-            inboxError = undefined;
-            // Discard disabled batches even when toggling back before the next poll.
-            if (leader) {
-                try { inbox.scan(false); }
-                catch { inboxError = 'state'; }
-            }
-        }
-        if (!toggled.some(client => !sourceEnabled(sources, client))) return;
-        groups.excludeDisabled(sources);
+    function discardRemoteBacklog() {
+        if (!leader) return;
+        try { inbox.scan(false, Date.now(), remoteSince); }
+        catch { if (remoteEnabled) inboxError = 'state'; }
+    }
+
+    function syncRemote(next, since) {
+        if (remoteEnabled === next && remoteSince === since) return;
+        remoteEnabled = next;
+        remoteSince = since;
+        // A peer can already be publishing a fresh snapshot when this
+        // window catches up. The next poll filters by the stored boundary.
+        if (!next || !since) discardRemoteBacklog();
+        remoteTasks = [];
+        checks = [];
+        draining = undefined;
+        inboxError = undefined;
+        groups.excludeRemote();
         for (const [timer, event] of timers) {
-            if (sourceEnabled(sources, event.remote ? 'remote' : event.client)) continue;
+            if (!event.remote) continue;
             clearTimeout(timer);
             timers.delete(timer);
-            pending.delete(event);
         }
-        if (monitor) publish(monitor.checkpoint(pending));
     }
 
     const release = elect(directory, (resume, send) => {
         leader = true;
         publish = send;
+        if (!remoteEnabled) discardRemoteBacklog();
         start(resume);
         changed();
     });
     return {
         poll,
-        sync(value, allDone = false, nextSources) {
+        sync(value, allDone = false, remoteMonitor = true, alertsSince = 0, remoteAlertsSince = 0) {
             enabled = value;
-            syncSources(nextSources);
+            syncRemote(enabled && remoteMonitor, remoteAlertsSince);
+            syncGroups(alertsSince);
             if (summarize && !allDone) groups = completionGroups();
             summarize = allDone;
             if (enabled) start();
             else if (status !== 'off') stop();
             return { leader, monitor: { ...health, status, lastEvent, inboxError }, checks: enabled ? checks : [],
+                unavailable: enabled ? unavailable : [],
                 approvalProjects: enabled ? cards.projects() : [],
                 tasks: enabled ? [...tasks, ...remoteTasks].map(cards.project) : [], finishes: groups.finishes };
         },
-        checkIdle(snapshot, settings) {
+        checkIdle(snapshot) {
             if (!leader || !monitor) return;
-            const enabledFor = (task, route) => {
-                const profile = projectRule(settings, route.project, task.cwd) || settings;
-                return profile.events.stalled.enabled;
-            };
-            const watching = status === 'listening' ? tasks : [];
+            const watching = status === 'listening' || health.partial ? tasks : [];
             const online = remoteTasks.filter(task => task.online);
-            for (const event of stalledTasks([...watching, ...online], snapshot, reported, enabledFor)) {
+            for (const event of stalledTasks([...watching, ...online], snapshot.stalled, reported)) {
                 const remote = online.find(task => task.threadId === event.threadId);
                 schedule(remote ? { ...remote, ...event } : event, monitor);
             }

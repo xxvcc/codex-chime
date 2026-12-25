@@ -1,5 +1,29 @@
+function Invoke-ChimeSoundPlayer($Player, $Notice, [int]$DurationMs, [string]$RuleDirectory) {
+    # Explicit previews have no notice and are never cancelled by alert policy.
+    if (-not $Notice) { $Player.PlaySync(); return }
+
+    # PlaySync cannot be interrupted reliably, even from a second thread.
+    # Preload before checking permissions, then use cancellable playback.
+    $Player.Load()
+    if (Test-ChimeOutputBlocked $Notice -Channel sound -RuleDirectory $RuleDirectory -BeforeStart) { return 'off' }
+    $Player.Play()
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        # SoundPlayer has no completion event. Keep the queue lease and stream
+        # alive for the PCM duration plus a small device startup allowance.
+        while ($true) {
+            $left = $DurationMs + 80 - $elapsed.ElapsedMilliseconds
+            if ($left -le 0) { return }
+            [Threading.Thread]::Sleep([int][Math]::Min(100L, $left))
+            if (Test-ChimeOutputBlocked $Notice -Channel sound -RuleDirectory $RuleDirectory) { return 'off' }
+        }
+    } finally {
+        $Player.Stop()
+    }
+}
+
 function Play-ChimeSound {
-    param([string]$Sound, [int]$Volume)
+    param([string]$Sound, [int]$Volume, $Notice, [string]$RuleDirectory)
 
     if ($Sound -in @('complete', 'approval')) {
         $Sound = Join-Path $PSScriptRoot "codex-sound-$Sound.wav"
@@ -52,7 +76,8 @@ function Play-ChimeSound {
     $stream = [IO.MemoryStream]::new($bytes, $false)
     $player = [System.Media.SoundPlayer]::new($stream)
     try {
-        $player.PlaySync()
+        $durationMs = [Math]::Ceiling(1000.0 * $sampleBytes / (2.0 * $channels * $rate))
+        Invoke-ChimeSoundPlayer $player $Notice $durationMs $RuleDirectory
     } finally {
         $player.Dispose()
         $stream.Dispose()

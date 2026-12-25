@@ -191,11 +191,12 @@ async function start(dir, options) {
             throw new Error('Invalid window options');
         }
         const selected = codexHome(home);
-        const executable = await require('./runtime').discoverCodex();
+        const { discoverCodex, discoverTurnLogs } = require('./runtime');
+        const executable = await discoverCodex();
         if (stopped || !current() || read('stop.json')) return dispose();
         collector = createCollector({
             home: selected, folders, clientId, token, enabled: true,
-            codex: !!executable, executable, send
+            codex: !!executable, executable, send, turnLogs: discoverTurnLogs
         });
         const connected = () => !stopped && Date.now() < expires && current() && !read('stop.json') &&
             collector.connected() && codexHome(home) === selected;

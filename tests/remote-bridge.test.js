@@ -28,12 +28,13 @@ function setup(t) {
         for (const resource of resources.reverse()) resource.dispose();
         await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5 });
     });
-    async function connect(sourceId, host, checkTrust, consent, onInteraction, key = projectKey) {
+    async function connect(sourceId, host, checkTrust, consent, key = projectKey, vscodeOnly = true, turnVerified = true) {
         const windowId = randomUUID();
         const noop = { dispose() {} };
         let token;
         let receive;
         let owner;
+        const connections = [];
         const api = {
             env: { remoteName: 'ssh-remote' },
             workspace: {
@@ -50,27 +51,108 @@ function setup(t) {
                         return { ok: true, trust: await checkTrust() };
                     }
                     assert.equal(name, 'codexChimeRemote.connect');
+                    if (request.enabled) connections.push(request);
                     token = request.token;
-                    return { sourceId, roots: [key], protocol: 1, version: '1.2.0', status: 'waiting',
+                    return { sourceId, roots: [key], vscodeOnly, turnVerified, protocol: 1, version: '1.2.0', status: 'waiting',
                         approval: 'installed', supportsHookTrust: !!checkTrust, supportsConsent: !!consent };
                 }
             }
         };
         const client = remoteBridge(api, dir, windowId, value => {
             owner = value && { ...value, windowId, host: process.pid };
-        }, () => {}, onInteraction);
+        }, () => {});
         resources.push(client);
         client.sync(true);
         await new Promise(resolve => setImmediate(resolve));
         const now = Date.now();
         const row = { threadId, turnId, projectKey, status: 'completed',
             startedAt: now - 20000, updatedAt: now, cwd: 'hidden', title: 'hidden' };
-        const message = { protocol: 1, seq: 1, token, now, sourceId, status: 'listening',
+        const message = { vscodeOnly, turnVerified, protocol: 1, seq: 1, token, now, sourceId, status: 'listening',
             events: [{ ...row, kind: 'complete', summary: 'hidden' }], tasks: [row] };
-        return { message, receive, owner, row, client };
+        return { message, receive, owner, row, client, connections };
     }
     return { dir, connect, threadId, resources };
 }
+
+test('only a deliberate monitor transition starts a new SSH retry queue and rejects older window files', async t => {
+    const { dir, connect } = setup(t);
+    const source = randomUUID();
+    const a = await connect(source, 'host');
+    const b = await connect(source, 'alias');
+    assert.equal(a.receive(a.message).accepted, true);
+    const since = Date.now();
+    const key = a.connections[0].clientId;
+    assert.equal(b.connections[0].clientId, key);
+    await b.client.manage('retry');
+    assert.equal(b.connections.at(-1).clientId, key);
+    b.client.sync(false, since - 1);
+    b.client.sync(true, since);
+    await new Promise(resolve => setImmediate(resolve));
+    const { token, clientId } = b.connections.at(-1);
+    assert.notEqual(clientId, key);
+    const inbox = remoteInbox(dir);
+    const stale = inbox.scan(true, Date.now(), since);
+    assert.deepEqual(stale.tasks, []);
+    assert.deepEqual(stale.events, []);
+    assert.equal(b.receive({ ...b.message, token }).accepted, true);
+    // A lagging leader must not consume a fresh peer's work while still off.
+    assert.deepEqual(inbox.scan(false, Date.now(), since - 1).events, []);
+    assert.deepEqual(inbox.scan(true, Date.now(), since - 1).events, []);
+    assert.equal(inbox.scan(true, Date.now(), since).events.length, 1);
+    // An inactive window can miss the off state entirely.
+    a.client.sync(true, since);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(a.connections.at(-1).clientId, clientId);
+});
+
+test('a delayed SSH frame retains its event time across an alert switch despite remote clock skew', async t => {
+    const { dir, connect } = setup(t);
+    const { receive, message } = await connect(randomUUID(), 'host');
+    const start = Date.now();
+    const remote = start - 7200000;
+    const clock = t.mock.method(Date, 'now', () => start);
+    assert.equal(receive({ ...message, now: remote, events: [], tasks: [] }).accepted, true);
+    const alertsSince = start + 2000;
+    clock.mock.mockImplementation(() => start + 4000);
+    const event = { ...message.events[0], startedAt: remote - 9000, updatedAt: remote + 1000 };
+    assert.equal(receive({ ...message, seq: 2, now: remote + 1100, events: [event] }).accepted, true);
+    const [queued] = remoteInbox(dir).scan(true).events;
+    assert.ok(queued.updatedAt < alertsSince);
+    assert.equal(queued.updatedAt, start + 1000);
+    assert.equal(queued.updatedAt - queued.startedAt, 10000);
+});
+
+test('incompatible SSH collectors, unmarked frames and pre-upgrade snapshots cannot feed notifications', async t => {
+    const { dir, connect } = setup(t);
+    const legacy = await connect(randomUUID(), 'legacy', null, null, undefined, false);
+    assert.equal(legacy.client.state.status, 'incompatible');
+    assert.equal(legacy.receive(legacy.message).accepted, false);
+    const previous = await connect(randomUUID(), 'previous', null, null, undefined, true, false);
+    assert.equal(previous.client.state.status, 'incompatible');
+    assert.equal(previous.receive(previous.message).accepted, false);
+    const { receive, message } = await connect(randomUUID(), 'host');
+    assert.equal(receive({ ...message, vscodeOnly: undefined }).accepted, false);
+    assert.equal(receive({ ...message, turnVerified: undefined }).accepted, false);
+    assert.equal(receive({ ...message, events: [{ ...message.events[0], client: 'cli' }] }).accepted, false);
+    assert.equal(receive(message).accepted, true);
+    const folder = path.join(dir, 'remote');
+    const file = ext => path.join(folder, fs.readdirSync(folder).find(name => name.endsWith(ext)));
+    const state = file('.state'), batch = file('.batch');
+    const contents = fs.readFileSync(state, 'utf8');
+    const dropMarker = file => {
+        const body = JSON.parse(fs.readFileSync(file, 'utf8'));
+        delete body.turnVerified;
+        fs.writeFileSync(file, JSON.stringify(body));
+    };
+    dropMarker(state);
+    assert.deepEqual(remoteInbox(dir).scan(true).tasks, []);
+    fs.writeFileSync(state, contents);
+    dropMarker(batch);
+    const received = remoteInbox(dir).scan(true);
+    assert.equal(received.tasks.length, 1);
+    assert.deepEqual(received.events, []);
+    assert.equal(fs.existsSync(batch), false);
+});
 
 test('an SSH summary spans 32 + 1 terminal frames and accepts its final lease once', { skip: process.platform !== 'win32' }, async t => {
     const { dir, connect, resources } = setup(t);
@@ -118,6 +200,55 @@ test('an SSH summary spans 32 + 1 terminal frames and accepts its final lease on
     assert.deepEqual(remoteInbox(dir).scan(true, Date.now() + 6000).events, []);
 });
 
+test('stopping the SSH monitor cancels live, idle and grouped work before player handoff',
+    { skip: process.platform !== 'win32' }, async t => {
+    const { dir, connect, resources } = setup(t);
+    const { receive, message, row } = await connect(randomUUID(), 'host');
+    const played = [];
+    t.mock.method(require('node:child_process'), 'execFile', (_program, args) => {
+        played.push(args[args.indexOf('-Signal') + 1]);
+        throw new Error('SSH monitoring has stopped');
+    });
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+        events: { started: { enabled: true }, stalled: { enabled: true }, allDone: { enabled: true } }
+    }));
+    const service = logService({ directory: dir, changed() {}, connection: () => ({}), extensionPath: __dirname });
+    resources.push(service);
+    const sync = enabled => service.sync(true, true, enabled);
+    for (let i = 0; i < 100 && !sync(true).leader; i++) await delay(10);
+    assert.equal(sync(true).leader, true);
+    const running = [row, { ...row, threadId: randomUUID() }].map(task => ({
+        ...task, kind: 'started', status: 'running', running: true, lastActivity: message.now - 300000
+    }));
+    const send = (seq, events) => assert.equal(receive({ ...message, seq, tasks: events, events }).accepted, true);
+    send(1, running);
+    service.poll();
+    const tasks = sync(true).tasks;
+    assert.equal(tasks.length, 2);
+    const stalled = Object.fromEntries(tasks.map(task => [task.threadId, task.lastActivity]));
+    service.checkIdle({ stalled });
+    const finished = running.map(task => ({ ...task, status: 'completed', running: false, kind: 'complete' }));
+    send(2, finished);
+    service.poll();
+    const queued = () => fs.readdirSync(path.join(dir, 'remote')).filter(name => /\.(lease|batch)$/.test(name));
+    assert.ok(queued().some(name => name.endsWith('.lease')));
+    const off = sync(false);
+    assert.deepEqual(off.tasks, []);
+    assert.deepEqual(off.checks, []);
+    assert.deepEqual(off.finishes, []);
+    assert.deepEqual(queued(), []);
+    service.checkIdle({ stalled });
+    // The peer may publish a final batch before it observes the settings change.
+    send(3, finished);
+    service.poll();
+    assert.equal(sync(false).monitor.inboxError, undefined);
+    sync(true);
+    assert.deepEqual(queued(), []);
+    service.poll();
+    await delay(50);
+    assert.deepEqual(played, []);
+});
+
 test('two SSH waves remain deliverable when the next snapshot evicts the first twenty', async t => {
     const { dir, connect } = setup(t);
     const { receive, message, row } = await connect(randomUUID(), 'host');
@@ -140,8 +271,8 @@ test('a denied rollout cannot suppress other SSH events or truncate simultaneous
     fs.mkdirSync(sessions, { recursive: true });
     const folders = ['/srv/app'];
     const { id, roots } = source(home, folders);
-    const { receive, message, client } = await connect(id, 'host', null, null, null, roots[0]);
-    const service = createCollector({ home, folders, token: message.token, clientId: randomUUID(), enabled: true,
+    const { receive, message, client } = await connect(id, 'host', null, null, roots[0]);
+    const service = createCollector({ home, folders, turnProof: () => true, token: message.token, clientId: randomUUID(), enabled: true,
         codex: true, send: receive });
     resources.push(service);
     await service.ready;
@@ -151,7 +282,7 @@ test('a denied rollout cannot suppress other SSH events or truncate simultaneous
         const name = path.join(sessions, 'rollout-test-' + id + '.jsonl');
         const row = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload });
         fs.writeFileSync(name, [
-            row('session_meta', { id, cwd, source: 'vscode' }),
+            row('session_meta', { id, cwd, source: 'vscode', originator: 'codex_vscode' }),
             row('event_msg', { type: 'task_started', turn_id }),
             question ? row('response_item', { type: 'function_call', name: 'request_user_input_async', call_id: 'q' })
                 : row('event_msg', { type: 'task_complete', turn_id }), ''
@@ -178,10 +309,75 @@ test('a denied rollout cannot suppress other SSH events or truncate simultaneous
     assert.equal(completions.length, 33);
     assert.equal(first.events.filter(event => event.kind === 'question').length, 1);
     const live = snapshot(dir, first, readSettings(dir), [], new Map());
-    assert.equal(live.tasks.length, 21);
+    assert.equal(Object.keys(live.remoteState).length, first.tasks.length + first.checks.length);
     for (const event of completions) assert.equal(live.remoteState[event.threadId]?.online, true);
     for (const event of first.events) inbox.accept(event);
     assert.deepEqual(inbox.scan(true).events, []);
+});
+
+test('a temporarily unreadable SSH completion outside recent history survives another frame ACK', async t => {
+    const { dir, connect, resources } = setup(t);
+    const home = path.join(dir, 'vps');
+    const sessions = path.join(home, 'sessions');
+    fs.mkdirSync(sessions, { recursive: true });
+    const folders = ['/srv/app'];
+    const { id, roots, directory } = source(home, folders);
+    const { receive, message } = await connect(id, 'host', null, null, roots[0]);
+    const options = { home, folders, turnProof: () => true, clientId: randomUUID(), enabled: true, codex: true };
+    const offline = createCollector({ ...options, token: randomUUID(), send: () => ({ accepted: false }) });
+    resources.push(offline);
+    await offline.ready;
+    function complete() {
+        const thread = randomUUID();
+        const turn_id = randomUUID();
+        const file = path.join(sessions, 'rollout-test-' + thread + '.jsonl');
+        const row = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload });
+        fs.writeFileSync(file, [
+            row('session_meta', { id: thread, cwd: folders[0], source: 'vscode', originator: 'codex_vscode' }),
+            row('event_msg', { type: 'task_started', turn_id }),
+            row('event_msg', { type: 'task_complete', turn_id }), ''
+        ].join('\n'));
+        return file;
+    }
+    const blocked = complete();
+    await offline.refresh();
+    offline.dispose();
+    const queued = () => fs.readdirSync(path.join(directory, 'outbox')).length;
+    assert.equal(queued(), 2);
+    await delay(20);
+    for (let i = 0; i < 20; i++) complete();
+    const lstat = fs.promises.lstat;
+    const deny = t.mock.method(fs.promises, 'lstat', async file => {
+        if (file === blocked) throw Object.assign(new Error('Denied'), { code: 'EACCES' });
+        return lstat(file);
+    });
+    const frames = [];
+    const service = createCollector({ ...options, token: message.token, send(frame) {
+        frames.push(frame);
+        return receive(frame);
+    } });
+    resources.push(service);
+    await service.ready;
+    complete();
+    await service.refresh();
+    for (let i = 0; i < 100 && !frames.some(f => f.events.length); i++) await delay(20);
+    const inbox = remoteInbox(dir);
+    const first = inbox.scan(true);
+    assert.equal(first.tasks.length, 20);
+    assert.deepEqual(first.events.map(item => item.kind), ['started', 'complete']);
+    first.events.forEach(inbox.accept);
+    assert.equal(queued(), 2);
+    deny.mock.restore();
+    await service.refresh();
+    for (let i = 0; i < 100 && queued(); i++) await delay(20);
+    const restored = inbox.scan(true);
+    assert.equal(queued(), 0);
+    assert.equal(restored.checks.length, 1);
+    assert.deepEqual(restored.events.map(item => item.kind), ['started', 'complete']);
+    assert.notEqual(restored.events[0].threadId, first.events[0].threadId);
+    restored.events.forEach(inbox.accept);
+    assert.equal(receive(frames.at(-1)).accepted, true);
+    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
 });
 
 test('a leader recovers abandoned reservations and never repeats handed-off events', async t => {
@@ -321,6 +517,61 @@ test('remote trust is independent of received approvals and drops stale and unex
     assert.equal(client.state.approvalTrust, undefined);
 });
 
+test('automatic SSH trust errors supersede a delayed manual check and later recover', async t => {
+    const { connect } = setup(t);
+    let finish;
+    const { receive, message, client } = await connect(randomUUID(), 'host',
+        () => new Promise(resolve => { finish = resolve; }));
+    let seq = 0;
+    const report = (approvalTrust, approvalTrustSeq) => receive({
+        ...message, seq: ++seq, events: [], approval: 'installed', approvalTrust, approvalTrustSeq
+    });
+    report('trusted', 1);
+    const last = client.state.lastTrustAt;
+    assert.ok(last);
+    report(undefined);
+    assert.equal(client.state.approvalTrust, 'trusted');
+    const pending = client.checkTrust();
+    report('trusted', 1);
+    assert.equal(client.state.approvalTrust, 'checking');
+    report('hookQueryFailed', 2);
+    finish('trusted');
+    await pending;
+    report('trusted', 1);
+    assert.equal(client.state.approvalTrust, 'hookQueryFailed');
+    for (const failure of ['hookTimeout', 'codexMissing', 'hookNotFound']) {
+        report(failure);
+        assert.equal(client.state.approvalTrust, failure);
+        assert.equal(client.state.lastTrustAt, last);
+    }
+    report('trusted');
+    assert.equal(client.state.approvalTrust, 'trusted');
+    await client.manage('retry');
+    assert.equal(client.state.lastTrustAt, undefined);
+    assert.notEqual(client.state.approvalTrust, 'trusted');
+    finish('untrusted');
+    await delay(0);
+    assert.equal(client.state.approvalTrust, 'untrusted');
+});
+
+test('a second SSH window cannot validate a queued event from another root or consume its receipt', async t => {
+    const { connect, dir } = setup(t);
+    const sourceId = randomUUID();
+    const older = await connect(sourceId, 'host');
+    const otherKey = 'b'.repeat(32);
+    const newer = await connect(sourceId, 'host', null, null, otherKey);
+    const task = { ...newer.row, projectKey: otherKey };
+    assert.equal(older.receive(older.message).accepted, true);
+    const frame = { ...newer.message, now: older.message.now + 10, tasks: [task], events: [] };
+    assert.equal(newer.receive(frame).accepted, true);
+    const inbox = remoteInbox(dir);
+    assert.deepEqual(inbox.scan(true).events, []);
+    assert.equal(newer.receive({ ...frame, seq: 2, events: [{ ...task, kind: 'complete' }] }).accepted, true);
+    const { events } = inbox.scan(true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].cwd, 'ssh:' + sourceId + '/' + otherKey);
+});
+
 test('only registered sources and roots reach the inbox and metadata is allowlisted', async t => {
     const { connect, dir } = setup(t);
     const { receive, message, row } = await connect(randomUUID(), 'alpha');
@@ -333,35 +584,28 @@ test('only registered sources and roots reach the inbox and metadata is allowlis
     assert.doesNotMatch(JSON.stringify(result), /hidden/);
 });
 
-test('authenticated interactions use virtual IDs and the remote clock without replaying alerts', async t => {
+test('legacy SSH metadata is ignored without losing an alert or invalidating its acknowledgment', async t => {
     const { connect, dir } = setup(t);
-    const interactions = [];
     const source = randomUUID();
-    const { receive, row, message, client } = await connect(source, 'host', null, null, item => interactions.push(item));
-    const now = Date.now() - 3600000;
-    const callId = 'd'.repeat(32);
-    const answer = { ...row, kind: 'answer', callId, at: now - 3000 };
-    const frame = { ...message, now, events: [], interactions: [answer] };
-    for (const invalid of [{ projectKey: 'wrong' }, { kind: 'unknown' }, { callId: '' },
-        { turnId: undefined }, { at: now + 1 }, { at: now - 60001 }]) {
-        assert.equal(receive({ ...frame, interactions: [{ ...answer, ...invalid }] }).accepted, false);
-    }
-    assert.equal(interactions.length, 0);
+    const { receive, row, message, client } = await connect(source, 'host');
+    const now = message.now - 3600000;
+    const legacy = { ...row, kind: 'answer', at: now - 120000, callId: 'private-metadata' };
+    const frame = { ...message, now, lastRead: now - 1000, lastParsed: now - 3000, interactions: [legacy] };
     const start = Date.now();
     assert.equal(receive(frame).accepted, true);
     assert.equal(receive(frame).accepted, true);
-    assert.equal(receive({ ...frame, seq: 2, now: now + 500 }).accepted, true);
-    const followup = { ...row, kind: 'message', callId: '', turnId: undefined, at: now };
-    assert.equal(receive({ ...frame, seq: 3, interactions: [followup] }).accepted, true);
-    assert.equal(interactions.length, 2);
-    assert.deepEqual(interactions[0], {
-        sourceId: source, threadId: virtualId(source, row.threadId), turnId: virtualId(source, row.threadId, row.turnId),
-        callId: virtualId(source, callId), kind: 'answer', at: interactions[0].at
-    });
-    assert.ok(interactions[0].at >= start - 3000 && interactions[0].at <= Date.now() - 3000);
-    assert.equal(interactions[1].turnId, undefined);
-    assert.equal(client.state.received, 0);
-    assert.deepEqual(remoteInbox(dir).scan(true).events, []);
+    assert.equal(client.state.received, 1);
+    assert.ok(client.state.lastRead >= start - 1000 && client.state.lastRead <= Date.now() - 1000);
+    assert.ok(client.state.lastParsed >= start - 3000 && client.state.lastParsed <= Date.now() - 3000);
+    const inbox = remoteInbox(dir);
+    const snapshot = inbox.scan(true);
+    assert.deepEqual(snapshot.events.map(item => item.kind), ['complete']);
+    assert.equal(snapshot.events[0].threadId, virtualId(source, row.threadId));
+    assert.doesNotMatch(JSON.stringify([snapshot, client.state]), /private-metadata|interactions/);
+    inbox.accept(snapshot.events[0]);
+    assert.equal(receive({ ...frame, seq: 2, events: [] }).accepted, true);
+    assert.equal(client.state.received, 1);
+    assert.deepEqual(inbox.scan(true).events, []);
 });
 
 test('duplicate SSH windows share one delivery even after takeover, separate hosts keep independent tasks', async t => {
@@ -384,7 +628,7 @@ test('duplicate SSH windows share one delivery even after takeover, separate hos
     assert.ok(inbox.scan(true, Date.now() + 46000).tasks.every(task => task.online === false));
 });
 
-test('remote approval review, completion mute and offline status remain separate', async t => {
+test('remote approval review and offline evidence remain separate', async t => {
     const { connect, dir } = setup(t);
     const { receive, message, row } = await connect(randomUUID(), 'alpha');
     const callId = randomUUID();
@@ -394,21 +638,22 @@ test('remote approval review, completion mute and offline status remain separate
     const data = remoteInbox(dir).scan(true);
     const settings = readSettings(dir);
     settings.approvalDelay = 3;
-    const view = () => snapshot(dir, data, settings, [], new Map()).tasks[0];
+    const view = () => snapshot(dir, data, settings, [], new Map());
     const result = view();
-    assert.equal(result.client, 'remote');
-    assert.equal(data.events[0].client, 'remote');
-    assert.equal(result.reviewing, 1);
-    assert.equal(result.pendingCount, 0);
     const task = data.tasks[0];
-    settings.sessions[task.threadId] = { mutedTurn: result.round };
+    assert.equal(data.events[0].client, 'remote');
+    assert.equal(result.reviewAt, task.waitingSince + 3000);
+    assert.equal(result.pendingCount, 0);
     task.waitingSince -= 4000;
     assert.equal(view().pendingCount, 1);
-    assert.equal(view().muted, true);
+    assert.equal(view().remoteState[task.threadId].online, true);
     task.online = false;
-    assert.equal(view().offline, true);
-    task.turnId = randomUUID();
-    assert.equal(view().muted, false);
+    assert.equal(view().remoteState[task.threadId].online, false);
+    task.questionIds = [randomUUID()];
+    assert.equal(view().pendingCount, 0);
+    assert.deepEqual(view().busyProjects, [task.cwd]);
+    task.online = true;
+    assert.equal(view().pendingCount, 2);
 });
 
 function approval(window, extra = {}) {

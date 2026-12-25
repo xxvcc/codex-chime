@@ -1,14 +1,9 @@
 {
-  "description": "在 Windows 安装一次，即可跟踪本机和 Linux Remote-SSH 项目的 Codex 任务。用铃声、离线语音和桌面卡片提醒任务完成、提问、审批和失败。",
+  "description": "为本机和 Linux Remote-SSH 上的 Codex 提供铃声提醒，支持完成、提问、审批和失败事件，可选离线语音和桌面卡片。",
   "remoteHomes": "为使用自定义 Codex 数据目录的 SSH 主机指定路径。键是 SSH 主机别名，值是包含 sessions 的 Linux 绝对路径，例如 /srv/dev/.codex。未指定时使用远端 CODEX_HOME 或 ~/.codex。",
-  "switchTask": "切换 Codex 会话",
   "open": "打开声音设置",
   "rules": "提醒策略",
   "history": "查看提醒记录",
-  "nextTask": "前往下一条待处理会话",
-  "backTask": "返回上一会话",
-  "floating": "显示或隐藏悬浮窗",
-  "presentation": "开启或退出演示模式",
-  "mute": "临时静音或恢复",
+  "mute": "暂停或恢复提醒",
   "check": "检查 Codex 接入"
 }

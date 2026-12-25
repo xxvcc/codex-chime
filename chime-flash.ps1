@@ -43,6 +43,23 @@ public static class ChimeFlash {
 '@
 }
 
+function Get-ChimeFlashWorkspace($Route, $Registration) {
+    if (-not $Route.remote) {
+        if ($Registration.sourceId) { return }
+        if ($Registration.roots.Count -gt 1) { return $Registration.name }
+        return $Route.project
+    }
+    # SSH project keys are opaque and never appear in the caption. Match
+    # approval-cards.js and refuse bare names that could select a local window.
+    if (-not $Registration.sourceId -or $Route.sourceId -cne $Registration.sourceId -or
+        -not $Registration.name) { return }
+    $name = $Registration.name.Trim()
+    if ($name -match ' \[SSH: [^\]]+\]$') { return $name }
+    if ($name -and $Registration.hostLabel -cmatch '^SSH · ([\w.-]+)$') {
+        return "$name [SSH: $($Matches[1])]"
+    }
+}
+
 function Get-ChimeFlashTarget($Route) {
     if (-not $Route.host -or -not (Test-ChimeRouteId $Route.windowId) -or -not $Route.project) { return }
     $ownerId = [uint32]$Route.host
@@ -59,7 +76,7 @@ function Get-ChimeFlashTarget($Route) {
 
     # The shared title matcher refuses ties. Require an exact title segment too:
     # flashing an ancestor window could point the user at another project.
-    $folder = if ($registration.roots.Count -gt 1) { $registration.name } else { $Route.project }
+    $folder = Get-ChimeFlashWorkspace $Route $registration
     if (-not $folder) { return }
     Initialize-ChimeWindows
     $target = [ChimeWindows]::Target($folder)
@@ -69,10 +86,12 @@ function Get-ChimeFlashTarget($Route) {
     if ([ChimeWindows]::Rank($title, $folder) -eq $folder.Length) { return $target }
 }
 
-function Invoke-ChimeFlash($Route) {
+function Invoke-ChimeFlash($Route, $Notice, [string]$RuleDirectory) {
     try {
         $target = Get-ChimeFlashTarget $Route
         if (-not $target) { return 'skipped' }
+        # CIM lookup and native window matching can outlive an alert.
+        if ($Notice -and (Test-ChimeOutputBlocked $Notice -Channel flash -RuleDirectory $RuleDirectory -BeforeStart)) { return 'off' }
         [ChimeFlash]::Pulse($target)
         return 'ok'
     } catch {

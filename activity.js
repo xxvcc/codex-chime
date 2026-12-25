@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { sourceEnabled } = require('./sources');
+const { taskClient } = require('./sources');
 
 // Only count turns whose starts were observed by the current monitor. An old
 // transcript can belong to a closed window and may never receive a final event.
@@ -8,16 +8,13 @@ function completionGroups() {
     const finishes = [];
     let counts;
 
-    // A source can be switched off while its finished and running turns
-    // still contribute to the same group. Retain the other clients' turns.
-    function excludeDisabled(sources) {
+    // Stopping SSH midway through a group must leave local turns intact.
+    function excludeRemote() {
         for (const [threadId, task] of active) {
-            if (!sourceEnabled(sources, task.client)) active.delete(threadId);
+            if (task.client === 'remote') active.delete(threadId);
         }
         if (!counts) return;
-        for (const client of counts.keys()) {
-            if (!sourceEnabled(sources, client)) counts.delete(client);
-        }
+        counts.delete('remote');
         if (!active.size || (active.size === 1 && !counts.size)) counts = undefined;
     }
 
@@ -28,7 +25,8 @@ function completionGroups() {
             finishes.length = 0;
             return events;
         }
-        const ongoing = new Map(tasks.filter(task => !task.restored && (task.running || task.questionIds?.length))
+        events = events.filter(taskClient);
+        const ongoing = new Map(tasks.filter(task => taskClient(task) && !task.restored && (task.running || task.questionIds?.length))
             .map(task => [task.threadId, task.turnId]));
         // A later start in this scan must not block an earlier group. Starts
         // with an event are tracked chronologically by active below.
@@ -43,7 +41,7 @@ function completionGroups() {
             const { threadId, turnId, kind } = event;
             if (kind === 'started') {
                 // An async question may resume on a new turn in the same conversation.
-                active.set(threadId, { turnId, sourceId: event.sourceId, client: event.remote ? 'remote' : event.client });
+                active.set(threadId, { turnId, sourceId: event.sourceId, client: event.client });
                 if (active.size > 1 && !counts) counts = new Map();
             }
             let summary = null;
@@ -63,10 +61,12 @@ function completionGroups() {
                         }
                     }
                 }
-                // Native notify and the log listener can arrive in either order.
-                const key = createHash('sha256').update(threadId + '/' + turnId).digest('base64');
-                finishes.push({ key, counts: summary });
-                if (finishes.length > 40) finishes.shift();
+                // Only the local player has a native notify handler racing the log listener.
+                if (!event.remote) {
+                    const key = createHash('sha256').update(threadId + '/' + turnId).digest('base64');
+                    finishes.push({ key, counts: summary });
+                    if (finishes.length > 40) finishes.shift();
+                }
             }
             results.push(summary ? { ...event, kind: 'allDone', counts: summary, summary: undefined } : event);
         }
@@ -82,7 +82,7 @@ function completionGroups() {
         }
         return results;
     }
-    return { observe, finishes, excludeDisabled };
+    return { observe, finishes, excludeRemote };
 }
 
 function totals(counts) {
@@ -96,20 +96,22 @@ function totals(counts) {
     return result;
 }
 
-// Live rows include pending approvals that the session log alone cannot see.
-function stalledTasks(tasks, snapshot, reported, enabled) {
-    const rows = new Map(snapshot.tasks.map(row => [snapshot.routes[row.id]?.session, row]));
+// Live verification excludes pending approvals that the log alone cannot see.
+function stalledTasks(tasks, stalled, reported) {
+    const running = new Set();
     const alerts = [];
     for (const task of tasks) {
         const { threadId, turnId, cwd, lastActivity } = task;
-        const row = rows.get(threadId);
-        if (!row?.running || !row.stale || row.pendingCount || task.restored || !lastActivity) continue;
-        if (reported.get(threadId) === lastActivity || !enabled(task, snapshot.routes[row.id])) continue;
+        if (!task.running || !taskClient(task)) continue;
+        running.add(threadId);
+        if (task.restored || !lastActivity || stalled[threadId] !== lastActivity ||
+            reported.get(threadId) === lastActivity) continue;
         reported.set(threadId, lastActivity);
-        alerts.push({ kind: 'stalled', client: task.client, threadId, turnId, cwd, activityAt: lastActivity });
+        alerts.push({ kind: 'stalled', client: task.client, turnVerified: true, originWindowId: task.originWindowId,
+            threadId, turnId, cwd, activityAt: lastActivity });
     }
     for (const id of reported.keys()) {
-        if (!rows.get(id)?.running) reported.delete(id);
+        if (!running.has(id)) reported.delete(id);
     }
     return alerts;
 }

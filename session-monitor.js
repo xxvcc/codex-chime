@@ -1,9 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { sessionClient, sourceEnabled } = require('./sources');
+const { sessionClient } = require('./sources');
 
 const day = 24 * 60 * 60 * 1000;
+const proofWait = 5000;
 const chunkSize = 256 * 1024;
 const maxLine = 2 * 1024 * 1024;
 const filename = /^rollout-.*-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\.jsonl$/i;
@@ -13,35 +14,54 @@ function parse(value) {
     try { return JSON.parse(value); } catch { return null; }
 }
 
+function sameThread(item, threadId) {
+    return (item.thread_id == null || item.thread_id === threadId) &&
+        (item.threadId == null || item.threadId === threadId);
+}
+
 function isMain(record, threadId) {
     const meta = record?.payload;
-    if (record?.type !== 'session_meta' || meta?.id !== threadId) return false;
-    if (meta.parent_thread_id || meta.source?.subagent || meta.source === 'subagent' ||
-        (meta.agent_path && meta.agent_path !== '/root')) return false;
-    if (meta.thread_source === 'implement_todo') return meta.source === 'vscode';
-    if (meta.thread_source) return meta.thread_source === 'user';
-    return ['vscode', 'cli', 'exec', 'mcp'].includes(meta.source);
+    if (record?.type !== 'session_meta' || meta?.id !== threadId || !sameThread(meta, threadId)) return false;
+    // Creation metadata only bounds which interactive threads can be resumed.
+    // Every turn, including in a VS Code-created thread, needs its own proof.
+    const desktop = meta.source === 'vscode' && ['Codex Desktop', 'codex_work_desktop'].includes(meta.originator);
+    const cli = meta.source === 'cli' && meta.originator === 'codex_cli_rs';
+    if (!desktop && !cli && sessionClient(meta) !== 'vscode') return false;
+    if (meta.parent_thread_id || meta.parentThreadId ||
+        [meta.agent_path, meta.agentPath].some(p => p != null && p !== '/root')) return false;
+    return [meta.thread_source, meta.threadSource].every(source =>
+        source == null || ['user', 'implement_todo'].includes(source));
 }
 
 function newUserText(text) {
-    return typeof text === 'string' && !!text.trim() && !text.includes('<send_user_message_question_reply>') &&
-        !/^\s*(?:<[^>]+>|# AGENTS\.md instructions\b)/i.test(text);
+    // Users often paste markup at the beginning of an actual conversation message.
+    return typeof text === 'string' && !!text.trim() &&
+        !/^\s*(?:<(?:environment_context|user_instructions|permissions_instructions|turn_aborted|subagent_notification|send_user_message_question_reply)(?:\s|>)|# AGENTS\.md instructions\b)/i.test(text);
 }
 
-function answer(state, text, record, interact) {
+function closeQuestion(state, id) {
+    const question = state.questions.get(id);
+    if (!question) return;
+    state.questions.delete(id);
+    // Local receipts are reconciled asynchronously. Retain explicit answers
+    // until the sweeper catches up, without inferring anything from a missing call.
+    if (state.remote) return;
+    const closed = state.closedQuestions ??= new Map();
+    closed.set(id, question.turnId);
+    if (closed.size > 100) closed.delete(closed.keys().next().value);
+}
+
+function answer(state, text) {
     if (typeof text !== 'string' || !text.trim()) return;
     const { questions } = state;
     const match = text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
     if (!match) {
         if (!newUserText(text)) return;
-        // A user-role response item can also carry injected context or echo a message.
-        // Only an explicit user event establishes a fresh conversation interaction.
-        if (record.type === 'event_msg' && record.payload.type === 'user_message') {
-            interact('message', record.timestamp, state.turnId);
-        }
         state.unknownQuestions = false;
-        for (const id of questions.keys()) rememberCall(state, id);
-        questions.clear();
+        for (const id of questions.keys()) {
+            rememberCall(state, id);
+            closeQuestion(state, id);
+        }
         return;
     }
     const replies = parse(match[1]);
@@ -53,11 +73,10 @@ function answer(state, text, record, interact) {
         const question = questions.get(id);
         if (!question?.async || !Number.isInteger(index) || index < 0 || index >= question.count) continue;
         if (question.answers.has(index)) continue;
-        interact('answer', record.timestamp, question.turnId, id);
         question.answers.add(index);
         if (question.answers.size === question.count) {
             rememberCall(state, id);
-            questions.delete(id);
+            closeQuestion(state, id);
         }
     }
 }
@@ -81,19 +100,74 @@ function rememberCall(state, id) {
     return true;
 }
 
-// The recent tool list is bounded. An older completed tool can still be
-// referenced by a remote hook until this turn ends. Keep only matching data.
+function digest(value) {
+    return createHash('sha256').update(value).digest('hex').slice(0, 32);
+}
+
+// A late hook or tool result can refer to a call outside the recent 64.
+// Archive only the matching fields, for at most this turn and one day.
 function evictTool(state) {
     const oldest = state.tools.values().next().value;
     state.tools.delete(oldest.id);
-    if (!state.remote || !oldest.done || oldest.doneAt < Date.now() - day) return;
-    const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 32);
-    state.resolvedTools ??= [];
-    state.resolvedTools.push({
+    if (!state.remote || (oldest.doneAt ?? oldest.approvalResolvedAt ?? oldest.at) <= Date.now() - day) return;
+    const summary = {
         callHash: digest(oldest.id), toolHash: digest(oldest.name),
-        shell: ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(oldest.name),
-        at: oldest.at, doneAt: oldest.doneAt
-    });
+        ...(oldest.originalToolHash && { originalToolHash: oldest.originalToolHash }),
+        shell: oldest.shell, at: oldest.at, doneAt: oldest.doneAt, approvalResolvedAt: oldest.approvalResolvedAt
+    };
+    if (oldest.approvalResolvedAt != null) (state.resolvedTools ??= []).push(summary);
+    else (state.pendingTools ??= new Map()).set(summary.callHash, summary);
+}
+
+function resolveTool(state, id, timestamp, done) {
+    state.suspected.delete(id);
+    const tool = state.tools?.get(id);
+    if (tool) {
+        delete tool.probePolicy;
+        if (state.remote) {
+            tool.approvalResolvedAt ??= timestamp;
+            if (done) {
+                tool.done = true;
+                tool.doneAt ??= timestamp;
+            }
+        } else state.tools.delete(id);
+        return;
+    }
+    if (!state.pendingTools?.size && !state.resolvedTools?.length) return;
+    const hash = digest(id);
+    const pending = state.pendingTools?.get(hash);
+    if (pending) {
+        state.pendingTools.delete(hash);
+        (state.resolvedTools ??= []).push({ ...pending, approvalResolvedAt: timestamp, doneAt: done ? timestamp : undefined });
+    } else if (done && state.resolvedTools) {
+        const index = state.resolvedTools.findIndex(item => item.callHash === hash && item.doneAt == null);
+        // Archived objects can be shared with an earlier committed cursor.
+        if (index !== -1) state.resolvedTools[index] = { ...state.resolvedTools[index], doneAt: timestamp };
+    }
+}
+
+// A file may remain active for days. Expire each request by its own age,
+// preserving cursor identity when nothing changed, even on idle sweeps.
+function expireRequests(state, cutoff) {
+    if (!state.main) return state;
+    let next = state;
+    for (const [id, question] of state.questions) {
+        if (question.at > cutoff) continue;
+        if (next === state) next = { ...state, questions: new Map(state.questions) };
+        next.questions.delete(id);
+    }
+    if (state.pendingTools?.size) {
+        for (const [hash, tool] of state.pendingTools) {
+            if (tool.at > cutoff) continue;
+            if (next.pendingTools === state.pendingTools) next = { ...next, pendingTools: new Map(state.pendingTools) };
+            next.pendingTools.delete(hash);
+        }
+    }
+    if (state.resolvedTools?.length) {
+        const recent = tool => (tool.doneAt ?? tool.approvalResolvedAt) > cutoff;
+        if (!state.resolvedTools.every(recent)) next = { ...next, resolvedTools: state.resolvedTools.filter(recent) };
+    }
+    return next;
 }
 
 function manualApprovals(context) {
@@ -167,36 +241,49 @@ function finish(state, item, timestamp, cancelled) {
     state.status = kind === 'cancelled' ? 'cancelled' : 'failed';
     state.terminal = true;
     delete state.resolvedTools;
+    delete state.pendingTools;
     state.updatedAt = timestamp;
     state.questions.clear();
     if (state.turnId) return { kind, callId: '', terminal: true };
 }
 
-function applyRecord(state, record, modified, interact) {
+function applyRecord(state, record, modified, verify) {
     const item = record?.payload;
     if (!item || typeof item !== 'object' || !['turn_context', 'response_item', 'event_msg'].includes(record.type)) return;
     const type = record.type === 'turn_context' ? record.type : item.type;
     const turn = item.turn_id ?? item.turnId;
-    const turnId = typeof turn === 'string' ? turn : undefined;
-    const timestamp = Date.parse(record.timestamp) || (item.started_at * 1000) || modified;
+    const turnId = typeof turn === 'string' && turn.trim() ? turn : undefined;
+    const dated = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
+    const timestamp = Number.isFinite(dated) ? dated : (item.started_at * 1000) || modified;
     const questions = state.questions;
+    const started = record.type === 'event_msg' && type === 'task_started';
+    const boundary = started || record.type === 'turn_context';
+    if (((boundary || turn != null) && !turnId) || !sameThread(item, state.threadId) ||
+        (item.turnId != null && item.turnId !== turnId)) {
+        if (boundary) state.turnVerified = false;
+        return;
+    }
+    if (!boundary && turnId && turnId !== state.turnId) return;
+    state.lastActivity = timestamp;
     if (record.type === 'event_msg' && type === 'thread_settings_applied') {
-        if (item.thread_id && item.thread_id !== state.threadId) return;
         state.threadApprovals = manualApprovals(item.thread_settings ?? {});
         state.approvals = state.threadApprovals;
         return;
     }
-    const started = record.type === 'event_msg' && type === 'task_started';
-    if (started || type === 'turn_context') {
+    if (boundary) {
         if (typeof item.cwd === 'string') state.cwd = item.cwd;
-        if (!turnId) return;
         if (turnId !== state.turnId) state.approvals = state.threadApprovals;
-        if (type === 'turn_context' && ('approval_policy' in item || 'approvals_reviewer' in item)) {
+        if (!started && ('approval_policy' in item || 'approvals_reviewer' in item)) {
             state.approvals = manualApprovals(item);
         }
         if (turnId === state.turnId) {
-            if (started && !state.terminal) return { kind: 'started', callId: '' };
-            return;
+            if (!started || state.terminal) return;
+            if (state.turnVerified) {
+                if (dated !== state.startedAt && (!Number.isFinite(dated) || !verify(state, turnId, dated))) {
+                    state.turnVerified = false;
+                }
+                return;
+            }
         }
         // Async prompts can remain open after task_complete and into the next turn.
         for (const [key, request] of questions) {
@@ -205,18 +292,33 @@ function applyRecord(state, record, modified, interact) {
         state.turnId = turnId;
         state.tools?.clear();
         delete state.resolvedTools;
+        delete state.pendingTools;
         state.suspected.clear();
         state.seenCalls.clear();
         state.terminal = false;
-        state.status = 'running';
+        state.turnVerified = false;
         state.startedAt = timestamp;
         state.updatedAt = timestamp;
-        if (started) return { kind: 'started', callId: '' };
-        return;
+        delete state.status;
+        delete state.originWindowId;
+        if (!started) return;
+        // A context record, started_at fallback, or file mtime cannot attest
+        // to a particular turn. A partial transcript stays silent.
+        const proof = Number.isFinite(dated) && verify(state, turnId, dated);
+        if (!proof) {
+            state.awaitingResponse = false;
+            return;
+        }
+        state.turnVerified = true;
+        if (proof.windowId) state.originWindowId = proof.windowId;
+        state.status = 'running';
+        return { kind: 'started', callId: '' };
     }
-    if (turnId && state.turnId && turnId !== state.turnId) return;
+    // An answer on another client can resolve a previous editor prompt.
+    // Never import its calls, approvals, recovery signals, or terminal events.
+    if (!state.turnVerified && type !== 'user_message' && type !== 'message') return;
     // Recovery requires new model output in a later turn of this same thread.
-    if (state.awaitingResponse && state.status === 'running' && (
+    if (state.turnVerified && state.awaitingResponse && state.status === 'running' && (
         type === 'agent_message' || (type === 'message' && item.role === 'assistant') ||
         (type === 'item_completed' && item.item?.type === 'AgentMessage'))) {
         state.awaitingResponse = false;
@@ -243,8 +345,6 @@ function applyRecord(state, record, modified, interact) {
         case 'task_complete':
         case 'turn_complete':
             if (state.terminal) return;
-            if (!state.turnId) state.turnId = turnId;
-            if (!state.turnId) return;
             const cancelled = ['cancelled', 'interrupted'].includes(item.status);
             if (type.endsWith('failed') || item.status === 'failed' || item.error || cancelled) {
                 return finish(state, item, timestamp, cancelled);
@@ -252,10 +352,13 @@ function applyRecord(state, record, modified, interact) {
             if (state.status === 'failed') return;
             state.terminal = true;
             delete state.resolvedTools;
+            delete state.pendingTools;
             state.awaitingResponse = false;
             state.status = 'completed';
-            state.startedAt ??= timestamp - Math.max(0, Number(item.duration_ms) || 0);
             state.updatedAt = timestamp;
+            // The scan itself can span a request's exact expiry boundary.
+            const cutoff = Date.now() - day;
+            for (const [key, question] of questions) if (question.at <= cutoff) questions.delete(key);
             if (!questions.size && !state.unknownQuestions) return { kind: 'complete', callId: '', terminal: true };
             break;
         case 'custom_tool_call':
@@ -268,22 +371,23 @@ function applyRecord(state, record, modified, interact) {
             const name = item.name.replace(/^functions\./, '');
             const shell = ['shell', 'shell_command', 'exec_command', 'local_shell', 'Bash'].includes(name);
             const policy = name === 'request_permissions' ? 'permissions' : 'shell';
-            const probe = state.vscode && state.approvals?.[policy] && id.length <= 256 &&
+            const probe = state.approvals?.[policy] && id.length <= 256 &&
                 timestamp >= state.startedAt && timestamp >= Date.now() - day &&
                 (shell || name === 'apply_patch' || name === 'request_permissions');
-            if (state.remote || shell || probe) {
+            if (state.remote || probe) {
                 state.tools ??= new Map();
                 if (state.tools.size >= 64) evictTool(state);
-                const tool = { id, name: item.name, at: timestamp, shell, done: false };
+                const tool = { id, name, at: timestamp, shell, done: false };
+                if (state.remote && name !== item.name) tool.originalToolHash = digest(item.name);
                 if (probe) tool.probePolicy = policy;
                 state.tools.set(id, tool);
             }
-            if (state.interactive && state.suspected.size < 32) {
+            if (state.suspected.size < 32) {
                 const kind = approvalKind(state, item, name, shell, timestamp);
                 if (kind) state.suspected.set(id, { at: timestamp, kind });
             }
             if (!/(^|[._])request_user_input(_async)?$/.test(item.name)) return;
-            if (questions.has(id) || timestamp < Date.now() - day) return;
+            if (questions.has(id) || timestamp <= Date.now() - day) return;
             const items = parse(item.arguments ?? item.input)?.questions;
             if (Array.isArray(items) && !items.length) return;
             const count = Array.isArray(items) ? items.length : 1;
@@ -295,9 +399,7 @@ function applyRecord(state, record, modified, interact) {
         case 'patch_apply_begin':
         case 'exec_command_begin': {
             // Some producers record command start separately from the final output.
-            state.suspected.delete(id);
-            const tool = state.tools?.get(id);
-            if (tool) delete tool.probePolicy;
+            if (typeof id === 'string' && id) resolveTool(state, id, timestamp, false);
             return;
         }
         case 'patch_apply_end':
@@ -306,26 +408,19 @@ function applyRecord(state, record, modified, interact) {
         case 'custom_tool_call_output': {
             if (typeof id !== 'string' || !id) return;
             rememberCall(state, id);
-            state.suspected.delete(id);
-            const tool = state.tools?.get(id);
-            if (tool) {
-                if (state.remote) {
-                    tool.done = true;
-                    tool.doneAt ??= timestamp;
-                } else state.tools.delete(id);
-            }
+            resolveTool(state, id, timestamp, true);
             const question = questions.get(id);
             if (!question) return;
             if (question.async && isPendingOutput(item.output)) return;
-            questions.delete(id);
+            closeQuestion(state, id);
             break;
         }
         case 'user_message':
-            answer(state, item.message, record, interact);
+            if (questions.size || state.unknownQuestions) answer(state, item.message);
             break;
         case 'message':
             if (item.role !== 'user' || (!questions.size && !state.unknownQuestions)) return;
-            for (const part of [item.content].flat()) answer(state, part?.text ?? part, record, interact);
+            for (const part of [item.content].flat()) answer(state, part?.text ?? part);
             break;
         default:
             return;
@@ -334,30 +429,30 @@ function applyRecord(state, record, modified, interact) {
 }
 
 function taskFrom(state) {
-    const { file, threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
+    const { threadId, turnId, cwd, status, startedAt, updatedAt, questions } = state;
     const waiting = [...questions.values()];
     const tools = state.tools ? [...state.tools.values()] : [];
-    const suspected = status === 'running' ? [...state.suspected].filter(([, call]) => state.approvals?.[call.kind]) : [];
+    const pendingTools = state.pendingTools?.size ? [...state.pendingTools.values()] : undefined;
+    const suspected = status === 'running' ? [...state.suspected.values()].filter(call => state.approvals?.[call.kind]) : [];
     const probeIds = status === 'running' && !questions.size && state.approvals
         ? tools.filter(tool => !tool.done && tool.probePolicy && state.approvals[tool.probePolicy]).map(tool => tool.id)
         : [];
     return {
-        file, threadId, turnId, cwd, startedAt, updatedAt, ...(state.client && { client: state.client }),
+        threadId, turnId, cwd, startedAt, updatedAt, client: state.client,
+        turnVerified: state.turnVerified,
+        ...(state.originWindowId && { originWindowId: state.originWindowId }),
         running: status === 'running', restored: state.restored, lastActivity: state.lastActivity,
         remaining: waiting.reduce((count, q) => count + q.count - q.answers.size, 0),
         waitingSince: waiting.length ? Math.min(...waiting.map(q => q.at)) : null,
         status: questions.size ? 'question' : status, questionIds: [...questions.keys()],
-        longCommand: status === 'running' && tools.some(tool => tool.shell && !tool.done),
+        ...(state.closedQuestions?.size && { closedQuestions: state.closedQuestions }),
         // The card has no API for identifying one of several concurrent calls.
         ...(probeIds.length === 1 && {
             approvalProbeKey: createHash('sha256').update(JSON.stringify([threadId, turnId, probeIds[0]])).digest('hex').slice(0, 32)
         }),
         suspectedCount: suspected.length,
-        ...(suspected.length && {
-            suspectedSince: Math.min(...suspected.map(([, call]) => call.at)),
-            suspectedIds: suspected.map(([id]) => id)
-        }),
-        ...(state.remote ? { tools, resolvedTools: state.resolvedTools,
+        ...(suspected.length && { suspectedSince: Math.min(...suspected.map(call => call.at)) }),
+        ...(state.remote ? { tools, pendingTools, resolvedTools: state.resolvedTools,
             logEpoch: state.logEpoch, logOffset: state.logOffset, logModified: state.logModified } : {})
     };
 }
@@ -388,11 +483,17 @@ async function read(handle, position, length) {
     return buffer;
 }
 
-// An in-place truncate and rewrite may pass the old size between two watch events.
-async function fingerprint(handle, end) {
+// A fast rewrite can grow past the old boundary while preserving its suffix.
+// Verify the header and the latest turn marker too, without hashing the entire log.
+async function fingerprint(handle, end, turnOffset, headerSize) {
+    const hash = createHash('sha256');
+    // Originator and source may follow a large metadata field in the first line.
+    if (end > 256) hash.update(await read(handle, 0, Math.min(Math.max(4096, headerSize), end)));
+    if (turnOffset >= 4096 && turnOffset < end - 256) {
+        hash.update(await read(handle, turnOffset, Math.min(4096, end - turnOffset)));
+    }
     const length = Math.min(256, end);
-    const bytes = await read(handle, end - length, length);
-    return createHash('sha256').update(bytes).digest('hex');
+    return hash.update(await read(handle, end - length, length)).digest('hex');
 }
 
 async function readHeader(handle, size) {
@@ -442,18 +543,25 @@ async function largeResult(handle, state, start, end) {
     const output = /(?<!\\)"output"\s*:\s*(["\[])/.exec(head);
     if (!output) return;
     const tail = (await read(handle, end - 4096, 4096)).toString('utf8');
-    // JSON.parse validates the remaining metadata, including a trailing call_id.
-    const closing = output[1] === '"' ? /(?<!\\)(?:\\\\)*"\s*(?=,|})/.exec(tail) : /\]\s*(?=,|})/.exec(tail);
-    if (!closing) return;
-    const record = parse(head.slice(0, output.index) + '"output":null' + tail.slice(closing.index + closing[0].length));
-    const item = record?.payload;
-    if (record?.type !== 'response_item' ||
-        !['function_call_output', 'custom_tool_call_output'].includes(item?.type) ||
-        state.questions.get(item.call_id)?.async) return;
-    if (state.tools?.has(item.call_id) || state.suspected.has(item.call_id) || state.questions.has(item.call_id)) return record;
+    // Start outside an array so punctuation in its text (e.g. "[1,2], ...")
+    // or nested items cannot be mistaken for the end of the outer value.
+    const closing = output[1] === '"' ? /(?<!\\)(?:\\\\)*"\s*(?=,|})/.exec(tail) : null;
+    const ends = output[1] === '[' ? [...tail.matchAll(/\]\s*(?=,|})/g)].reverse() : closing ? [closing] : [];
+    const prefix = head.slice(0, output.index) + '"output":null';
+    for (const match of ends) {
+        const record = parse(prefix + tail.slice(match.index + match[0].length));
+        const item = record?.payload;
+        if (record?.type !== 'response_item' || typeof item?.call_id !== 'string' ||
+            !['function_call_output', 'custom_tool_call_output'].includes(item.type)) continue;
+        if (state.questions.get(item.call_id)?.async) return;
+        if (state.tools?.has(item.call_id) || state.suspected.has(item.call_id) || state.questions.has(item.call_id)) return record;
+        const hash = digest(item.call_id);
+        if (state.pendingTools?.has(hash) ||
+            state.resolvedTools?.some(tool => tool.callHash === hash && tool.doneAt == null)) return record;
+    }
 }
 
-async function readRecords(handle, state, size, modified, interact, observe) {
+async function readRecords(handle, state, size, modified, verify, observe) {
     let position = state.offset;
     let partial = Buffer.alloc(0);
     while (position < size) {
@@ -476,11 +584,19 @@ async function readRecords(handle, state, size, modified, interact, observe) {
                 delete state.oversizedStart;
                 state.skip = false;
             } else record = parse(bytes.toString('utf8'));
-            if (record?.payload && ['event_msg', 'response_item', 'turn_context'].includes(record.type)) {
-                state.lastActivity = Date.parse(record.timestamp) || modified;
-                state.parsed = true;
+            if (record?.type === 'session_meta') {
+                if (!isMain(record, state.threadId)) {
+                    state.main = false;
+                    return;
+                }
+                state.turnVerified = false;
+                if (typeof record.payload.cwd === 'string') state.cwd = record.payload.cwd;
             }
-            const event = applyRecord(state, record, modified, interact);
+            if (record?.payload && ['event_msg', 'response_item', 'turn_context'].includes(record.type)) {
+                state.parsed = true;
+                if (record.type === 'turn_context' || record.payload.type === 'task_started') state.turnOffset = lineStart;
+            }
+            const event = applyRecord(state, record, modified, verify);
             if (event) observe({ ...event, ...taskFrom(state) }, record.payload.last_agent_message, record.timestamp);
         }
         partial = lines.subarray(start);
@@ -498,13 +614,12 @@ function eventKey(event) {
     return createHash('sha256').update(JSON.stringify(key)).digest('base64');
 }
 
-function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = () => {}, onEvents, onInteraction, onChange = () => {}, onError = () => {},
+function createMonitor({ sessionsDir, resume, remoteProject, turnProof, onEvent = () => {}, onEvents, onChange = () => {}, onError = () => {},
     onHealth = () => {}, includeSummary = false, includeFailures = false, includeLifecycle = false }) {
     const root = path.resolve(sessionsDir);
     const cursors = new Map();
     const activated = Date.now();
     const started = resume?.since ?? activated;
-    const interactionsSeen = new Set();
     const seen = new Map((resume?.keys || []).map(key => [key, started]));
     const uncommitted = new Set();
     let since = started;
@@ -512,18 +627,58 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
     let disposed = false;
     let watcher;
     let pending;
+    let retryTimer;
+    let awaitingSince = Infinity;
     let lastSnapshot;
+    let lastUnavailable;
     let lastRead = null;
     let lastParsed = null;
     let previousHealth;
     let sweepFailed = false;
     const unreadable = new Set();
     let queue = Promise.resolve();
-    // Keep advancing disabled cursors so re-enabling never replays their backlog.
-    // A watcher can also flush a pre-toggle record after the source is enabled.
-    const enabledSince = new Map();
-    function accepting(client, at) {
-        return sourceEnabled(sources, client) && at >= (enabledSince.get(client) ?? 0);
+    const client = remoteProject ? 'remote' : 'vscode';
+
+    function proofFor(threadId, turnId, at, cwd) {
+        if (typeof turnProof !== 'function') return;
+        const proof = turnProof(threadId, turnId, at, cwd);
+        if (proof && turnProof.pending?.(threadId, turnId, at)) return;
+        if (proof === true || (typeof proof?.windowId === 'string' && proof.windowId.trim())) return proof;
+    }
+
+    // The editor log can flush after the rollout. Only retry recent live
+    // starts, and only reread their files once the proof becomes available.
+    function fresh(at) {
+        const age = Date.now() - at;
+        return at >= started && age >= -proofWait && age <= proofWait;
+    }
+
+    function verify(state, turnId, at) {
+        const proof = proofFor(state.threadId, turnId, at, state.cwd);
+        if (!proof && typeof turnProof === 'function' && fresh(at) &&
+            (state.offset > state.coldOffset || (at > activated && at <= Date.now()))) {
+            (state.pendingProofs ??= new Map()).set(turnId, { at, cwd: state.cwd });
+        }
+        return proof;
+    }
+
+    function retryPending() {
+        awaitingSince = Infinity;
+        const files = new Set();
+        for (const state of cursors.values()) {
+            if (!state.main || !state.pendingProofs) continue;
+            for (const { at } of state.pendingProofs.values()) {
+                if (!fresh(at)) continue;
+                awaitingSince = Math.min(awaitingSince, at);
+                files.add(state.file);
+            }
+        }
+        if (disposed || retryTimer || !files.size) return;
+        retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            refresh(files);
+        }, 500);
+        retryTimer.unref();
     }
 
     async function update(file, initial, batch) {
@@ -538,41 +693,30 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
         const size = stat.size;
         const modified = Math.floor(stat.mtimeMs);
         const same = previous && previous.ino === stat.ino && previous.birth === stat.birthtimeMs;
-        if (same && size === previous.size && stat.mtimeMs === previous.mtime) return;
+        const contradicted = same && previous.turnVerified && turnProof?.contradicted?.(threadId, previous.turnId);
+        const replay = contradicted || (same && previous.main && previous.pendingProofs &&
+            [...previous.pendingProofs].some(([turn, { at, cwd }]) =>
+                fresh(at) && proofFor(threadId, turn, at, cwd)));
+        if (same && !replay && size === previous.size && stat.mtimeMs === previous.mtime && stat.ctimeMs === previous.ctime) return;
 
         if (remoteProject && await fs.promises.realpath(file) !== file) return;
         const flags = remoteProject ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW : 'r';
         const handle = await fs.promises.open(file, flags);
-        lastRead = Date.now();
         const events = [];
         const observed = new Map();
-        const interactions = new Map();
         let state;
         let incomplete = false;
-        function interact(kind, timestamp, turnId, callId = '') {
-            if (!onInteraction || !state.userControlled || typeof timestamp !== 'string') return;
-            const recorded = Date.parse(timestamp);
-            const now = Date.now();
-            // The writer and the file watcher can run on slightly different clocks.
-            if (!Number.isFinite(recorded) || recorded < activated || recorded > now + 2000 ||
-                (initial && (recorded <= activated || recorded > now))) return;
-            const at = Math.min(recorded, now);
-            const projectKey = remoteProject?.(state.cwd);
-            if (remoteProject && !projectKey) return;
-            // A full rescan may replay the same record, even during leader takeover.
-            const key = createHash('sha256').update(JSON.stringify([threadId, turnId, kind, callId, recorded])).digest('base64');
-            if (interactionsSeen.has(key) || interactions.has(key)) return;
-            interactions.set(key, { kind, threadId, turnId, callId, at, ...(remoteProject && { projectKey }) });
-        }
         try {
-            if (same && size >= previous.size && previous.hash === await fingerprint(handle, previous.size)) {
+            if (same && !replay && size > previous.size &&
+                previous.hash === await fingerprint(handle, previous.size, previous.turnOffset, previous.headerSize)) {
                 // Parsing mutates nested questions, tool records, and call sets.
                 // A failed read or close must leave the previous cursor intact.
                 state = structuredClone({ ...previous, resolvedTools: undefined });
-                if (previous.resolvedTools) {
-                    const cutoff = Date.now() - day;
-                    state.resolvedTools = previous.resolvedTools.filter(tool => tool.doneAt >= cutoff);
+                if (state.pendingProofs) {
+                    for (const [turn, { at }] of state.pendingProofs) if (!fresh(at)) state.pendingProofs.delete(turn);
                 }
+                if (previous.resolvedTools) state.resolvedTools = previous.resolvedTools.slice();
+                state = expireRequests(state, Date.now() - day);
             } else {
                 const header = await readHeader(handle, size);
                 if (!header) {
@@ -580,9 +724,12 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
                     return;
                 }
                 const main = isMain(header.record, threadId);
-                state = { file, threadId, main, ino: stat.ino, birth: stat.birthtimeMs,
+                state = { file, threadId, main, headerSize: header.offset, ino: stat.ino, birth: stat.birthtimeMs,
                     malformed: header.record?.type !== 'session_meta' };
                 if (main) {
+                    state.editorHeader = sessionClient(header.record.payload) === 'vscode';
+                    // A delayed proof can cause a second pass over the cold scan.
+                    state.coldOffset = initial && !resume ? size : replay ? previous.coldOffset : 0;
                     const offset = await snapshotStart(handle, header.offset, size);
                     state.offset = offset;
                     state.skip = offset !== header.offset;
@@ -594,11 +741,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
                     state.questions = new Map();
                     state.seenCalls = new Set();
                     state.suspected = new Map();
-                    state.interactive = !['exec', 'mcp'].includes(header.record.payload.source);
-                    if (!remoteProject) state.client = sessionClient(header.record.payload);
-                    state.vscode = remoteProject ? header.record.payload.source === 'vscode' : state.client === 'vscode';
-                    state.userControlled = ['vscode', 'cli'].includes(header.record.payload.source) &&
-                        header.record.payload.thread_source !== 'implement_todo';
+                    state.client = client;
                     if (remoteProject) {
                         state.remote = true;
                         state.logOffset = header.offset;
@@ -611,7 +754,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
             if (state.main) {
                 const priorActivity = state.lastActivity;
                 const priorOffset = state.logOffset;
-                await readRecords(handle, state, size, modified, interact, (event, lastMessage, timestamp) => {
+                await readRecords(handle, state, size, modified, verify, (event, lastMessage, timestamp) => {
                     if (!includeLifecycle) {
                         if (event.kind === 'disconnected' || event.kind === 'quota') event.kind = 'failed';
                         if (!['complete', 'failed', 'question'].includes(event.kind)) return;
@@ -621,15 +764,17 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
                     const duplicate = seen.has(key) || observed.has(key);
                     // Undated entries inherit mtime, which can change on every append.
                     observed.set(key, timestamp ? event.updatedAt : Infinity);
-                    if (duplicate || event.updatedAt < started || (event.kind === 'failed' && !includeFailures)) return;
+                    if (!(event.updatedAt >= started) || (event.kind === 'failed' && !includeFailures)) return;
                     // A cold sweep can take seconds. Only fresh, explicitly dated
                     // records can distinguish live work from a restored transcript.
-                    if (initial && !resume) {
+                    if (state.offset <= state.coldOffset) {
                         const at = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
                         if (!Number.isFinite(at) || at <= activated || at > Date.now()) return;
                     }
-                    if (!accepting(state.client, event.updatedAt)) return;
+                    // A late proof rebuilds the cursor. Reconstruct the outage
+                    // before deduplication so its next response still qualifies.
                     if (event.kind === 'disconnected') state.awaitingResponse = true;
+                    if (duplicate) return;
                     if (event.kind === 'complete' && typeof lastMessage === 'string' &&
                         (typeof includeSummary === 'function' ? includeSummary() : includeSummary)) {
                         event.summary = Array.from(lastMessage.trim().slice(0, 200)).slice(0, 100).join('');
@@ -637,19 +782,24 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
                     events.push(event);
                 });
                 if (state.remote && state.logOffset !== priorOffset) state.logModified = stat.mtimeMs;
-                if ((initial && !events.length) || state.lastActivity < started) state.restored = true;
+                if (((initial || state.offset <= state.coldOffset) && !events.length) || state.lastActivity < started) state.restored = true;
                 else if (state.lastActivity !== priorActivity) state.restored = false;
             }
-            state.hash = await fingerprint(handle, size);
+            state.hash = await fingerprint(handle, size, state.turnOffset, state.headerSize);
             state.size = size;
             state.mtime = stat.mtimeMs;
+            state.ctime = stat.ctimeMs;
         } finally {
             await handle.close();
             if (incomplete) cursors.delete(file);
         }
         if (disposed) return;
         cursors.set(file, state);
-        if (state.parsed) lastParsed = Date.now();
+        if (!state.main && !state.malformed) return;
+        if (relevant(state) || events.length) {
+            lastRead = Date.now();
+            if (state.parsed) lastParsed = Date.now();
+        }
         for (const [key, at] of observed) {
             seen.set(key, at);
             if (seen.size > 2048) seen.delete(seen.keys().next().value);
@@ -662,32 +812,30 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
             batch.push(event);
             onEvent(event);
         }
-        for (const [key, interaction] of interactions) {
-            if (disposed) return;
-            interactionsSeen.add(key);
-            if (interactionsSeen.size > 2048) interactionsSeen.delete(interactionsSeen.values().next().value);
-            if (accepting(state.client, interaction.at)) onInteraction(interaction);
-        }
     }
 
     function publish() {
         const cutoff = Date.now() - day;
         const latest = new Map();
-        for (const state of cursors.values()) {
-            if (!sourceEnabled(sources, state.client) || (remoteProject && unreadable.has(state.file))) continue;
-            if (!state.turnId || !state.status || (remoteProject && !remoteProject(state.cwd))) continue;
-            const previous = latest.get(state.threadId);
-            if (!previous || newerTask(state, previous)) latest.set(state.threadId, state);
+        for (const previous of cursors.values()) {
+            if (!previous.main || (remoteProject && unreadable.has(previous.file))) continue;
+            const state = expireRequests(previous, cutoff);
+            if (state !== previous) cursors.set(state.file, state);
+            if (!state.turnId || (remoteProject && !remoteProject(state.cwd))) continue;
+            const current = latest.get(state.threadId);
+            if (!current || newerTask(state, current)) latest.set(state.threadId, state);
         }
         // Cursors are immutable once committed. Comparing references includes
-        // changes outside the UI's recent 20 without serializing every tool.
-        const current = [...latest.values()].filter(state => state.updatedAt >= cutoff ||
-            (state.status === 'running' && state.lastActivity >= cutoff));
+        // overflow delivery checks without serializing every tool.
+        const current = [...latest.values()].filter(state => state.turnVerified &&
+            (state.updatedAt >= cutoff || (state.status === 'running' && state.lastActivity >= cutoff)));
         if (current.length === lastSnapshot?.length && current.every((state, i) => state === lastSnapshot[i])) return;
         lastSnapshot = current;
         const tasks = current.map(state => {
             const task = taskFrom(state);
-            if (state.lastActivity < enabledSince.get(state.client)) task.restored = true;
+            // Keep a local session's last good snapshot visible, but never use
+            // it as live evidence for card probing, stalls or completion groups.
+            if (unreadable.has(state.file)) task.restored = true;
             return task;
         }).sort((a, b) => b.updatedAt - a.updatedAt);
         let recent = 0;
@@ -764,10 +912,15 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
         return files;
     }
 
+    function relevant(state) {
+        return state.malformed || (state.main && (state.turnVerified || (state.editorHeader && !state.turnId)));
+    }
+
     async function scan(changed, initial) {
         if (disposed) return;
         const scanStart = Date.now();
         const batch = [];
+        turnProof?.refresh?.();
         const files = changed ?? await listFiles();
         // A successful change in a different file cannot clear a read failure.
         if (!changed) {
@@ -786,29 +939,41 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
             }
         }
         const errorSeen = sweepFailed || unreadable.size > 0;
-        const recent = [...cursors.values()];
+        retryPending();
+        const recent = [...cursors.values()].filter(relevant);
         const formatFiles = recent.filter(state => state.malformed || (state.main && state.parsed && !state.status)).length;
         const status = errorSeen ? 'error' : !recent.length ? 'waiting' :
             recent.some(state => state.main && state.status) ? 'listening' : formatFiles ? 'format' : 'unverified';
         const health = { status, lastRead, lastParsed, files: recent.length, formatFiles };
-        if (remoteProject) {
-            health.polling = !watcher;
-            if (!sweepFailed && unreadable.size) health.partial = true;
+        if (remoteProject) health.polling = !watcher;
+        const unavailable = [];
+        if (!sweepFailed && unreadable.size) {
+            if (remoteProject || recent.some(state => state.main && state.status && !unreadable.has(state.file))) {
+                health.partial = true;
+            }
+            if (!remoteProject) {
+                for (const file of unreadable) {
+                    const prior = cursors.get(file);
+                    unavailable.push({ threadId: path.basename(file).match(filename)?.[1], cwd: prior?.cwd || '' });
+                }
+            }
         }
-        const fingerprint = JSON.stringify(health);
+        const unavailableKey = JSON.stringify(unavailable);
+        if (unavailableKey !== lastUnavailable) {
+            lastUnavailable = unavailableKey;
+            lastSnapshot = undefined;
+        }
+        const fingerprint = JSON.stringify([health, unavailableKey]);
         if (!disposed && previousHealth !== fingerprint) {
             previousHealth = fingerprint;
-            onHealth(health);
+            onHealth(health, unavailable);
         }
         publish();
         // Only a complete scan advances the takeover boundary. Keep a short
         // overlap for records flushed just after we examined their file.
         if (!changed && !errorSeen) since = Math.max(started, scanStart - 2000);
         uncommitted.clear();
-        if (!disposed && onEvents) {
-            const accepted = batch.filter(event => accepting(event.client, event.updatedAt));
-            onEvents(accepted.sort((a, b) => a.updatedAt - b.updatedAt));
-        }
+        if (!disposed && onEvents) onEvents(batch.sort((a, b) => a.updatedAt - b.updatedAt));
     }
 
     function refresh(changed, initial = false) {
@@ -849,15 +1014,9 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
     timer.unref();
     return {
         ready: refresh(undefined, true),
-        setSources(next) {
-            for (const client of ['vscode', 'desktop', 'cli']) {
-                if (!sourceEnabled(sources, client) && sourceEnabled(next, client)) enabledSince.set(client, Date.now());
-            }
-            sources = next;
-            publish();
-        },
         checkpoint(pending) {
-            let boundary = since;
+            // Another window may take over before the editor log flushes.
+            let boundary = Math.min(since, awaitingSince);
             const scheduled = new Set(uncommitted);
             for (const event of pending) {
                 if (!event.updatedAt) continue;
@@ -874,6 +1033,7 @@ function createMonitor({ sessionsDir, resume, remoteProject, sources, onEvent = 
         dispose() {
             disposed = true;
             clearTimeout(pending);
+            clearTimeout(retryTimer);
             clearInterval(timer);
             if (waitingForRoot) fs.unwatchFile(root, rootCreated);
             watcher?.close();

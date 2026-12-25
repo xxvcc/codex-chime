@@ -2,10 +2,10 @@ const vscode = acquireVsCodeApi();
 const byId = id => document.getElementById(id);
 const send = (type, args = {}) => vscode.postMessage({ type, ...args });
 const events = {
-    complete: { group: 'rows', hook: 'notify', symbol: '✓' },
-    approval: { group: 'rows', hook: 'PermissionRequest', symbol: '◇' },
-    question: { group: 'rows', hook: 'PreToolUse', symbol: '?' },
-    failed: { group: 'rows', label: 'taskFailed', symbol: '!' },
+    complete: { group: 'rows', hook: 'notify', symbol: '✓', icon: 'M5 12.4l4.7 4.7L19.6 6.8' },
+    approval: { group: 'rows', hook: 'PermissionRequest', symbol: '◇', icon: 'M12 3l9 9-9 9-9-9z' },
+    question: { group: 'rows', hook: 'PreToolUse', symbol: '?', icon: 'M7.7 8a4.3 4.3 0 0 1 8.6.2c0 3.9-4.3 3.9-4.3 7.1M12 19.7v.1' },
+    failed: { group: 'rows', label: 'taskFailed', symbol: '!', icon: 'M12 4.8v9.6M12 19v.1' },
     allDone: { group: 'rows', symbol: '✓✓' },
     stalled: { group: 'exceptions', symbol: '…' },
     timeout: { group: 'exceptions', symbol: '◷' },
@@ -21,20 +21,9 @@ const themes = {
     glass: ['glass', 'glass-pair']
 };
 const text = {
-    more: ['更多', 'More'],
-    presentation: ['演示模式', 'Presentation mode'],
-    presentationHint: ['暂停提醒，隐藏悬浮窗和会话详情。退出后恢复原有设置。', 'Pause alerts and hide the floating panel and conversation details until you exit.'],
-    presentationDuration: ['演示时长', 'Duration'],
-    manualExit: ['手动退出', 'Until I exit'],
-    startPresentation: ['开启演示模式', 'Start presentation mode'],
-    presenting: ['演示模式中', 'Presentation mode on'],
-    presentationEnd: ['将于 {time} 自动退出', 'Ends automatically at {time}'],
-    exitPresentation: ['退出演示模式', 'Exit presentation mode'],
-    color: ['项目颜色', 'Project color'],
     sourceEditor: ['会话标签', 'Editor tab'],
     sourceSidebar: ['侧边栏', 'Sidebar'],
-    sourceManual: ['手动绑定', 'Manual binding'],
-    sourceAmbiguous: ['窗口待确认', 'Check window'],
+    sourceManual: ['手动指定', 'Manually assigned'],
     awaySeconds: ['离开后提醒', 'Alert after leaving'],
     awayHint: ['查看会话时暂缓审批和提问提醒。离开后仍有待办才提醒一次，5 分钟后失效。', 'Hold approvals and questions while you view a conversation. Alert once after leaving if still pending. Expires after 5 minutes.'],
     completionPolicy: ['完成提醒方式', 'Completion alerts'],
@@ -47,68 +36,38 @@ const text = {
     approvalDelay: ['审批复核延迟', 'Approval recheck delay'],
     approvalDelayHint: ['审批请求可能自动处理。稍后复核，已处理就跳过提醒。', 'Allow time for automatic review. Skip alerts for resolved requests.'],
     idleMinutes: ['长时间无新记录', 'No recent activity'],
-    idleHint: ['超过设定时间，在任务中心标记需要查看的会话。在声音设置中开启“任务疑似卡住”可同时收到提醒。', 'Flag inactive conversations for review. Turn on “Possibly stalled” in Sounds to receive an alert too.'],
+    idleHint: ['在声音设置中开启“任务疑似卡住”后，运行中的会话超过这段时间没有新记录时提醒一次。', 'Enable “Possibly stalled” in Sounds to receive one alert when a running conversation has no new activity for this long.'],
     speakTitle: ['同时朗读会话名称', 'Include conversation titles in speech'],
     cardScreen: ['卡片显示位置', 'Display cards on'],
     primary: ['主屏幕', 'Primary monitor'],
     sourceScreen: ['来源窗口所在屏幕', 'Source window monitor'],
-    nextTask: ['下一条待处理', 'Next pending'],
-    backTask: ['返回上一会话', 'Go back'],
-    searchTasks: ['搜索项目、会话或主机', 'Search projects, conversations or hosts'],
-    hostFilter: ['按主机筛选', 'Filter by host'],
-    allHosts: ['全部主机', 'All hosts'],
-    localHost: ['本机', 'Local'],
-    liveFilter: ['筛选实时任务', 'Filter live tasks'],
-    groupTasks: ['按项目分组', 'Group by project'],
-    visible: ['全部任务', 'All tasks'],
-    hidden: ['已收起', 'Dismissed'],
-    noMatch: ['没有符合条件的会话', 'No matching conversations'],
-    stale: ['状态待确认', 'Check status'],
     offline: ['主机离线', 'Host offline'],
     reviewing: ['审批复核中', 'Checking approval'],
-    suspected: ['疑似待审批', 'Possible approval'],
-    suspectedHint: ['会话日志显示可能需要审批，请打开 Codex 核对。此状态仅在界面提示。', 'Session activity suggests a possible approval. Open Codex to check. This indicator is visual only.'],
-    suspectedSource: ['日志推断 · 仅界面提示', 'Session logs · visual only'],
-    upgradeSuspected: ['当前兼容模式不支持疑似审批检测', 'Possible approvals unavailable in this compatibility mode'],
-    longCommand: ['等待命令结束', 'Awaiting command result'],
-    activityAgo: ['距上次活动', 'Since last activity'],
-    remaining: ['题待答', 'unanswered'],
-    waitTime: ['已等待', 'Waiting'],
-    taskMenu: ['会话操作', 'Conversation actions'],
-    pin: ['置顶会话', 'Pin'],
-    unpin: ['取消置顶', 'Unpin'],
-    dismiss: ['本轮收起', 'Dismiss this turn'],
-    restore: ['恢复显示', 'Restore'],
-    rename: ['设置会话别名', 'Set local alias'],
-    bind: ['绑定项目窗口', 'Bind to a window'],
-    unbind: ['解除绑定', 'Remove binding'],
-    muteTurn: ['本轮完成时静音', 'Mute completion this turn'],
-    mute30: ['完成提醒静音 30 分钟', 'Mute completions for 30 min'],
-    unmute: ['恢复会话完成提醒', 'Resume completion alerts'],
-    sessionMuted: ['会话完成提醒已静音', 'Completion alerts muted'],
     monitorWaiting: ['等待会话日志', 'Waiting for logs'],
-    monitorUnverified: ['等待识别事件', 'Waiting for events'],
+    monitorUnverified: ['未匹配到 VS Code 提交记录', 'No matching VS Code submission'],
     monitorFormat: ['日志格式可能有变化', 'Check log format'],
     monitorFiles: ['日志文件', 'Log files'],
     formatFiles: ['部分日志暂未识别', 'Unrecognized log files'],
     invalidProjects: ['已跳过路径无效的项目，请检查 settings.json', 'Skipped projects with invalid paths. Check settings.json'],
     monitorRead: ['最近读取', 'Last read'],
     monitorParsed: ['最近识别', 'Last parsed'],
-    replay: ['模拟事件回放', 'Simulate an event'],
-    scenario: ['模拟场景', 'Scenario'],
-    runReplay: ['检查规则', 'Check rules'],
-    replayHint: ['用模拟事件检查提醒规则，实际测试声音请使用下方的完整测试。', 'Check your rules with a simulated event. Use the full channel test below to hear an alert.'],
     deferred: ['等待离开会话', 'Held until you leave'],
     nav: ['功能', 'Sections'],
     sounds: ['声音设置', 'Sounds'],
     rules: ['智能提醒', 'Rules'],
-    history: ['任务中心', 'Tasks'],
+    history: ['提醒记录', 'Alert history'],
     check: ['接入检查', 'Setup'],
-    master: ['启用全部提醒', 'Enable alerts'],
-    mute: ['临时静音', 'Snooze'],
+    master: ['启用提醒', 'Enable alerts'],
+    masterHint: ['控制所有项目的任务提醒。关闭后需手动开启。', 'Control alerts for all projects. Turn them back on manually.'],
+    masterSaving: ['正在保存提醒设置…', 'Saving alert settings…'],
+    masterUnknown: ['提醒状态未知', 'Alert status unknown'],
+    mute: ['暂停提醒', 'Pause alerts'],
+    pauseMinutes: ['暂停 {value} 分钟', 'Pause for {value} min'],
+    pauseHour: ['暂停 1 小时', 'Pause for 1 hour'],
+    resumeAlerts: ['恢复提醒', 'Resume alerts'],
     resume: ['立即恢复', 'Resume now'],
-    muted: ['静音中', 'Snoozed'],
-    until: ['静音至', 'Snoozed until'],
+    muted: ['已暂停', 'Paused'],
+    until: ['暂停至', 'Paused until'],
     on: ['提醒已开启', 'Alerts on'],
     off: ['提醒已关闭', 'Alerts off'],
     setup: ['请检查接入', 'Check setup'],
@@ -124,8 +83,8 @@ const text = {
     spokenName: ['语音朗读名', 'Spoken name'],
     testName: ['试听项目名', 'Test name'],
     projectMute: ['暂停 30 分钟', 'Pause for 30 min'],
-    projectMuteHint: ['暂停此项目的完成提醒', 'Pause completion alerts for this project'],
-    projectMuted: ['此项目的完成提醒已暂停至', 'Completion alerts paused until'],
+    projectMuteHint: ['暂停此项目的完成提醒，以及无法定位到具体会话的审批提醒', 'Pause completion alerts and approvals that cannot be linked to a conversation in this project'],
+    projectMuted: ['此项目的完成提醒和无法定位到具体会话的审批提醒已暂停至', 'Completion alerts and approvals without a matching conversation are paused until'],
     cardLabel: ['卡片', 'Card'],
     voiceLabel: ['语音', 'Voice'],
     soundLabel: ['铃声', 'Sound'],
@@ -150,9 +109,17 @@ const text = {
     exceptionAlerts: ['异常提醒', 'Issues and recovery'],
     otherAlerts: ['其他提醒', 'Other alerts'],
     groupCount: ['已开启 {active} / {total}', '{active} of {total} on'],
-    eventChannels: ['语音与卡片', 'Voice & card'],
-    useGlobal: ['跟随全局', 'Use global'],
-    channelOn: ['开启', 'On'],
+    ring: ['铃声提醒', 'Chime'],
+    eventOff: ['已关闭', 'Off'],
+    onlyChannel: ['仅{value}', '{value} only'],
+    noChannels: ['请选择提醒方式', 'Select an alert method'],
+    inheritedTimeout: ['沿用审批和提问设置', 'Uses approval and question settings'],
+    timeoutOptions: ['下方显示并试听等待回复的设置。修改后，审批和提问超时将统一使用这里的设置。', 'The controls below preview question alerts. Editing them applies the same timeout settings to approvals and questions.'],
+    voiceInfo: ['默认朗读项目名称和任务状态', 'Reads the project name and task status by default'],
+    summaryVoiceInfo: ['朗读任务汇总', 'Reads the task summary'],
+    desktopInfo: ['在桌面显示{event}卡片', 'Shows a desktop card for “{event}”'],
+    completeInfo: ['在桌面显示任务完成卡片', 'Shows a task completion card on the desktop'],
+    summaryCardInfo: ['在桌面显示任务汇总卡片', 'Shows a task summary card on the desktop'],
     taskFailed: ['任务失败', 'Task failed'],
     allDone: ['全部任务完成', 'All tasks done'],
     allDoneHint: ['与日志监听同时开启时，逐轮提醒并用汇总替代最后一次完成提醒，暂时停用项目收尾和跨项目汇总。', 'With log monitoring on, alert each turn and summarize the final results in place of the last completion alert. Project and cross-project grouping pause.'],
@@ -191,7 +158,7 @@ const text = {
     setupApproval: ['接入审批提醒 →', 'Set up approval alerts →'],
     question: ['等待回复', 'Question'],
     voice: ['语音播报', 'Voice alerts'],
-    voiceHint: ['用 Windows 本机语音朗读项目提醒。', 'Read alerts aloud with an installed Windows voice.'],
+    voiceHint: ['未单独设置语音的事件沿用此开关。使用 Windows 本机语音。', 'Events without a voice preference use this setting. Uses an installed Windows voice.'],
     voiceOptions: ['音色、语速和播报文案', 'Voice, speed and phrases'],
     voiceName: ['朗读声音', 'Voice'],
     voiceDefault: ['跟随界面语言', 'Match interface language'],
@@ -210,6 +177,7 @@ const text = {
     showSummary: ['完成卡片显示回复摘要', 'Show a summary on completion cards'],
     summaryHint: ['摘要可能包含项目内容，屏幕共享时其他人也能看到。', 'Summaries may reveal project details during screen sharing.'],
     preview: ['试听', 'Play'],
+    stopPreview: ['停止', 'Stop'],
     single: ['单音', 'Single'],
     pair: ['双音', 'Double'],
     choose: ['选择 WAV 文件…', 'Choose WAV file…'],
@@ -218,13 +186,8 @@ const text = {
     globalHint: ['添加项目后可单独设置显示名、朗读名和声音。其余项目使用全局默认设置。', 'Add a project to customize its display name, spoken name and sounds. Other projects use global defaults.'],
     projectHint: ['设置仅应用于所选项目及其子目录。嵌套项目优先使用自己的设置。“全部任务完成”可在全局默认中设置。', 'Settings apply to this folder and its subfolders. Nested projects use their own settings. Set “All tasks done” under Global defaults.'],
     wav: ['支持 3 秒以内的 16 位 PCM WAV 文件。更改自动保存。', 'Choose a 16-bit PCM WAV up to 3 seconds long. Changes save automatically.'],
-    alertSources: ['提醒来源', 'Alert sources'],
     clientVscode: ['VS Code 本地', 'Local VS Code'],
     clientRemote: ['Remote-SSH', 'Remote-SSH'],
-    clientDesktop: ['Codex 桌面版', 'Codex Desktop'],
-    clientCli: ['Codex CLI', 'Codex CLI'],
-    sourcesHint: ['关闭来源后，叮咚会隐藏该来源的任务并停止提醒。跨端续聊按最初创建会话的客户端归类。', 'Turning a source off hides its tasks and stops its alerts. Sessions are grouped by the client that created them.'],
-    remoteSourceOff: ['远程提醒已关闭，可在「智能提醒」的「提醒来源」中开启 Remote-SSH。', 'Remote alerts are off. Enable Remote-SSH under Rules → Alert sources.'],
     allProjects: ['所有项目的提醒规则', 'Rules for all projects'],
     mode: ['提醒模式', 'Alert mode'],
     normalMode: ['标准', 'Normal'],
@@ -257,43 +220,29 @@ const text = {
     timeoutDisabled: ['请在“声音设置 → 异常提醒”中开启“等待超时”。', 'Turn on “Wait timeout” in Sounds → Issues and recovery.'],
     noRepeat: ['关闭', 'Off'],
     desktop: ['桌面通知', 'Desktop alerts'],
-    desktopHint: ['从卡片返回会话。提问和审批可选择 5 分钟后再提醒。', 'Open a conversation from a card or snooze a question or approval for 5 minutes.'],
+    desktopHint: ['未单独设置桌面通知的事件沿用此开关。可从卡片返回会话，提问和审批可稍后再提醒。', 'Events without a desktop preference use this setting. Open a conversation from a card or snooze a question or approval for 5 minutes.'],
     flash: ['任务栏闪烁', 'Flash the taskbar'],
     flashHint: ['收到提醒时，闪烁对应项目窗口的任务栏图标。', 'Flash the matching project window on the Windows taskbar when an alert arrives.'],
     flashLabel: ['任务栏', 'Taskbar'],
-    live: ['实时任务', 'Live tasks'],
-    floating: ['桌面悬浮窗', 'Floating panel'],
-    noLive: ['暂无实时任务', 'No live tasks yet'],
-    running: ['运行中', 'Running'],
-    completed: ['已完成', 'Completed'],
-    failed: ['失败', 'Failed'],
     cancelled: ['已取消', 'Cancelled'],
-    recent: ['提醒记录', 'Alerts'],
-    tasksFilter: ['按任务状态筛选', 'Filter by task status'],
-    allTasks: ['全部提醒', 'All alerts'],
+    recent: ['最近提醒', 'Recent alerts'],
     waiting: ['待处理', 'Pending'],
-    unread: ['未读', 'Unread'],
-    autoRead: ['智能已读', 'Auto-read'],
-    autoReadHint: ['查看会话、回复或在此浏览提醒时自动标为已读，待处理事项继续保留。', 'Mark alerts as read when you view a conversation, reply or read an alert here. Pending tasks stay open.'],
-    read: ['标为已读', 'Mark read'],
-    seen: ['已读', 'Read'],
-    readAll: ['全部已读', 'Mark all read'],
+    today: ['今天', 'Today'],
+    deliveryDetails: ['投递详情', 'Delivery details'],
+    wasMuted: ['已暂停', 'Paused'],
     openEntry: ['打开会话', 'Open conversation'],
     openFailed: ['无法打开会话。请确认 Codex 扩展已启用且会话仍可用。', 'Could not open the conversation. Check that Codex is enabled and the conversation is available.'],
-    logTitle: ['诊断记录', 'Diagnostic log'],
     merged: ['已合并', 'Grouped'],
     expired: ['已过期', 'Expired'],
     resolved: ['已处理', 'Resolved'],
     invalid: ['事件无效', 'Invalid event'],
     quiet: ['免打扰', 'Quiet mode'],
-    noTasks: ['暂无符合条件的提醒', 'No matching alerts'],
     clear: ['清空记录', 'Clear history'],
-    all: ['全部事件', 'Total'],
-    lastAlert: ['最近一次提醒结果', 'Latest alert outcome'],
+    all: ['全部提醒', 'All alerts'],
     played: ['已送达', 'Delivered'],
     skipped: ['未送达', 'Undelivered'],
     processing: ['已排队', 'Queued'],
-    filter: ['按播放结果筛选', 'Filter by result'],
+    filter: ['按投递结果筛选', 'Filter by delivery result'],
     child: ['子任务静音', 'Subagent'],
     unknown: ['来源未确认', 'Unknown source'],
     disabled: ['提醒已关闭', 'Alerts off'],
@@ -308,9 +257,12 @@ const text = {
     empty: ['暂无符合条件的提醒记录', 'No matching alerts yet'],
     privacy: ['最近 100 条记录保存在本机。', 'The last 100 entries stay on this device.'],
     connection: ['Codex 接入', 'Codex integration'],
-    localConnection: ['本机 Codex 接入', 'Local Codex integration'],
     remoteMonitor: ['远程监听', 'Remote monitoring'],
+    remoteMonitoringHint: ['在所有受信任的 Linux Remote-SSH 工作区中读取远端 Codex 会话日志。', 'Read remote Codex session logs in all trusted Linux workspaces connected through Remote-SSH.'],
+    enableLogMonitor: ['请先开启「自动监听会话日志」才能使用远程监听。', 'Turn on “Monitor session logs” to use remote monitoring.'],
+    enableRemoteMonitor: ['在下方「Codex 接入」中开启「远程监听」即可监听此主机。', 'Turn on “Remote monitoring” under Codex integration below to monitor this host.'],
     partialMonitor: ['部分日志暂时无法读取，其余会话仍在监听。', 'Some logs are unavailable. Other sessions are still monitored.'],
+    partialListening: ['部分会话监听中', 'Partially listening'],
     lastOversize: ['上次跳过超大审批消息', 'Last oversized approval message skipped'],
     remoteEmbedded: ['内置监听', 'Built-in monitor'],
     remoteLegacy: ['兼容模式 · Codex Chime Remote', 'Compatibility mode · Codex Chime Remote'],
@@ -326,6 +278,7 @@ const text = {
     reloadHint: ['请先保存工作。其他已打开的窗口可能仍在使用旧配置，可分别重载。', 'Save your work first. Other open windows may still be using the previous settings. Reload them individually.'],
     reloadWindow: ['重载当前窗口', 'Reload this window'],
     lastHook: ['最近收到审批事件', 'Last approval event'],
+    lastTrust: ['上次成功核对', 'Last successful check'],
     remoteUpgrade: ['当前兼容模式下，请在远端管理信任。', 'Manage trust on the host while using this compatibility mode.'],
     addRemoteHook: ['接入远端审批提醒', 'Add remote approval hook'],
     repairRemoteHook: ['检查并修复远端审批接入', 'Check and repair remote approval hook'],
@@ -344,7 +297,7 @@ const text = {
     remoteBootstrap: ['内置监听启动失败。请检查远端终端能否启动，以及临时目录是否可写。', 'The built-in monitor could not start. Check the remote terminal and write access to temporary storage.'],
     remoteTimeout: ['连接远程监听超时。请检查 SSH 连接后重新检测。', 'The remote monitor timed out. Check the SSH connection and try again.'],
     incompatible: ['版本不兼容', 'Incompatible versions'],
-    incompatibleHint: ['请更新本机 Codex Chime，重载 SSH 窗口后重新检测。', 'Update Codex Chime locally, reload the SSH window and try again.'],
+    incompatibleHint: ['请更新本机 Codex Chime，重载 SSH 窗口后重新检测。若使用独立采集器，请确认其支持逐轮核验 VS Code 来源，或恢复内置监听。', 'Update Codex Chime locally, reload the SSH window and try again. If you use a separate collector, check that it verifies each VS Code turn or restore the built-in monitor.'],
     unsupported: ['仅支持 Linux Remote-SSH', 'Requires Linux over Remote-SSH'],
     noWorkspace: ['请在远端打开项目文件夹。', 'Open a project folder on the remote host.'],
     permission: ['请检查远端用户读取 Codex 会话目录的权限。', 'Check that the remote user can read the Codex sessions directory.'],
@@ -360,7 +313,7 @@ const text = {
     remoteOffline: ['请确认 VS Code 已连接到该主机，再检测远程监听。', 'Check that VS Code is connected to this host, then retry the remote monitor.'],
     reconnecting: ['正在自动重连', 'Reconnecting automatically'],
     monitor: ['自动监听会话日志', 'Monitor session logs'],
-    monitorHint: ['在本机和已连接的 Linux SSH 主机上读取会话日志，识别任务进度、提问和异常。疑似待审批只在界面提示。', 'Read session logs on Windows and connected Linux SSH hosts for progress, questions and errors. Possible approvals are shown silently.'],
+    monitorHint: ['识别 VS Code 中的 Codex 任务、提问和异常。关闭后会同时停止本机和远程日志监听。', 'Detect Codex tasks, questions and errors in VS Code. Turning this off stops both local and remote log monitoring.'],
     starting: ['启动中', 'Starting'],
     listening: ['监听中', 'Listening'],
     monitorOff: ['监听已关闭', 'Monitor off'],
@@ -431,25 +384,28 @@ let testStatus;
 let testOutput = 'testResult';
 let projectPath = '';
 const pendingEdits = new Map();
+const pendingEvents = new Map();
+let eventRequest = 0;
+let masterRequest = 0;
+let pendingMaster;
 let pendingTest;
+let activeTest;
+let testRequest = 0;
 let entries = [];
-let filter = 'all';
-let taskFilter = 'all';
 let activePreview;
-let taskTimer;
+let previewRequest = 0;
 let lastHistory;
-let openResult = 'openResult';
 const t = key => text[key][language === 'en' ? 1 : 0];
 const eventName = kind => t(events[kind]?.label || kind);
 const modes = ['normal', 'office', 'meeting', 'focus', 'silent'];
 const templates = ['voiceComplete', 'voiceApproval', 'voiceQuestion'];
 const switches = ['desktop', 'focusQuiet', 'voice', 'focusWait', 'followDnd', 'mergeComplete', 'showSummary', 'keepWaiting',
-    'monitor', 'flash', 'floating', 'autoRead', 'speakTitle'];
+    'monitor', 'flash', 'speakTitle'];
 const timings = { repeatSeconds: [30, 60, 120, 300], approvalDelay: [1, 2, 3], awaySeconds: [15, 30, 60], idleMinutes: [3, 5, 10, 15, 30] };
-const clientNames = { vscode: 'clientVscode', remote: 'clientRemote', desktop: 'clientDesktop', cli: 'clientCli' };
-const sources = {
+const clientNames = { vscode: 'clientVscode', remote: 'clientRemote' };
+const projectSources = {
     workspace: 'sourceWorkspace', multi: 'sourceMulti', session: 'sourceSession', editor: 'sourceEditor',
-    sidebar: 'sourceSidebar', ambiguous: 'sourceAmbiguous', manual: 'sourceManual'
+    sidebar: 'sourceSidebar', manual: 'sourceManual' // Older history records can still carry this source.
 };
 const clock = at => new Date(at).toLocaleTimeString(document.documentElement.lang,
     { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -470,11 +426,13 @@ function localize(locale) {
     byId('language').value = language;
     for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
     for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
-    byId('more').title = t('more');
+    byId('enabled').closest('label').title = t('masterHint');
     const minute = value => value + (language === 'en' ? ' min' : ' 分钟');
-    const durations = [15, 30, 60].map(value => [String(value), minute(value)]);
-    setOptions(byId('mute'), [['', t('mute')], ...durations, ['0', t('resume')]], '');
-    setOptions(byId('presentationMinutes'), [['0', t('manualExit')], ...durations], '0');
+    const pause = byId('mute');
+    setOptions(pause, [['', t('mute')], ['15', t('pauseMinutes').replace('{value}', '15')],
+        ['30', t('pauseMinutes').replace('{value}', '30')], ['60', t('pauseHour')], ['0', t('resumeAlerts')]], '');
+    pause.options[0].disabled = true;
+    pause.options[0].hidden = true;
     const seconds = value => value >= 60 ? minute(value / 60) : value + ' ' + t('seconds');
     for (const [field, values] of Object.entries(timings)) {
         const format = field === 'idleMinutes' ? minute : seconds;
@@ -485,23 +443,20 @@ function localize(locale) {
     setOptions(byId('completionPolicy'), [['immediate', t('immediate')], ...grouping], 'immediate');
     setOptions(byId('cardTheme'), ['dark', 'light', 'system'].map(key => [key, t(key)]), 'dark');
     setOptions(byId('cardScreen'), [['primary', t('primary')], ['source', t('sourceScreen')]], 'primary');
-    const choices = ['complete', 'question', 'approval', 'pending', 'duplicate', 'failed'];
-    setOptions(byId('scenario'), choices.map(key => [key, eventName(key)]), byId('scenario').value || 'complete');
-    const filters = ['visible', 'waiting', 'suspected', 'running', 'hidden'];
-    setOptions(byId('liveFilter'), filters.map(key => [key, t(key)]), byId('liveFilter').value || 'visible');
-    byId('searchTasks').placeholder = t('searchTasks');
-    byId('readOption').title = t('autoReadHint');
     for (const kind of Object.keys(events)) {
         const row = byId(kind);
         const title = eventName(kind);
-        row.querySelector('h2').textContent = title;
+        row.querySelector('.eventExpand').textContent = title;
         row.querySelector('.sound select').setAttribute('aria-label', title + ' · ' + t('soundLabel'));
         row.querySelector('[type=range]').setAttribute('aria-label', title + ' · ' + t('volume'));
-        row.querySelector('.toggle input').setAttribute('aria-label', title + ' · ' + t('alert'));
-        row.querySelector('.play').setAttribute('aria-label', t('preview') + ' · ' + title);
-        row.querySelector('.channelOptions').setAttribute('aria-label', title + ' · ' + t('eventChannels'));
-        for (const select of row.querySelectorAll('[data-field]')) {
-            select.setAttribute('aria-label', title + ' · ' + t(select.dataset.field));
+        showPreview(kind, activePreview === kind);
+        row.querySelector('.voiceInfo').textContent = t(kind === 'allDone' ? 'summaryVoiceInfo' : 'voiceInfo');
+        const card = kind === 'allDone' ? 'summaryCardInfo' : kind === 'complete' ? 'completeInfo' : 'desktopInfo';
+        row.querySelector('.desktopInfo').textContent = t(card).replace('{event}', title);
+        row.querySelector('.eventHeader .toggle').title = title + ' · ' + t('alert');
+        for (const input of row.querySelectorAll('[data-field]')) {
+            const field = input.dataset.field;
+            input.setAttribute('aria-label', title + ' · ' + t(field === 'enabled' ? 'alert' : field));
         }
     }
     for (const field of templates) {
@@ -529,62 +484,109 @@ function previewNames() {
 for (const field of ['displayName', 'spokenName']) {
     const input = byId(field);
     input.oninput = previewNames;
-    input.onchange = () => {
+    onScopedEdit(input, scope => {
         const value = input.value.replace(/[\x00-\x1f]/g, '').trim();
         pendingEdits.set(field, value);
-        send('project', { scope: projectPath, field, value });
-    };
+        send('project', { scope, field, value });
+    });
 }
 
 // A refresh from another window can reset the scope mid-drag or while a menu is open.
 function onScopedEdit(control, action) {
     let startedIn;
     const capture = () => { startedIn = projectPath; };
-    control.onpointerdown = capture;
+    // Clicking the text of a label activates its checkbox without a pointerdown on the input.
+    (control.closest('label') || control).addEventListener('pointerdown', capture);
     control.onkeydown = capture;
     control.addEventListener(control.tagName === 'BUTTON' ? 'click' : 'change', () => {
         const scope = startedIn ?? projectPath;
         startedIn = undefined;
+        if (scope !== projectPath) return send('ready');
         action(scope);
     });
 }
 
-function createRow(kind, { group, symbol }) {
+function showPreview(kind, playing) {
+    const button = byId(kind).querySelector('.play');
+    const label = t(playing ? 'stopPreview' : 'preview');
+    button.classList.toggle('playing', playing);
+    button.querySelector('span').textContent = label;
+    button.setAttribute('aria-label', label + ' · ' + eventName(kind));
+}
+
+function stopPreview() {
+    if (!activePreview) return;
+    showPreview(activePreview, false);
+    activePreview = undefined;
+    send('stopPreview');
+}
+
+function createRow(kind, { group, symbol, icon }) {
     const row = byId('eventRow').content.firstElementChild.cloneNode(true);
     row.id = kind;
-    row.querySelector('.glyph').textContent = symbol;
-    const sendEdit = (scope, field, value) => send('event', { scope, kind, field, value });
+    if (icon) row.querySelector('.glyph path').setAttribute('d', icon);
+    else row.querySelector('.glyph').textContent = symbol;
+    const sendEdit = (scope, field, value) => {
+        const request = ++eventRequest;
+        pendingEvents.set(kind, { scope, request });
+        send('event', { scope, kind, field, value, request });
+    };
     const sound = row.querySelector('.sound select');
     const volume = row.querySelector('[type=range]');
-    const enabled = row.querySelector('.toggle input');
+    const enabled = row.querySelector('[data-field=enabled]');
     const play = row.querySelector('.play');
-    const options = row.querySelector('.channelOptions');
+    const options = row.querySelector('.eventExpand');
+    const summary = row.querySelector('.eventSummary');
     const channels = row.querySelector('.eventChannels');
     const hint = row.querySelector('.eventHint');
     hint.id = kind + 'Hint';
-    enabled.setAttribute('aria-describedby', hint.id);
+    summary.id = kind + 'Summary';
+    options.id = kind + 'Expand';
+    options.setAttribute('aria-describedby', summary.id);
+    enabled.setAttribute('aria-describedby', summary.id + ' ' + hint.id);
     channels.id = kind + 'Channels';
+    channels.setAttribute('aria-labelledby', options.id);
     options.setAttribute('aria-controls', channels.id);
     options.onclick = () => {
         channels.hidden = !channels.hidden;
         options.setAttribute('aria-expanded', String(!channels.hidden));
+        if (channels.hidden && activePreview === kind) stopPreview();
     };
-    for (const select of channels.querySelectorAll('select')) {
-        onScopedEdit(select, scope => sendEdit(scope, select.dataset.field, select.value === '' ? null : select.value === 'on'));
+    for (const input of row.querySelectorAll('[data-field]')) {
+        onScopedEdit(input, scope => {
+            const value = input.checked;
+            // Turning off the last channel pauses the event and keeps that channel for next time.
+            if (input !== enabled && !value && !channels.querySelector('input:checked')) {
+                input.checked = true;
+                enabled.checked = false;
+            }
+            updateChannels(row);
+            if (input === enabled && value && row.classList.contains('needsChannel') && channels.hidden) options.click();
+            sendEdit(scope, input.dataset.field, value);
+        });
     }
-    onScopedEdit(sound, scope => sendEdit(scope, 'sound', sound.value));
-    onScopedEdit(enabled, scope => sendEdit(scope, 'enabled', enabled.checked));
+    onScopedEdit(sound, scope => {
+        if (activePreview === kind) stopPreview();
+        sendEdit(scope, 'sound', sound.value);
+    });
     volume.oninput = () => { row.querySelector('output').textContent = volume.value + '%'; };
     onScopedEdit(volume, scope => sendEdit(scope, 'volume', Number(volume.value)));
-    play.onclick = () => {
-        if (activePreview) return;
+    onScopedEdit(play, scope => {
+        const stopping = activePreview === kind;
+        stopPreview();
+        if (stopping) return;
         activePreview = kind;
-        play.classList.add('playing');
-        send('preview', { kind });
-    };
+        showPreview(kind, true);
+        send('preview', { kind, scope, request: ++previewRequest });
+    });
     byId(group).append(row);
 }
 for (const [kind, event] of Object.entries(events)) createRow(kind, event);
+for (const group of document.querySelectorAll('.eventGroup')) {
+    group.addEventListener('toggle', () => {
+        if (!group.open && activePreview && group.contains(byId(activePreview))) stopPreview();
+    });
+}
 
 function eventHint(kind, settings, enabled) {
     if (kind === 'allDone' || kind === 'recovered') return t(kind + 'Hint');
@@ -594,15 +596,43 @@ function eventHint(kind, settings, enabled) {
     return t(kind + 'Active').replace('{value}', duration);
 }
 
-function updateChannels(row, rule, settings) {
-    const button = row.querySelector('.channelOptions');
-    button.classList.toggle('customized', rule.voice != null || rule.desktop != null);
-    for (const select of row.querySelectorAll('[data-field]')) {
-        const field = select.dataset.field;
-        const inherited = t('useGlobal') + ' · ' + t(settings[field] ? 'channelOn' : 'channelOff');
-        const selected = rule[field] == null ? '' : rule[field] ? 'on' : 'off';
-        setOptions(select, [['', inherited], ['on', t('channelOn')], ['off', t('channelOff')]], selected);
+function updateChannels(row) {
+    const enabled = row.querySelector('[data-field=enabled]').checked;
+    row.classList.toggle('inactive', !enabled);
+    const labels = [];
+    for (const input of row.querySelectorAll('.eventChannels [data-field]')) {
+        input.disabled = !enabled;
+        if (input.checked) labels.push(t(input.dataset.field === 'ring' ? 'soundLabel' : input.dataset.field));
     }
+    const muted = !enabled || !row.querySelector('[data-field=ring]').checked;
+    if (muted && activePreview === row.id) stopPreview();
+    for (const control of row.querySelectorAll('.sound select, .sound input, .play')) control.disabled = muted;
+    if (row.dataset.flash) labels.push(t('flash'));
+    row.classList.toggle('needsChannel', enabled && !labels.length && !row.dataset.inherited);
+    let summary = labels.join(' · ') || t('noChannels');
+    if (labels.length === 1) summary = t('onlyChannel').replace('{value}', labels[0]);
+    if (row.dataset.inherited) summary = t('inheritedTimeout');
+    if (!enabled) summary = t('eventOff');
+    const output = row.querySelector('.eventSummary');
+    if (output.textContent !== summary) output.textContent = summary;
+}
+
+function timeoutSettings(rules, settings, sounds) {
+    const lines = ['approval', 'question'].map(kind => {
+        const rule = rules[kind];
+        const labels = [eventName(kind)];
+        if (!rule.enabled) return labels.concat(t('eventOff')).join(' · ');
+        if (rule.volume) {
+            const sound = sounds.find(([id]) => id === rule.sound)?.[1] || rule.sound.split(/[\\/]/).pop();
+            labels.push(sound, rule.volume + '%');
+        }
+        if (rule.voice ?? settings.voice) labels.push(t('voice'));
+        if (rule.desktop ?? settings.desktop) labels.push(t('desktop'));
+        if (settings.flash) labels.push(t('flash'));
+        if (labels.length === 1) labels.push(t('noChannels'));
+        return labels.join(' · ');
+    });
+    return [...lines, t('timeoutOptions')].join('\n');
 }
 
 function updateSounds(settings, scope) {
@@ -616,21 +646,20 @@ function updateSounds(settings, scope) {
     byId('scopeHint').textContent = t(scope ? 'projectHint' : 'globalHint');
     const project = settings.projects.find(item => item.path === scope);
     const changedScope = scope !== projectPath;
+    if (changedScope) stopPreview();
     projectPath = scope;
     byId('project').hidden = !project;
     if (changedScope && testOutput === 'projectResult') {
-        testStatus = undefined;
-        byId('projectResult').textContent = '';
+        finishTest();
     }
     for (const field of ['displayName', 'spokenName']) syncText(field, project?.[field] || '', changedScope);
     if (project) {
-        byId('color').value = project.color || '#65e5bd';
         byId('displayName').placeholder = scope.startsWith('ssh:') ? project.label || 'SSH' : scope.split(/[\\/]/).filter(Boolean).pop() || scope;
         previewNames();
         const muted = project.muteUntil > Date.now();
         byId('projectMuteStatus').textContent = muted ? t('projectMuted') + ' ' + clock(project.muteUntil) : t('projectMuteHint');
         byId('projectMute').textContent = t(muted ? 'resume' : 'projectMute');
-        byId('projectMute').onclick = () => send('projectMute', { scope, minutes: muted ? 0 : 30 });
+        byId('projectMute').dataset.minutes = muted ? '0' : '30';
     }
     const rules = project?.events || settings.events;
     const activeTheme = Object.keys(themes).find(key => {
@@ -648,10 +677,12 @@ function updateSounds(settings, scope) {
         if (!event.hook) builtins.push([kind, t(kind + 'Tone')]);
     }
     for (const kind of Object.keys(events)) {
-        const rule = rules[kind];
         const row = byId(kind);
-        row.hidden = !rule || (kind === 'allDone' && !!project);
+        row.hidden = !rules[kind] || (kind === 'allDone' && !!project);
         if (row.hidden) continue;
+        if (!changedScope && pendingEvents.get(kind)?.scope === scope) continue;
+        const inherited = kind === 'timeout' && (project || settings).inheritTimeout;
+        const rule = inherited ? rules.question : rules[kind];
         const sounds = [...builtins];
         if (!sounds.some(([key]) => key === rule.sound)) sounds.push([rule.sound, rule.sound.split(/[\\/]/).pop()]);
         sounds.push(['custom', t('choose')]);
@@ -660,15 +691,19 @@ function updateSounds(settings, scope) {
         select.title = select.selectedOptions[0].text;
         const volume = row.querySelector('[type=range]');
         if (!volume.matches(':active')) {
-            volume.value = rule.volume;
-            row.querySelector('output').textContent = rule.volume + '%';
+            volume.value = rule.volume || rule.lastVolume || 100;
+            row.querySelector('output').textContent = volume.value + '%';
         }
-        row.querySelector('.play').disabled = rule.volume === 0;
-        row.querySelector('.toggle input').checked = rule.enabled;
-        row.classList.toggle('inactive', !rule.enabled);
-        updateChannels(row, rule, settings);
+        row.querySelector('[data-field=enabled]').checked = rules[kind].enabled;
+        row.querySelector('[data-field=ring]').checked = rule.volume > 0;
+        row.querySelector('[data-field=voice]').checked = rule.voice ?? settings.voice;
+        row.querySelector('[data-field=desktop]').checked = rule.desktop ?? settings.desktop;
+        row.dataset.flash = settings.flash && kind !== 'allDone' ? 'yes' : '';
+        row.dataset.inherited = inherited ? 'yes' : '';
+        updateChannels(row);
         const hint = row.querySelector('.eventHint');
-        hint.textContent = eventHint(kind, settings, rule.enabled);
+        hint.textContent = eventHint(kind, settings, rules[kind].enabled);
+        if (inherited) hint.textContent += '\n' + timeoutSettings(rules, settings, builtins);
         hint.hidden = !hint.textContent;
     }
     for (const group of document.querySelectorAll('.eventGroup')) {
@@ -679,8 +714,7 @@ function updateSounds(settings, scope) {
 }
 
 function updateRules(settings, diagnostics) {
-    for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor' || key === 'autoRead');
-    for (const client of Object.keys(clientNames)) byId('source-' + client).checked = settings.sources?.[client] !== false;
+    for (const key of switches) byId(key).checked = settings[key] ?? (key === 'monitor');
     byId('focusWaitRule').hidden = !settings.focusQuiet;
     const mode = settings.mode || 'normal';
     byId('mode').value = mode;
@@ -758,219 +792,10 @@ function element(tag, className, value) {
     return node;
 }
 
-function elapsed(start, end) {
-    if (!start || !end) return '–';
-    const seconds = Math.max(0, Math.floor((end - start) / 1000));
-    const hours = Math.floor(seconds / 3600);
-    const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
-    if (hours) parts.unshift(hours);
-    return parts.map(part => String(part).padStart(2, '0')).join(':');
-}
-
-function updateTimers() {
-    const now = Date.now();
-    for (const timer of byId('history').querySelectorAll('[data-start]')) {
-        const value = elapsed(Number(timer.dataset.start), now);
-        if (timer.textContent !== value) timer.textContent = value;
-    }
-}
-
-function scheduleTimers() {
-    clearInterval(taskTimer);
-    if (document.hidden || byId('app').hidden || byId('history').hidden || !byId('history').querySelector('[data-start]')) return;
-    updateTimers();
-    taskTimer = setInterval(updateTimers, 1000);
-}
-document.addEventListener('visibilitychange', scheduleTimers);
-
 const monitorLabels = {
     starting: 'starting', off: 'monitorOff', listening: 'listening', error: 'monitorError',
     waiting: 'monitorWaiting', unverified: 'monitorUnverified', format: 'monitorFormat'
 };
-let liveTasks = [];
-let liveMonitor;
-
-function taskAction(action, id) {
-    byId(openResult).textContent = '';
-    openResult = action === 'openEntry' || action === 'read' ? 'openResult' : 'openLiveResult';
-    send(action, id ? { id } : {});
-}
-
-function requests(task) {
-    return task.pendingCount ?? Number(task.status === 'question' || task.status === 'approval');
-}
-
-function isRunning(task) {
-    return !task.offline && !task.stale && (task.running ?? task.status === 'running');
-}
-
-function liveSummary(tasks, counts) {
-    const running = counts?.running ?? tasks.filter(isRunning).length;
-    const pending = counts?.pending ?? tasks.reduce((sum, task) => sum + requests(task), 0);
-    return t('running') + ' ' + running + ' · ' + t('waiting') + ' ' + pending;
-}
-
-function setSourceLine(line, client, details) {
-    const name = Object.hasOwn(clientNames, client) && t(clientNames[client]);
-    if (name) line.dataset.client = client;
-    else delete line.dataset.client;
-    line.textContent = [name, ...details].filter(Boolean).join(' · ');
-}
-
-function createTaskRow(id) {
-    const row = element('div', 'liveRow', '');
-    row.dataset.id = id;
-    const open = element('button', 'liveTask', '');
-    open.onclick = () => taskAction('openTask', id);
-    const info = element('span', 'taskInfo', '');
-    info.append(element('strong', 'projectName', ''), element('small', 'taskSource', ''));
-    open.append(info, element('span', 'taskStatus', ''), element('span', 'elapsed', ''));
-    const actions = element('select', 'rowMenu', '');
-    actions.onchange = () => {
-        const action = actions.value;
-        actions.value = '';
-        if (action) send('task', { id, action });
-    };
-    row.append(open, actions);
-    return row;
-}
-
-function updateTaskRow(row, task, grouped) {
-    const [open, menu] = row.children;
-    const [info, status, timer] = open.children;
-    const project = task.project || t('unspecified');
-    const name = task.title || project;
-    const source = sources[task.source];
-    info.firstElementChild.textContent = (task.pinned ? '★ ' : '') + name;
-    const host = task.hostLabel;
-    setSourceLine(info.lastElementChild, task.client, [!grouped && task.title && project, !grouped && host,
-        !host && source && t(source), task.muted && t('sessionMuted')]);
-    if (task.stale && task.lastActivity && !task.offline && !requests(task)) {
-        const ago = element('span', 'elapsed', '');
-        ago.dataset.start = task.lastActivity;
-        const sourceLine = info.lastElementChild;
-        sourceLine.append((sourceLine.textContent ? ' · ' : '') + t('activityAgo') + ' ', ago);
-    }
-    open.className = 'liveTask ' + task.status;
-    open.classList.toggle('offline', !!task.offline);
-    open.classList.toggle('suspected', !!task.suspected);
-    status.title = task.suspected ? t('suspectedHint') : '';
-    open.classList.toggle('unread', !!task.unread);
-    open.title = [t('openEntry'), host, project, task.title].filter(Boolean).join(' · ');
-    row.style.borderLeftColor = /^#[\da-f]{6}$/i.test(task.color) ? task.color : '';
-    const pending = requests(task);
-    const labels = [];
-    if (task.offline) {
-        labels.push(t('offline'), t('stale'));
-    } else {
-        if (isRunning(task) && task.status !== 'running') labels.push(t('running'));
-        if (task.reviewing) labels.push(t('reviewing') + (task.reviewing > 1 ? ' ×' + task.reviewing : ''));
-        if (task.suspected) labels.push(t('suspected'));
-        else if (task.longCommand && !pending && !task.reviewing) labels.push(t('longCommand'));
-        else if (task.stale && task.status === 'running') labels.push(t('stale'));
-        else if (!task.reviewing || pending) labels.push(t(task.status) + (pending > 1 ? ' ×' + pending : ''));
-        if (task.remaining > 0) labels.push(task.remaining + ' ' + t('remaining'));
-    }
-    status.textContent = labels.join(' · ');
-    const waitingSince = pending && task.waitingSince;
-    timer.title = waitingSince ? t('waitTime') : t(task.status);
-    if (task.offline) {
-        delete timer.dataset.start;
-        timer.textContent = '–';
-    } else if (pending || isRunning(task)) {
-        timer.dataset.start = waitingSince || task.startedAt;
-    } else {
-        delete timer.dataset.start;
-        timer.textContent = elapsed(task.startedAt, task.updatedAt);
-    }
-    menu.setAttribute('aria-label', t('taskMenu') + ' · ' + name);
-    menu.title = t('taskMenu');
-    setOptions(menu, [
-        ['', '•••'], ['pin', t(task.pinned ? 'unpin' : 'pin')], ['rename', t('rename')],
-        ...(host ? [] : [task.bound ? ['unbind', t('unbind')] : ['bind', t('bind')]]),
-        ...(task.muted ? [['unmute', t('unmute')]] : [['muteTurn', t('muteTurn')], ['mute30', t('mute30')]]),
-        ['dismiss', t(task.hidden ? 'restore' : 'dismiss')]
-    ], '');
-    menu.options[0].disabled = true;
-}
-
-function renderLive(holdOrder = false) {
-    const list = byId('liveTasks');
-    const filter = byId('liveFilter').value;
-    const query = byId('searchTasks').value.trim().toLowerCase();
-    const grouped = byId('groupTasks').checked;
-    const hosts = new Set(liveTasks.map(task => task.hostLabel || ''));
-    const select = byId('hostFilter');
-    select.hidden = hosts.size < 2;
-    const options = [...hosts].sort().map(host => ['host:' + host, host || t('localHost')]);
-    const selected = !select.hidden && options.some(([id]) => id === select.value) ? select.value : '';
-    setOptions(select, [['', t('allHosts')], ...options], selected);
-    const tasks = liveTasks.filter(task => {
-        if (!!task.hidden !== (filter === 'hidden')) return false;
-        if (selected && selected !== 'host:' + (task.hostLabel || '')) return false;
-        if (filter === 'waiting' && !requests(task)) return false;
-        if (filter === 'suspected' && !task.suspected) return false;
-        if (filter === 'running' && !isRunning(task)) return false;
-        return [task.project, task.title, task.hostLabel].some(value => (value || '').toLowerCase().includes(query));
-    });
-    if (!tasks.length) {
-        const status = liveMonitor?.status;
-        const setup = !liveTasks.length && status && status !== 'listening';
-        const message = setup ? t(monitorLabels[status]) : t(liveTasks.length ? 'noMatch' : 'noLive');
-        const empty = element(setup ? 'button' : 'p', 'empty', message);
-        if (setup) empty.onclick = () => send('tab', { tab: 'check' });
-        list.replaceChildren(empty);
-        return;
-    }
-    // Keep existing tasks in place while hovered. New tasks still join their own group.
-    const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
-    if (holdOrder && list.matches(':hover')) {
-        const order = new Map([...existing.keys()].map((id, index) => [id, index]));
-        tasks.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
-    }
-    const groups = new Map();
-    for (const task of tasks) {
-        const key = grouped ? JSON.stringify([task.hostLabel, task.projectKey || task.project]) : '';
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(task);
-    }
-    let index = 0;
-    function place(id, node) {
-        existing.delete(id);
-        if (list.children[index] !== node) {
-            list.insertBefore(node, list.children[index] || null);
-        }
-        index++;
-    }
-    for (const [key, group] of groups) {
-        if (grouped) {
-            const id = 'group:' + key;
-            const title = existing.get(id) || element('h3', 'groupName', '');
-            title.dataset.id = id;
-            const first = group[0];
-            title.textContent = [first.hostLabel, first.project || t('unspecified'), group.length].filter(Boolean).join(' · ');
-            place(id, title);
-        }
-        for (const task of group) {
-            const row = existing.get(task.id) || createTaskRow(task.id);
-            updateTaskRow(row, task, grouped);
-            place(task.id, row);
-        }
-    }
-    for (const row of existing.values()) row.remove();
-}
-
-function refreshList() {
-    renderLive();
-    scheduleTimers();
-}
-byId('searchTasks').oninput = refreshList;
-byId('liveFilter').onchange = refreshList;
-byId('hostFilter').onchange = refreshList;
-byId('groupTasks').onchange = refreshList;
-byId('liveTasks').onmouseleave = refreshList;
-byId('nextTask').onclick = () => taskAction('nextTask');
-byId('backTask').onclick = () => taskAction('backTask');
 
 function triggerLabel(entry) {
     const trigger = entry.trigger || entry.source;
@@ -981,184 +806,134 @@ function triggerLabel(entry) {
     if (trigger === 'hook' || trigger === 'notify') return events[entry.event]?.hook;
 }
 
-// Keep auto-read rows in place until the user leaves this filter. Removing them
-// immediately would pull more unread alerts into view without scrolling.
-const viewedHere = new Set();
-const viewDeadlines = new Map();
-const visibleFraction = 0.6;
-let viewTimer;
-const viewObserver = new IntersectionObserver(reportViewed, { threshold: visibleFraction });
-
-function canRead() {
-    return byId('autoRead').checked && !byId('app').hidden && !byId('history').hidden &&
-        byId('error').hidden && !document.hidden && document.hasFocus();
+function deliveryState(entry) {
+    // A prompt can already have been delivered while still requiring a reply.
+    if (entry.reviewing || entry.reason === 'deferred') return 'processing';
+    if (!['played', 'repeat', 'partial'].includes(entry.reason)) return 'skipped';
+    return Object.values(entry.channels || {}).includes('pending') ? 'processing' : 'played';
 }
 
-function reportViewed(changes = viewObserver.takeRecords()) {
-    clearTimeout(viewTimer);
-    if (!canRead()) return;
-    const now = performance.now();
-    for (const change of changes) {
-        const id = change.target.dataset.receipt;
-        if (change.intersectionRatio < visibleFraction) viewDeadlines.delete(id);
-        else if (!viewDeadlines.has(id)) viewDeadlines.set(id, now + 2000);
-    }
-    const ids = [];
-    for (const [id, deadline] of viewDeadlines) {
-        if (deadline > now) continue;
-        viewDeadlines.delete(id);
-        const row = byId('tasks').querySelector('[data-receipt="' + id + '"]');
-        if (!row) continue;
-        viewObserver.unobserve(row);
-        viewedHere.add(id);
-        ids.push(id);
-    }
-    if (ids.length) send('viewed', { ids });
-    if (viewDeadlines.size) viewTimer = setTimeout(reportViewed, Math.min(...viewDeadlines.values()) - now);
+function deliveryLabel(entry, state) {
+    if (entry.reviewing) return t('reviewing');
+    if (entry.reason === 'deferred') return t('deferred');
+    if (state === 'processing') return t('processing');
+    if (entry.reason === 'muted') return t('wasMuted');
+    if (entry.reason === 'error' && Object.values(entry.channels || {}).includes('unknown')) return t('channelUnknown');
+    if (state === 'played' && entry.reason !== 'partial') return t('played');
+    return Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
 }
 
-function stopReading() {
-    clearTimeout(viewTimer);
-    viewObserver.disconnect();
-    viewObserver.takeRecords();
-    viewDeadlines.clear();
+function deliveryDetails(entry, date) {
+    const details = document.createElement('div');
+    details.className = 'entryDetails';
+    const source = Object.hasOwn(projectSources, entry.source) && t(projectSources[entry.source]);
+    const client = Object.hasOwn(clientNames, entry.client) && t(clientNames[entry.client]);
+    const trigger = triggerLabel(entry);
+    const info = [date.toLocaleString(document.documentElement.lang, { hourCycle: 'h23' }),
+        client, trigger !== client && trigger, source].filter(Boolean);
+    details.append(element('div', 'entrySource', info.join(' · ')));
+    const states = { ok: 'channelOk', off: 'channelOff', error: 'channelError', pending: 'channelPending',
+        skipped: 'channelSkipped', fallback: 'channelFallback' };
+    const channels = document.createElement('div');
+    channels.className = 'channels';
+    for (const [key, label] of [['sound', 'soundLabel'], ['voice', 'voiceLabel'], ['desktop', 'cardLabel'], ['flash', 'flashLabel']]) {
+        const state = entry.channels?.[key];
+        if (!state) continue;
+        const result = Object.hasOwn(states, state) ? t(states[state]) : t('channelUnknown');
+        channels.append(element('span', ['error', 'unknown'].includes(state) ? 'failed' : '', t(label) + ' · ' + result));
+    }
+    if (channels.childElementCount) details.append(channels);
+    return details;
 }
 
-function watchUnread(preserve = false) {
-    if (preserve !== true || !canRead()) stopReading();
-    if (!canRead()) return;
-    const rows = byId('tasks').querySelectorAll('[data-receipt]');
-    if (preserve === true) {
-        // Receipt updates rebuild the DOM. Keep elapsed time only for rows
-        // that remain in the filter and are still visible after layout.
-        clearTimeout(viewTimer);
-        viewObserver.disconnect();
-        viewObserver.takeRecords();
-        const present = new Set([...rows].map(row => row.dataset.receipt));
-        for (const id of viewDeadlines.keys()) if (!present.has(id)) viewDeadlines.delete(id);
-    }
-    for (const row of rows) {
-        // A focus change can make the host reject a read. Retry unread rows on return.
-        if (preserve !== true || !viewedHere.has(row.dataset.receipt)) viewObserver.observe(row);
-    }
-}
-window.addEventListener('blur', stopReading);
-window.addEventListener('focus', watchUnread);
-document.addEventListener('visibilitychange', watchUnread);
-byId('autoRead').addEventListener('change', watchUnread);
-
-function historyRow(entry, time, result, task = false) {
+function historyRow(entry, date, time, state, index, expanded) {
     const row = document.createElement('article');
     row.className = 'entry ' + entry.event;
-    const info = document.createElement('div');
-    info.className = 'entryInfo';
-    info.append(element('strong', '', entry.project || t('unspecified')), element('span', '', eventName(entry.event)));
-    const source = sources[entry.source];
-    const remote = entry.client === 'remote' && (entry.trigger || entry.source) === 'remote';
-    const details = [time, !remote && triggerLabel(entry), source && t(source)];
-    if (Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
-        details.push((entry.durationMs / 1000).toFixed(1) + ' ' + t('seconds'));
-    }
-    const line = element('small', '', '');
-    setSourceLine(line, entry.client, details);
-    info.append(line);
-    let reason = Object.hasOwn(text, entry.reason) ? t(entry.reason) : t('skipped');
-    if (result === 'processing') reason = t(entry.reviewing ? 'reviewing' : 'processing');
-    if (entry.reason === 'error' && Object.values(entry.channels || {}).includes('unknown')) reason = t('channelUnknown');
+    const canOpen = entry.canOpen && entry.id;
+    const main = document.createElement(canOpen ? 'button' : 'div');
+    main.className = 'entryMain';
+    const project = entry.project || t('unspecified');
+    const event = eventName(entry.event);
+    const reason = deliveryLabel(entry, state);
+    const stamp = element('time', '', time);
+    stamp.dateTime = date.toISOString();
+    const glyph = element('span', 'glyph', events[entry.event].symbol);
+    glyph.setAttribute('aria-hidden', 'true');
+    const name = element('span', 'entryEvent', event);
+    if (entry.pending) name.append(element('span', 'pending', t('waiting')));
     const failed = ['partial', 'error', 'audioError'].includes(entry.reason);
-    row.append(element('div', 'glyph', events[entry.event]?.symbol || '!'), info);
-    if (task) {
-        row.classList.toggle('unread', !!entry.unread);
-        if (entry.unread && entry.id) row.dataset.receipt = entry.id;
-        if (entry.reviewing) {
-            info.append(element('span', '', t('reviewing')));
-        } else if (entry.pending) {
-            const label = element('span', 'pending', t('waiting') + ' · ');
-            const timer = element('span', 'elapsed', elapsed(entry.at, Date.now()));
-            timer.dataset.start = entry.at;
-            label.append(timer);
-            info.append(label);
-        }
-        if (failed) info.append(element('span', 'failed', reason));
-        const actions = document.createElement('div');
-        actions.className = 'actions';
-        for (const action of ['read', 'openEntry']) {
-            if (!entry.id || !(action === 'read' ? entry.unread || viewedHere.has(entry.id) : entry.canOpen)) continue;
-            const button = element('button', action, t(action));
-            if (action === 'read' && !entry.unread) {
-                button.disabled = true;
-                button.textContent = t('seen');
-            } else button.onclick = () => taskAction(action, entry.id);
-            actions.append(button);
-        }
-        if (actions.childElementCount) row.append(actions);
-        return row;
+    const result = element('span', 'entryResult', reason);
+    if (failed) result.classList.add('failed');
+    else if (state === 'played') result.classList.add('success');
+    main.append(stamp, glyph, element('strong', 'entryProject', project), name, result);
+    const description = [time, project, event, entry.pending && t('waiting'), reason].filter(Boolean).join(' · ');
+    if (canOpen) {
+        main.classList.add('openEntry');
+        main.title = t('openEntry') + ' · ' + project;
+        main.setAttribute('aria-label', t('openEntry') + ' · ' + description);
+        main.onclick = () => {
+            byId('openResult').textContent = '';
+            send('openEntry', { id: entry.id });
+        };
     }
-    row.append(element('span', failed ? 'failed' : result === 'played' ? 'success' : '', reason));
-    if (entry.channels) {
-        const channels = document.createElement('div');
-        channels.className = 'channels';
-        const states = { ok: 'channelOk', off: 'channelOff', error: 'channelError', pending: 'channelPending',
-            skipped: 'channelSkipped', fallback: 'channelFallback' };
-        const labels = { sound: 'soundLabel', voice: 'voiceLabel', desktop: 'cardLabel' };
-        if (entry.channels.flash) labels.flash = 'flashLabel';
-        for (const [key, label] of Object.entries(labels)) {
-            const state = entry.channels[key];
-            const result = t(states[state] || 'channelUnknown');
-            channels.append(element('span', state === 'error' ? 'failed' : '', t(label) + ' · ' + result));
-        }
-        row.append(channels);
+    const details = deliveryDetails(entry, date);
+    details.id = 'delivery-' + index;
+    const toggle = document.createElement('button');
+    toggle.className = 'entryToggle';
+    toggle.title = t('deliveryDetails');
+    toggle.setAttribute('aria-label', toggle.title + ' · ' + description);
+    toggle.setAttribute('aria-controls', details.id);
+    function showDetails(value) {
+        details.hidden = !value;
+        toggle.setAttribute('aria-expanded', value);
     }
+    showDetails(expanded);
+    toggle.onclick = () => showDetails(details.hidden);
+    row.append(main, toggle, details);
     return row;
 }
 
 function renderHistory() {
-    for (const id of viewedHere) if (!entries.some(entry => entry.id === id)) viewedHere.delete(id);
     const log = byId('log');
-    log.replaceChildren();
-    const tasks = byId('tasks');
-    tasks.replaceChildren();
-    const taskCounts = { all: 0, unread: 0, pending: 0 };
-    const counts = { all: entries.length, played: 0, skipped: 0, processing: 0 };
-    byId('lastAlert').hidden = !entries.length;
-    byId('lastDelivery').replaceChildren();
-    const timeFormat = new Intl.DateTimeFormat(document.documentElement.lang, {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-    });
-    for (const entry of entries) {
-        const played = ['played', 'repeat', 'partial'].includes(entry.reason);
-        // A worker can be queued before its channel receipts arrive.
-        const processing = entry.reviewing || played && Object.values(entry.channels || {}).includes('pending');
-        const result = processing ? 'processing' : played ? 'played' : 'skipped';
-        const time = timeFormat.format(entry.at);
-        if (entry === entries[0]) byId('lastDelivery').append(historyRow(entry, time, result));
-        counts[result]++;
-        const retained = viewedHere.has(entry.id);
-        if (!entry.cancelledBeforeDelivery && (entry.event === 'failed' || entry.pending || entry.unread || retained ||
-            played || ['merged', 'error', 'audioError', 'resolved'].includes(entry.reason))) {
-            taskCounts.all++;
-            if (entry.unread) taskCounts.unread++;
-            if (entry.pending) taskCounts.pending++;
-            if (taskFilter === 'all' || entry[taskFilter] || taskFilter === 'unread' && retained) {
-                tasks.append(historyRow(entry, time, result, true));
-            }
+    const selector = byId('historyFilter');
+    const filter = selector.value || 'all';
+    // A receipt can change after its first appearance. Preserve an expanded
+    // row and keyboard focus when a result arrives or another alert is added.
+    const expanded = new Set([...log.querySelectorAll('[aria-expanded=true]')].map(button => button.parentElement.dataset.key));
+    const active = document.activeElement;
+    const focusedKey = active?.closest('#log .entry')?.dataset.key;
+    const content = document.createDocumentFragment();
+    let focusTarget;
+    const locale = document.documentElement.lang;
+    const now = new Date();
+    const day = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+    const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+    const counts = { all: entries.length, played: 0, processing: 0, skipped: 0 };
+    let lastDay;
+    for (const [index, entry] of entries.entries()) {
+        const state = deliveryState(entry);
+        counts[state]++;
+        if (filter !== 'all' && filter !== state) continue;
+        const date = new Date(entry.at);
+        if (lastDay !== date.toDateString()) {
+            lastDay = date.toDateString();
+            let heading = date.getFullYear() === now.getFullYear() ? day.format(date) : date.toLocaleDateString(locale);
+            if (lastDay === now.toDateString()) heading = t('today') + ' · ' + heading;
+            content.append(element('h3', 'logDay', heading));
         }
-        if (filter !== 'all' && filter !== result) continue;
-        log.append(historyRow(entry, time, result));
+        const key = entry.id || JSON.stringify([entry.at, entry.event, entry.project]);
+        const row = historyRow(entry, date, time.format(date), state, index, expanded.has(key));
+        row.dataset.key = key;
+        content.append(row);
+        if (key === focusedKey) {
+            focusTarget = row.querySelector(active.classList.contains('openEntry') ? '.openEntry' : '.entryToggle');
+        }
     }
-    for (const item of byId('taskStats').querySelectorAll('button')) {
-        item.setAttribute('aria-pressed', item.dataset.task === taskFilter);
-        item.querySelector('strong').textContent = taskCounts[item.dataset.task];
-    }
-    byId('readAll').disabled = !taskCounts.unread;
-    if (!tasks.childElementCount) tasks.textContent = t('noTasks');
-    for (const item of byId('stats').querySelectorAll('button')) {
-        item.setAttribute('aria-pressed', item.dataset.filter === filter);
-        item.querySelector('strong').textContent = counts[item.dataset.filter];
-    }
+    setOptions(selector, Object.entries(counts).map(([key, count]) =>
+        [key, t(key === 'processing' ? 'channelPending' : key) + ' (' + count + ')']), filter);
     byId('clear').disabled = !entries.length;
-    if (!log.childElementCount) log.textContent = t('empty');
-    watchUnread(true);
+    log.replaceChildren(content.childElementCount ? content : t('empty'));
+    if (focusedKey) (focusTarget || selector).focus({ preventScroll: true });
 }
 
 const remoteLabels = {
@@ -1205,7 +980,6 @@ function renderApprovalHook(host, { label, editable, hint, lastHookAt, verified,
 
 function renderRemote(remote, issue) {
     byId('remote').hidden = !remote;
-    byId('integrationTitle').textContent = t(remote ? 'localConnection' : 'connection');
     if (!remote) return;
     byId('remoteTitle').textContent = remote.host || 'Remote-SSH';
     const { status, reason, approval, transport } = remote;
@@ -1214,8 +988,7 @@ function renderRemote(remote, issue) {
     byId('remoteTransport').textContent = issue?.title || t(transportLabel);
     const indicator = byId('remoteStatus');
     const active = ['listening', 'waiting', 'format', 'unverified'].includes(status) || remote.partial === true;
-    const [major, minor] = (remote.version || '').split('.').map(Number);
-    indicator.textContent = t(remoteLabels[status] || 'remoteMissing');
+    indicator.textContent = t(remote.partial ? 'partialListening' : remoteLabels[status] || 'remoteMissing');
     indicator.classList.toggle('success', status === 'listening');
     indicator.classList.toggle('failed', ['missing', 'incompatible', 'error', 'offline', 'format'].includes(status));
     const info = [];
@@ -1249,8 +1022,6 @@ function renderRemote(remote, issue) {
         if (remote.lastParsed) details.push(t('monitorParsed') + ' ' + clock(remote.lastParsed));
         appendRow(events, [t('remoteLog'), details.join(' · ') || t(remoteLabels[status])], '');
         appendRow(events, [t('question'), t('sessionLog') + ' · ' + t(remoteLabels[status])], '');
-        const supported = transport === 'embedded' || major > 1 || (major === 1 && minor >= 3);
-        appendRow(events, [t('suspected'), t(supported ? 'suspectedSource' : 'upgradeSuspected')], '');
     }
     byId('remoteHooks').hidden = !active;
     const installed = approval === 'installed' || approval === 'verified';
@@ -1259,7 +1030,13 @@ function renderRemote(remote, issue) {
     let hookHint;
     if (!installed) hookHint = t('hookRequires') + (supportsTrust && approval === 'off' ? ' ' + t('trustLater') : '');
     else if (!remote.approvalTrust) hookHint = t('remoteTrust');
-    else if (label === 'review') hookHint = t('remoteQueryFailed');
+    else if (label === 'review') {
+        hookHint = t('remoteQueryFailed');
+        if (remote.lastTrustAt) {
+            const time = new Date(remote.lastTrustAt).toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' });
+            hookHint += ' ' + t('lastTrust') + ' · ' + time;
+        }
+    }
     else if (!supportsTrust && needsTrust(label)) hookHint = t('remoteUpgrade') + ' ' + t('remoteTrust');
     else if (remote.approvalManaged === false && needsTrust(label)) hookHint = t('remoteTrust');
     renderApprovalHook('remote', {
@@ -1272,20 +1049,24 @@ function renderRemote(remote, issue) {
     remoteButton('removeHook').hidden = !installed && approval !== 'unknown';
 }
 
-function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, monitor, settings, issues = [], focusIssue }) {
+function renderCheck({ remote, connection, busy, trust, diagnostics, workspace, monitor, settings, issues = [], focusIssue }, remoteOff) {
     const byTarget = new Map(issues.map(item => [item.target, item]));
-    const remoteOff = settings.sources?.remote === false;
+    const remoteMonitoring = byId('remoteMonitoring');
+    remoteMonitoring.checked = settings.remoteMonitor !== false;
+    remoteMonitoring.disabled = settings.monitor === false;
+    byId('remoteMonitoringHint').textContent = t(remoteMonitoring.disabled ? 'enableLogMonitor' : 'remoteMonitoringHint');
     if (remoteOff && remote) {
         renderRemote({ host: remote.host, status: 'off' });
-        byId('remoteHint').textContent = t('remoteSourceOff');
+        byId('remoteHint').textContent = t(remoteMonitoring.disabled ? 'enableLogMonitor' : 'enableRemoteMonitor');
         byId('remoteResult').textContent = '';
     } else {
         renderRemote(remote, byTarget.get('remoteMonitor'));
     }
     byId('reloadNotice').hidden = !connection.reloadPending && (remoteOff || !remote?.reloadPending);
+    if (settings.monitor === false) monitor = { status: 'off' };
     const monitorStatus = byId('monitorStatus');
     const status = monitor?.status || 'starting';
-    monitorStatus.textContent = t(monitorLabels[status]);
+    monitorStatus.textContent = t(monitor?.partial ? 'partialListening' : monitorLabels[status]);
     monitorStatus.classList.toggle('success', status === 'listening');
     monitorStatus.classList.toggle('failed', status === 'error' || status === 'format');
     const details = [];
@@ -1394,6 +1175,43 @@ function renderSetupBanner(issues, tab) {
     if (byId('issueDetail').textContent !== first.detail) byId('issueDetail').textContent = first.detail;
 }
 
+function updateMaster({ settings, issues, masterAck, type }) {
+    if (pendingMaster?.request === masterAck) pendingMaster = undefined;
+    const toggle = byId('enabled');
+    const state = byId('state');
+    const pause = byId('mute');
+    const unknown = type === 'fault';
+    toggle.disabled = toggle.indeterminate = unknown;
+    toggle.checked = !unknown && (pendingMaster?.value ?? settings.enabled);
+    pause.disabled = unknown || !!pendingMaster || !settings.enabled;
+    delete state.dataset.severity;
+    if (unknown || pendingMaster) {
+        state.textContent = t(unknown ? 'masterUnknown' : 'masterSaving');
+        state.classList.remove('on');
+        pause.classList.remove('paused');
+        return;
+    }
+    const muted = settings.muteUntil > Date.now();
+    const mode = settings.mode || 'normal';
+    const issue = issues?.[0];
+    state.textContent = !settings.enabled ? t('off') :
+        muted ? t('until') + ' ' + clock(settings.muteUntil) : issue ? t('setup') :
+        mode === 'normal' ? t('on') : t(mode + 'Mode');
+    if (issue && settings.enabled && !muted) state.dataset.severity = issue.severity;
+    state.classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !issue);
+    pause.value = '';
+    pause.options[0].textContent = t(muted ? 'muted' : 'mute');
+    pause.options[pause.options.length - 1].disabled = !muted;
+    pause.classList.toggle('paused', muted && settings.enabled);
+}
+
+function finishTest(result) {
+    activeTest = pendingTest = undefined;
+    testStatus = result;
+    byId(testOutput).textContent = result ? t(result) : '';
+    for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
+}
+
 window.addEventListener('message', ({ data }) => {
     if (data.type === 'remoteResult') {
         byId('remoteResult').textContent = data.message;
@@ -1404,94 +1222,68 @@ window.addEventListener('message', ({ data }) => {
         if (!pendingEdits.has(data.field) || pendingEdits.get(data.field) !== data.value) return;
         if (data.scope !== undefined && data.scope !== projectPath) return;
         pendingEdits.delete(data.field);
-        if (pendingTest) {
-            pendingTest = undefined;
-            for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
-        } else {
-            testOutput = data.scope ? 'projectResult' : 'voiceResult';
-        }
-        testStatus = 'saveFailed';
-        byId(testOutput).textContent = t(testStatus);
-        return;
-    }
-    if (data.type === 'replayResult') {
-        byId('replay').disabled = false;
-        byId('scenario').disabled = false;
-        byId('replayResult').textContent = data.message;
+        if (!pendingTest) testOutput = data.scope ? 'projectResult' : 'voiceResult';
+        finishTest('saveFailed');
         return;
     }
     if (data.type === 'testResult' && data.result === 'openFailed') {
-        byId(openResult).textContent = t('openFailed');
+        byId('openResult').textContent = t('openFailed');
         return;
     }
     if (data.type === 'testResult') {
-        testStatus = data.result;
-        byId(testOutput).textContent = t(testStatus);
-        for (const item of document.querySelectorAll('[data-channel]')) item.disabled = false;
+        if (activeTest && data.request === activeTest.request && data.scope === activeTest.scope) finishTest(data.result);
         return;
     }
     if (data.type === 'played') {
+        if (activePreview !== data.kind || data.request !== previewRequest) return;
         activePreview = undefined;
-        byId(data.kind).querySelector('.play').classList.remove('playing');
+        showPreview(data.kind, false);
         return;
     }
+    if (data.type !== 'state' && data.type !== 'fault') return;
+    for (const [kind, pending] of pendingEvents) {
+        if (pending.request === data.eventAck) pendingEvents.delete(kind);
+    }
+    if (data.type === 'fault' || (data.type === 'state' && data.tab !== 'sounds')) stopPreview();
     byId('error').hidden = data.type !== 'fault';
     byId('openSettingsFile').hidden = data.type !== 'fault';
+    byId('language').disabled = data.type === 'fault';
+    for (const button of document.querySelectorAll('[data-tab]')) button.disabled = data.type === 'fault';
     if (data.type === 'fault') {
+        localize(data.language || 'zh');
+        updateMaster(data);
+        finishTest();
+        pendingEdits.clear();
+        pendingEvents.clear();
+        byId('host').hidden = true;
+        for (const section of document.querySelectorAll('main > section')) section.hidden = true;
         byId('setupBanner').hidden = true;
         byId('issueCount').hidden = true;
         byId('error').textContent = data.message;
         byId('openSettingsFile').textContent = data.language === 'en' ? 'Open settings.json' : '打开 settings.json';
-        stopReading();
         lastHistory = undefined;
         return;
     }
-    if (data.type !== 'state') return;
-    const { settings, tab, scope } = data;
+    const { settings, tab, scope = '' } = data;
     localize(settings.language || 'zh');
-    const summary = liveSummary(data.tasks || [], data.counts);
-    const wasPresenting = !byId('presenter').hidden;
-    byId('app').hidden = !!settings.presentation;
-    byId('presenter').hidden = !settings.presentation;
-    if (tab !== 'history' || settings.presentation) {
+    if (activeTest?.scope !== undefined && activeTest.scope !== scope) finishTest();
+    if (tab !== 'history') {
         lastHistory = undefined;
-        viewedHere.clear();
-        stopReading();
+        byId('openResult').textContent = '';
     }
-    if (settings.presentation) {
-        for (const button of document.querySelectorAll('[data-remote]')) button.disabled = false;
-        if (byId('moreOptions').matches(':popover-open')) byId('moreOptions').hidePopover();
-        byId('privateCounts').textContent = summary;
-        byId('presentationEnd').textContent = settings.presentationUntil
-            ? t('presentationEnd').replace('{time}', clock(settings.presentationUntil)) : '';
-        if (!wasPresenting) byId('exitPresentation').focus();
-        clearInterval(taskTimer);
-        pendingTest = undefined;
-        for (const button of document.querySelectorAll('[data-channel]')) button.disabled = false;
-        return;
-    }
-    if (wasPresenting) byId('more').focus();
     if (testStatus) byId(testOutput).textContent = t(testStatus);
     for (const button of document.querySelectorAll('[data-tab]')) {
         const active = button.dataset.tab === tab;
         button.setAttribute('aria-pressed', active);
         byId(button.dataset.tab).hidden = !active;
     }
-    const muted = settings.muteUntil > Date.now();
-    const mode = settings.mode || 'normal';
     const issues = data.issues || [];
     const issue = issues[0];
     renderSetupBanner(issues, tab);
-    byId('enabled').checked = settings.enabled;
-    byId('state').textContent = !settings.enabled ? t('off') :
-        muted ? t('until') + ' ' + clock(settings.muteUntil) : issue ? t('setup') :
-        mode === 'normal' ? t('on') : t(mode + 'Mode');
-    if (issue && settings.enabled && !muted) byId('state').dataset.severity = issue.severity;
-    else delete byId('state').dataset.severity;
-    byId('state').classList.toggle('on', settings.enabled && !muted && mode !== 'silent' && !issue);
+    updateMaster(data);
     const host = byId('host');
     host.hidden = !data.remote || tab === 'check' || issue?.target === 'remoteMonitor' || issue?.target === 'remoteHooks';
-    const remoteOff = settings.sources?.remote === false;
+    const remoteOff = settings.monitor === false || settings.remoteMonitor === false;
     if (data.remote) {
         const status = remoteOff ? 'off' : data.remote.status;
         host.textContent = [data.remote.host || 'Remote-SSH', t(remoteLabels[status] || 'remoteMissing')].join(' · ');
@@ -1499,28 +1291,20 @@ window.addEventListener('message', ({ data }) => {
     }
     const setupApproval = data.remote ? data.remote.approval === 'off' || needsTrust(data.remote.approvalTrust) || data.remote.reloadPending
         : data.connection.optional || needsTrust(data.trust?.approval) || data.connection.reloadPending;
-    byId('setupApproval').hidden = !setupApproval || (data.remote ? remoteOff : ['vscode', 'desktop', 'cli'].every(client => settings.sources?.[client] === false));
-    byId('mute').value = '';
-    byId('mute').options[0].textContent = t(muted ? 'muted' : 'mute');
-    if (tab === 'sounds' || pendingEdits.size) updateSounds(settings, scope);
+    byId('setupApproval').hidden = !setupApproval || (!!data.remote && remoteOff);
+    if (tab === 'sounds' || pendingEdits.size || scope !== projectPath) updateSounds(settings, scope);
     updateRules(settings, data.diagnostics);
-    if (tab === 'check') renderCheck(data);
+    if (tab === 'check') renderCheck(data, remoteOff);
     if (tab === 'history') {
-        liveTasks = data.tasks || [];
-        liveMonitor = data.monitor;
-        byId('liveCounts').textContent = summary;
-        byId('nextTask').disabled = !liveTasks.some(task => !task.hidden && !task.offline && requests(task));
-        renderLive(true);
         entries = (data.entries || []).map(entry => {
             if (entry.event !== 'approval' || !entry.pending) return entry;
-            const reviewing = entry.reviewing ?? (entry.at + settings.approvalDelay * 1000 > Date.now());
+            const reviewing = entry.at + (entry.approvalDelay ?? settings.approvalDelay) * 1000 > Date.now();
             return reviewing ? { ...entry, reviewing, pending: false } : entry;
         });
-        const revision = language + byId('autoRead').checked + JSON.stringify(entries);
+        const revision = language + new Date().toDateString() + JSON.stringify(entries);
         if (revision !== lastHistory) renderHistory();
         lastHistory = revision;
     }
-    scheduleTimers();
     if (pendingTest && !pendingEdits.size) {
         send('testChannel', pendingTest);
         pendingTest = undefined;
@@ -1528,47 +1312,30 @@ window.addEventListener('message', ({ data }) => {
 });
 
 for (const button of document.querySelectorAll('[data-channel]')) {
-    button.onclick = () => {
+    onScopedEdit(button, scope => {
         for (const item of document.querySelectorAll('[data-channel]')) item.disabled = true;
         const { channel, kind } = button.dataset;
         byId(testOutput).textContent = '';
         testOutput = button.closest('#project') ? 'projectResult' : button.closest('#voiceOptions') ? 'voiceResult' : 'testResult';
         testStatus = { desktop: 'cardRunning', voice: 'speechRunning', all: 'allRunning' }[channel];
         byId(testOutput).textContent = t(testStatus);
-        if (!pendingEdits.size) return send('testChannel', { channel, kind });
-        const test = { channel, kind };
+        const test = activeTest = { channel, kind, request: ++testRequest };
+        if (kind) test.scope = scope;
+        if (!pendingEdits.size) return send('testChannel', test);
         pendingTest = test;
         setTimeout(() => {
             if (pendingTest !== test) return;
-            pendingTest = undefined;
             pendingEdits.clear();
-            testStatus = 'saveTimeout';
-            byId(testOutput).textContent = t(testStatus);
-            for (const item of document.querySelectorAll('[data-channel]')) item.disabled = false;
+            finishTest('saveTimeout');
         }, 4000);
-    };
+    });
 }
 for (const button of document.querySelectorAll('[data-tab]')) {
     button.onclick = () => {
-        if (button.dataset.tab !== 'history') stopReading();
         send('tab', { tab: button.dataset.tab });
     };
 }
-for (const button of document.querySelectorAll('[data-filter]')) {
-    button.onclick = () => {
-        filter = button.dataset.filter;
-        renderHistory();
-    };
-}
-for (const button of document.querySelectorAll('[data-task]')) {
-    button.onclick = () => {
-        viewedHere.clear();
-        stopReading();
-        taskFilter = button.dataset.task;
-        renderHistory();
-        scheduleTimers();
-    };
-}
+byId('historyFilter').onchange = renderHistory;
 for (const field of [...switches, ...Object.keys(timings), 'language', 'minSeconds', 'mode', 'cardScreen', 'quietStart', 'quietEnd',
     'voiceName', 'voiceRate', 'voiceVolume', ...templates, 'cardTheme', 'cardWidth', 'cardSeconds']) {
     const control = byId(field);
@@ -1589,18 +1356,23 @@ for (const field of [...switches, ...Object.keys(timings), 'language', 'minSecon
         send('policy', { field, value });
     };
 }
-for (const client of Object.keys(clientNames)) {
-    const control = byId('source-' + client);
-    control.onchange = () => send('policy', { field: 'sources', client, value: control.checked });
-}
-byId('mute').onchange = event => send('mute', { minutes: Number(event.target.value) });
-byId('enabled').onchange = event => send('enabled', { value: event.target.checked });
+byId('remoteMonitoring').onchange = event => send('policy', { field: 'remoteMonitor', value: event.target.checked });
+byId('mute').onchange = event => {
+    const { value, disabled } = event.target;
+    if (!disabled && value) send('mute', { minutes: Number(value) });
+};
+byId('enabled').onchange = event => {
+    if (event.target.disabled) return;
+    pendingMaster = { value: event.target.checked, request: ++masterRequest };
+    updateMaster({});
+    send('enabled', pendingMaster);
+};
 byId('scope').onchange = event => send('scope', { value: event.target.value });
+onScopedEdit(byId('projectMute'), scope => send('projectMute', { scope, minutes: Number(byId('projectMute').dataset.minutes) }));
 onScopedEdit(byId('theme'), scope => send('theme', { scope, value: byId('theme').value }));
 byId('refresh').onclick = () => send('check');
 byId('openSettingsFile').onclick = () => send('openSettingsFile');
 byId('reviewIssue').onclick = () => {
-    stopReading();
     send('tab', { tab: 'check' });
 };
 byId('host').onclick = () => send('tab', { tab: 'check' });
@@ -1611,28 +1383,9 @@ for (const button of document.querySelectorAll('[data-remote]')) {
         send('remote', { action: button.dataset.remote });
     };
 }
-onScopedEdit(byId('color'), scope => send('project', { scope, field: 'color', value: byId('color').value }));
-byId('moreOptions').onbeforetoggle = event => {
-    if (event.newState === 'open') byId('presentationMinutes').value = '0';
-};
-byId('presentation').onclick = () => {
-    stopReading();
-    send('policy', { field: 'presentation', value: true, minutes: Number(byId('presentationMinutes').value) });
-};
-byId('exitPresentation').onclick = () => send('policy', { field: 'presentation', value: false });
-byId('scenario').onchange = () => { byId('replayResult').textContent = t('replayHint'); };
-byId('replay').onclick = () => {
-    byId('replay').disabled = true;
-    byId('scenario').disabled = true;
-    byId('replayResult').textContent = t('checking');
-    send('replay', { scenario: byId('scenario').value });
-};
 byId('setupApproval').onclick = () => send('tab', { tab: 'check' });
 for (const id of ['reset', 'import', 'export']) onScopedEdit(byId(id), scope => send(id, { scope }));
-for (const id of ['install', 'uninstall', 'trustHook', 'revokeHook', 'reloadWindow', 'clear', 'readAll', 'exportDiagnostics']) {
-    byId(id).onclick = () => {
-        if (id === 'readAll' || id === 'clear') viewedHere.clear();
-        send(id);
-    };
+for (const id of ['install', 'uninstall', 'trustHook', 'revokeHook', 'reloadWindow', 'clear', 'exportDiagnostics']) {
+    byId(id).onclick = () => send(id);
 }
 send('ready');

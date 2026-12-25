@@ -2,17 +2,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
-const { observeSidebar } = require('./identity');
+const { observeSidebar, validId, hasNotificationTarget } = require('./identity');
 const { virtualId } = require('./remote-bridge');
+const { createTurnProof } = require('./turn-origin');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const editor = 'chatgpt.conversationEditor';
-
-function validId(value) {
-    return typeof value === 'string' && value.length === 36 &&
-        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) &&
-        value !== '00000000-0000-0000-0000-000000000000';
-}
 
 function activeSession(vscode) {
     return sessionId(vscode, vscode.window.tabGroups.activeTabGroup.activeTab?.input);
@@ -37,7 +32,7 @@ function validRoute(route) {
 }
 
 function requestOpen(route) {
-    const { host, windowId, session, project, id, previous } = route;
+    const { host, windowId, session, project, id } = route;
     return new Promise(resolve => {
         const socket = net.createConnection(pipeName(route));
         socket.setTimeout(8000, () => socket.destroy());
@@ -47,25 +42,40 @@ function requestOpen(route) {
             resolve(reply[0] === 49);
             socket.destroy();
         });
-        socket.write(JSON.stringify({ host, windowId, session, project, id, previous, verify: true,
+        socket.write(JSON.stringify({ host, windowId, session, project, id, verify: true,
             remote: route.remote, sourceId: route.sourceId, remoteSession: route.remoteSession }) + '\n');
     });
 }
 
+// Derive every path from the host's own log directory. Registrations may
+// name a window in this VS Code session, never an arbitrary log path.
+function localTurnProof(context, directory) {
+    const host = context.logUri?.fsPath && path.dirname(context.logUri.fsPath);
+    const root = host && path.dirname(path.dirname(host));
+    return createTurnProof(() => {
+        if (!root || path.basename(host) !== 'exthost') return [];
+        const rows = [];
+        for (const owner of registrations(directory)) {
+            if (owner.sourceId || owner.logSession !== path.basename(root) ||
+                typeof owner.logWindow !== 'string' || !/^window[1-9]\d*$/.test(owner.logWindow)) continue;
+            rows.push({ file: path.join(root, owner.logWindow, 'exthost', 'openai.chatgpt', 'Codex.log'),
+                windowId: owner.windowId });
+        }
+        return rows;
+    });
+}
+
 // Each activation owns a distinct endpoint, including after an extension host restart.
-function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
+function trackWorkspace(context, vscode, directory) {
     const hosts = path.join(directory, 'workspaces');
     const windowId = randomUUID();
     const file = path.join(hosts, process.pid + '.json');
     let previous = '';
     let retryRegistration;
-    let previousRoute;
     let disposed = false;
     const visiting = new Set();
-    const hint = observeSidebar(context, reset => update(reset ? 'sidebarReset' : 'sidebar'));
+    const hint = observeSidebar(context, update);
     let remote;
-    let lastView;
-    const dwell = new Map();
 
     // Only restore visits that VS Code brought back with this workspace.
     const saved = context.workspaceState?.get('visiting');
@@ -124,77 +134,18 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
         try { fs.rmSync(file, { force: true }); } catch { /* Lifetime checks reject stale hosts. */ }
     }
 
-    function view(owner) {
-        const group = vscode.window.tabGroups.activeTabGroup;
-        const foreground = owner.focused && vscode.window.state.active === true;
-        const connected = remote ? validId(owner.sourceId) : !vscode.env?.remoteName;
-        const editor = owner.activeSession;
-        // A sidebar hint can refer to an editor tab, including one just hidden.
-        const sidebar = owner.visibleSidebar && !owner.visibleSessions.length &&
-            !owner.sessions.includes(owner.visibleSidebar) ? owner.visibleSidebar : '';
-        const conflict = owner.visibleConversations?.length ||
-            (editor && owner.visibleSidebar && owner.visibleSidebar !== editor);
-        return {
-            session: foreground && connected && !conflict ? editor || sidebar : '',
-            sourceId: owner.sourceId, group: group.viewColumn ?? group, editor, foreground
-        };
-    }
-
-    function sameView(a, b) {
-        return a.session === b.session && a.sourceId === b.sourceId && a.group === b.group && a.editor === b.editor;
-    }
-
-    function cancelViewing() {
-        for (const timer of dwell.values()) clearTimeout(timer);
-        dwell.clear();
-    }
-
-    // A visit covers only receipts already present on entry. Each later notice
-    // needs a full dwell of its own, even if another timer is about to expire.
-    function watchView(target, id) {
-        if (dwell.has(id)) return;
-        const since = Date.now();
-        dwell.set(id, setTimeout(async () => {
-            dwell.delete(id);
-            if (disposed || !sameView(target, view(current()))) return;
-            try {
-                await onViewing({ session: target.session, sourceId: target.sourceId, since, ...(id && { id }) });
-            } catch { /* A receipt may have been cleared or the profile closed. */ }
-        }, 1500));
-    }
-
-    function notice(session, sourceId, id) {
-        if (disposed || !onViewing || !validId(id) || !validId(session)) return false;
-        const target = view(current());
-        if (!target.editor || target.session !== session || target.sourceId !== sourceId) return false;
-        watchView(target, id);
-        return true;
-    }
-
-    function updateViewing(owner, cause) {
-        const before = lastView;
-        const next = view(owner);
-        lastView = next;
-        if (cause === 'sidebarReset' && !before?.editor) return cancelViewing();
-        if (before && sameView(before, next)) return;
-        cancelViewing();
-        // Initial registration, SSH handshakes and heartbeats cannot establish a visit.
-        if (!before || !next.session || next.sourceId !== before.sourceId) return;
-        if (next.editor) {
-            const entered = cause === 'tabs' && (before.editor !== next.editor || before.group !== next.group);
-            if (entered || (cause === 'focus' && !before.foreground)) watchView(next);
-        } else if (cause === 'sidebar' && before.session && !before.editor && before.session !== next.session) {
-            // Only a live, unambiguous switch between two visible sidebar sessions.
-            watchView(next);
-        }
-    }
-
-    function update(cause) {
+    function update() {
         if (disposed) return;
         const registration = current();
-        if (onViewing) updateViewing(registration, cause);
         registration.editorPid = Number(process.env.VSCODE_PID || process.ppid);
-        if (!registration.roots.length) return clear();
+        if (!remote && !vscode.env?.remoteName && context.logUri?.fsPath) {
+            const folder = path.dirname(path.dirname(context.logUri.fsPath));
+            if (/^window[1-9]\d*$/.test(path.basename(folder))) {
+                registration.logWindow = path.basename(folder);
+                registration.logSession = path.basename(path.dirname(folder));
+            }
+        }
+        if (!registration.roots.length && !registration.logWindow) return clear();
         const contents = JSON.stringify(registration);
         clearTimeout(retryRegistration);
         if (contents !== previous) publishRegistration(contents);
@@ -248,15 +199,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
             }
             // openWith can resolve before VS Code publishes the active tab.
             for (let i = 0; i < 40 && !disposed && vscode.window.state.focused; i++) {
-                if (activeSession(vscode) === session && available()) {
-                    if (validRoute(route.previous)) previousRoute = route.previous;
-                    clearTimeout(dwell.get(undefined));
-                    dwell.delete(undefined);
-                    await onOpened(route.id, {
-                        session: route.session, sourceId: remote?.sourceId, since: Date.now()
-                    });
-                    return true;
-                }
+                if (activeSession(vscode) === session && available()) return true;
                 await delay(50);
             }
         } catch {
@@ -269,24 +212,13 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
         return false;
     }
 
-    function withPrevious(route) {
-        const owner = current();
-        const session = owner.activeSession || owner.visibleSidebar;
-        const previous = session && session !== route.session && owner.roots.length ? {
-            host: owner.host, windowId, project: owner.roots[0], session, id: randomUUID(),
-            ...(remote && { remote: true, sourceId: remote.sourceId, remoteSession: activeSession(vscode) })
-        } : undefined;
-        return { ...route, previous };
-    }
-
     async function open(route) {
         if (disposed || !validRoute(route)) return false;
-        const request = withPrevious(route);
-        return route.host === process.pid ? reveal(request) : requestOpen(request);
+        return route.host === process.pid ? reveal(route) : requestOpen(route);
     }
 
-    async function openTask(route, binding) {
-        if (disposed || !validId(route?.session) || !validId(route.id)) return false;
+    async function openNotification(route) {
+        if (disposed || !hasNotificationTarget(route)) return false;
         const owners = registrations(directory);
         const { session, id, project } = route;
         if (route.remote) {
@@ -300,21 +232,13 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
             }
             return validRoute(fresh) && open(fresh);
         }
-        // A task or receipt can outlive the window that published it.
-        const bound = binding && owners.some(owner => owner.windowId === binding.windowId && owner.roots.includes(binding.project));
-        const fresh = routeFor(owners, session, binding?.project || project, id, bound ? binding : undefined);
+        // A notification can outlive the window that published it.
+        const fresh = routeFor(owners, session, project, id);
         if (validRoute(fresh)) return open(fresh);
-        if (!binding && validRoute(route) && owners.some(owner => owner.host === route.host &&
+        if (validRoute(route) && owners.some(owner => owner.host === route.host &&
             owner.windowId === route.windowId && owner.roots.includes(project))) return open(route);
         if (vscode.env?.remoteName) return false;
-        return reveal(withPrevious({ session, id }), true);
-    }
-
-    async function back() {
-        const route = previousRoute;
-        previousRoute = undefined;
-        if (route && await open(route)) return;
-        await vscode.commands.executeCommand('workbench.action.navigateBack');
+        return reveal({ session, id }, true);
     }
 
     const server = net.createServer(socket => {
@@ -353,7 +277,7 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
     } catch { /* The registry is optional. */ }
     context.subscriptions.push(
         vscode.workspace.onDidChangeWorkspaceFolders(update),
-        vscode.window.onDidChangeWindowState(() => update('focus')),
+        vscode.window.onDidChangeWindowState(update),
         vscode.window.tabGroups.onDidChangeTabs(event => {
             if (visiting.size && event?.closed?.length) {
                 const open = new Set(current().sessions);
@@ -364,17 +288,16 @@ function trackWorkspace(context, vscode, directory, onOpened, onViewing) {
                 }
                 if (visiting.size !== before) saveVisits();
             }
-            update('tabs');
+            update();
         }),
-        vscode.window.tabGroups.onDidChangeTabGroups(() => update('tabs')),
+        vscode.window.tabGroups.onDidChangeTabGroups(update),
         { dispose() {
             disposed = true;
-            cancelViewing();
             server.close();
             clear();
         } }
     );
-    return { current, open, openTask, back, notice, windowId, setRemote(value) { remote = value; update(); } };
+    return { current, open, openNotification, windowId, setRemote(value) { remote = value; update(); } };
 }
 
 // A background editor can own a resumed session whose original cwd is elsewhere.
@@ -418,24 +341,24 @@ function remoteRoute(owners, task, id) {
     return { ...route, host, windowId, focused, activeSession };
 }
 
-function routeFor(owners, session, cwd, id, binding) {
+function routeFor(owners, session, cwd, id, originWindowId) {
     owners = owners.filter(owner => !owner.sourceId);
+    const origin = originWindowId && owners.find(owner => owner.windowId === originWindowId);
+    if (origin) owners = [origin];
     const directory = String(cwd || '').replaceAll('/', '\\').replace(/^\\\\\?\\/, '').replace(/\\+$/, '');
     const fallback = { session, project: directory, id, source: 'session' };
     if (!validId(session)) return fallback;
-    const manual = owners.find(owner => owner.windowId === binding?.windowId && owner.roots.includes(binding?.project));
-    if (binding && !manual) return { ...fallback, project: binding.project, ambiguous: true };
     const local = owners.filter(owner => !owner.visiting?.includes(session));
     const tabs = local.filter(owner => owner.activeSession === session || owner.sessions?.includes(session));
     const visible = local.filter(owner => owner.visibleSidebar === session);
     const sidebars = visible.length ? visible : local.filter(owner => owner.sidebar === session);
-    const editors = manual ? [manual] : tabs.length ? tabs : sidebars;
+    const editors = tabs.length ? tabs : sidebars;
     const candidates = [];
     for (const owner of editors.length ? editors : owners) {
         for (const root of owner.roots) {
             if (typeof root !== 'string' || !/^[a-z]:\\./i.test(root)) continue;
             const matches = (directory + '\\').toLowerCase().startsWith(root.toLowerCase() + '\\');
-            if (manual ? root === binding.project : matches || (editors.length && owner.roots.length === 1)) {
+            if (matches || (editors.length && owner.roots.length === 1)) {
                 candidates.push({ owner, root });
             }
         }
@@ -446,10 +369,10 @@ function routeFor(owners, session, cwd, id, binding) {
     if (candidates[0].root.length === candidates[1]?.root.length) return { ...fallback, ambiguous: true };
     const { owner, root } = candidates[0];
     const { host, windowId, focused, activeSession, name } = owner;
-    const source = manual ? 'manual' : tabs.length ? 'editor' : sidebars.length ? 'sidebar' :
+    const source = tabs.length ? 'editor' : sidebars.length ? 'sidebar' :
         owner.roots.length > 1 ? 'multi' : 'workspace';
     return { host, windowId, session, project: root, focused, name, id, source,
         activeSession: activeSession || owner.visibleSidebar || '' };
 }
 
-module.exports = { trackWorkspace, registrations, routeFor, remoteRoute };
+module.exports = { trackWorkspace, localTurnProof, registrations, routeFor, remoteRoute };

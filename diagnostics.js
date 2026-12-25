@@ -8,7 +8,7 @@ const failures = ['error', 'partial', 'audioError', 'expired'];
 const { trustStates } = require('./hooks');
 
 function setupMuted(settings) {
-    if (!settings.enabled || settings.presentation || settings.mode === 'silent' || settings.muteUntil > Date.now()) {
+    if (!settings.enabled || settings.mode === 'silent' || settings.muteUntil > Date.now()) {
         return true;
     }
     // Match Test-ChimeQuietHours in local time, including the start but excluding the end.
@@ -66,6 +66,15 @@ function checkAudioFiles(settings, powershell) {
     return { powershell: fs.existsSync(powershell), missing };
 }
 
+function recentDiagnostics(entries) {
+    const failure = entries.find(item => failures.includes(item.reason));
+    const latest = entries[0];
+    const lastEvent = latest ? { at: latest.at, event: latest.event,
+        project: typeof latest.project === 'string' ? latest.project : '' } : null;
+    if (latest?.trigger) lastEvent.trigger = latest.trigger;
+    return { lastEvent, lastError: failure ? { at: failure.at, reason: failure.reason } : null };
+}
+
 async function inspectAudio(settings, directory, powershell) {
     const result = {
         ...checkAudioFiles(settings, powershell), voice: false, voices: [], output: false,
@@ -76,14 +85,7 @@ async function inspectAudio(settings, directory, powershell) {
         result.queue = waiting.filter(file => file.isFile() && file.name.endsWith('.wait')).length;
     } catch { /* The queue is created on first playback. */ }
     try {
-        const entries = history(directory);
-        const failure = entries.find(item => failures.includes(item.reason));
-        if (failure) result.lastError = { at: failure.at, reason: failure.reason };
-        if (entries.length) {
-            const { at, event, project, trigger } = entries[0];
-            result.lastEvent = { at, event, project: typeof project === 'string' ? project : '' };
-            if (trigger) result.lastEvent.trigger = trigger;
-        }
+        Object.assign(result, recentDiagnostics(history(directory)));
     } catch { /* History may have been cleared by another window. */ }
     if (!result.powershell) return result;
     try {
@@ -148,7 +150,6 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
             enabled: settings.enabled === true,
             desktop: settings.desktop === true,
             flash: settings.flash === true,
-            floating: settings.floating === true,
             voice: settings.voice === true,
             focusQuiet: settings.focusQuiet === true,
             focusWait: settings.focusWait === true,
@@ -162,4 +163,4 @@ function diagnosticReport({ version, connection = {}, trust = {}, diagnostics, s
     };
 }
 
-module.exports = { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles };
+module.exports = { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles, recentDiagnostics };

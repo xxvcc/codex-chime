@@ -1,6 +1,7 @@
 const childProcess = require('node:child_process');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
+const { taskClient } = require('./sources');
 const { virtualId } = require('./remote-bridge');
 const { registrations, remoteRoute, routeFor } = require('./workspace');
 
@@ -27,8 +28,8 @@ function targets(tasks, owners, localHook, allowProject = false) {
     for (const task of tasks) {
         if (!task.running || (task.remote ? !task.online : localHook)) continue;
         // A desktop or terminal turn can share the same project as a VS Code card.
-        if (!task.remote && task.client && task.client !== 'vscode') continue;
-        const route = task.remote ? remoteRoute(owners, task, '') : routeFor(owners, task.threadId, task.cwd, '');
+        if (!taskClient(task)) continue;
+        const route = task.remote ? remoteRoute(owners, task, '') : routeFor(owners, task.threadId, task.cwd, '', task.originWindowId);
         const owner = byWindow.get(route.windowId);
         if (route.ambiguous) {
             for (const item of owners) {
@@ -80,7 +81,7 @@ function targets(tasks, owners, localHook, allowProject = false) {
         const callIds = candidates.map(row => row.callId).sort();
         const callId = virtualId('approval-project', project, ...callIds);
         result.push({ ...window, callId, callIds, project: {
-            windowId: owner.windowId, project, name: owner.name, hostLabel: owner.hostLabel,
+            windowId: owner.windowId, turnVerified: true, project, name: owner.name, hostLabel: owner.hostLabel,
             sourceId: owner.sourceId, approvalKey: callId, candidates
         } });
     }
@@ -103,8 +104,12 @@ function confirm(previous, requested, matches, current, prior = new Map(), delay
         if (!matches.includes(id) || !requested.some(item => item.id === id && item.callId === callId &&
             item.editor === target.editor && item.title === target.title)) continue;
         const sample = JSON.stringify([callId, target.editor, target.title]);
-        samples.set(id, sample);
-        if (previous.get(id) !== sample) continue;
+        const first = previous.get(id);
+        if (first?.sample !== sample) {
+            samples.set(id, { sample, at: now });
+            continue;
+        }
+        samples.set(id, first);
         const key = task?.threadId || callId;
         const existing = prior.get(key);
         const same = existing?.sample === sample && existing.id === id;
@@ -113,7 +118,9 @@ function confirm(previous, requested, matches, current, prior = new Map(), delay
         // Recheck the card before claiming a deduplication key. A card hidden
         // during review can be shown later for the same pending operation.
         const due = !sent && now >= since + delay * 1000;
-        if (due) ready.push(target);
+        // The confirmation and review delays must not make an old approval
+        // appear new when alerts are switched back on during either wait.
+        if (due) ready.push({ ...target, updatedAt: first.at });
         active.set(key, { ...target, sample, since, sent: sent || due });
     }
     return { samples, active, ready };
@@ -180,12 +187,12 @@ function watchCards({ directory, powershell, extensionPath, connection, changed,
             request = undefined;
             if (result.ready.length || prior.size !== active.size ||
                 [...active].some(([id, card]) => prior.get(id)?.callId !== card.callId)) changed();
-            for (const { task, callId, callIds = [callId], project } of result.ready) {
+            for (const { task, callId, callIds = [callId], project, updatedAt } of result.ready) {
                 if (callIds.some(id => reported.has(id))) continue;
                 if (project) {
-                    if (onProjectApproval(project) === false) continue;
+                    if (onProjectApproval(project, updatedAt) === false) continue;
                 } else {
-                    notify({ ...task, kind: 'approval', card: true, callId, updatedAt: Date.now() });
+                    notify({ ...task, kind: 'approval', card: true, callId, updatedAt });
                 }
                 // Reopening a tab or splitting its editor changes the evidence,
                 // but does not create a new underlying tool call.

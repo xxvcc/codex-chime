@@ -19,7 +19,8 @@ function setup(t) {
         scheme: 'vscode-remote', authority: 'ssh-remote+dev', path: '/srv/work',
         with(changes) { return { ...this, ...changes }; }
     };
-    const hello = { protocol: 1, sourceId: randomUUID(), roots: ['a'.repeat(32)], status: 'listening' };
+    const hello = { protocol: 1, vscodeOnly: true, turnVerified: true, sourceId: randomUUID(),
+        roots: ['a'.repeat(32)], status: 'listening' };
     const files = new Map([['ready', Buffer.alloc(0)], ['hello.json', Buffer.from(JSON.stringify(hello))]]);
     const settings = { remoteHomes: { workspaceValue: { dev: '/workspace/redirect' } } };
     const lab = { settings, files, hello, calls: [], legacy: [], root };
@@ -85,6 +86,25 @@ test('only the global SSH alias selects the home, including encoded VS Code auth
     }
 });
 
+test('literal hexadecimal aliases take priority over decoding or the legacy home', async t => {
+    const lab = setup(t);
+    const encoded = Buffer.from(JSON.stringify({ hostName: 'dev' })).toString('hex');
+    lab.settings.codexHome = { globalValue: '/legacy' };
+    for (const alias of ['a'.repeat(25), 'b'.repeat(32), encoded]) {
+        lab.settings.remoteHomes.globalValue = { dev: '/decoded', [alias]: '/literal' };
+        lab.root.authority = 'ssh-remote+' + alias;
+        assert.equal(selectedHome(lab.api, lab.root.authority), '/literal');
+    }
+    lab.root.authority = 'ssh-remote+' + 'a'.repeat(25);
+    lab.settings.remoteHomes.globalValue = { ['a'.repeat(25)]: '/literal' };
+    lab.files.delete('ready');
+    lab.files.set('failure', Buffer.from('runtime'));
+    lab.bridge.sync(true);
+    await tick();
+    assert.equal(lab.bridge.state.reason, 'runtime');
+    assert.deepEqual(lab.legacy, []);
+});
+
 test('untrusted windows stay idle and a mapped host never falls back to a different home', async t => {
     const lab = setup(t);
     lab.api.workspace.isTrusted = false;
@@ -117,6 +137,7 @@ test('the hidden terminal loads the shipped payload and only acknowledges accept
     assert.equal(options.cwd, lab.root);
     assert.equal(options.shellArgs.at(-1), createHash('sha256').update(lab.files.get('bundle.gz')).digest('hex'));
     assert.equal(lab.payload.files['worker.js'], fs.readFileSync(path.join(__dirname, '../remote/worker.js'), 'utf8'));
+    assert.equal(lab.payload.files['turn-origin.js'], fs.readFileSync(path.join(__dirname, '../turn-origin.js'), 'utf8'));
     const { token } = lab.payload.options;
     const task = { threadId: randomUUID(), turnId: randomUUID(), projectKey: lab.hello.roots[0], status: 'completed' };
     const frame = { ...lab.hello, now: Date.now(), seq: 1, tasks: [task], events: [{ ...task, kind: 'complete' }] };

@@ -16,7 +16,8 @@ function mergeTask(prior, row) {
     const peer = latest === row ? prior : row;
     // A peer with identical progress can keep this task reachable even if the
     // most recent publisher closed. A stale pending list cannot restore it.
-    if (!latest.online && peer.online && latest.turnId === peer.turnId && latest.status === peer.status &&
+    if (!latest.online && peer.online && latest.cwd === peer.cwd &&
+        latest.turnId === peer.turnId && latest.status === peer.status &&
         latest.logEpoch === peer.logEpoch && latest.logOffset === peer.logOffset &&
         latest.suspectedCount === peer.suspectedCount && latest.remaining === peer.remaining &&
         isDeepStrictEqual(latest.approvalIds, peer.approvalIds) && isDeepStrictEqual(latest.questionIds, peer.questionIds)) {
@@ -80,7 +81,7 @@ function remoteInbox(directory) {
         }
     }
 
-    function collect({ names, batches, sent, rows, events, enabled, now }) {
+    function collect({ names, batches, sent, rows, events, enabled, now, since }) {
         let error;
         const saved = loadLedger(names);
         if (!saved) throw new Error('Unreadable inbox ledger');
@@ -96,7 +97,12 @@ function remoteInbox(directory) {
                     error = 'batch';
                     continue;
                 }
-                if (!enabled || now - batch.at > 60000) {
+                // A newly enabled peer may publish before the leader sees
+                // the settings change. Leave its fresh work for the next poll.
+                if (Number.isSafeInteger(batch.remoteAlertsSince) && batch.remoteAlertsSince > since &&
+                    now - batch.at <= 60000) continue;
+                if (!enabled || batch.vscodeOnly !== true || batch.turnVerified !== true || now - batch.at > 60000 ||
+                    (batch.remoteAlertsSince ?? 0) !== since) {
                     finished.push(file);
                     continue;
                 }
@@ -106,6 +112,7 @@ function remoteInbox(directory) {
                         error = 'batch';
                         continue;
                     }
+                    if (event.client !== 'remote' || event.turnVerified !== true) continue;
                     const key = eventKey(event);
                     if (next.has(key) || leased.has(key)) continue;
                     const row = rows.get(event.threadId);
@@ -113,6 +120,9 @@ function remoteInbox(directory) {
                         deferred = true;
                         continue;
                     }
+                    // An older window or collector can leave behind a batch
+                    // for a different root. Do not mark the valid root sent.
+                    if (event.cwd !== row.cwd) continue;
                     if (!currentEvent(event, row)) {
                         next.set(key, now);
                         dirty = true;
@@ -141,7 +151,7 @@ function remoteInbox(directory) {
         return error;
     }
 
-    function scan(enabled, now = Date.now()) {
+    function scan(enabled, now = Date.now(), since = 0) {
         const rows = new Map();
         const visible = new Set();
         const draining = new Set();
@@ -184,7 +194,8 @@ function remoteInbox(directory) {
                     cache.delete(file);
                     continue;
                 }
-                if (!enabled) continue;
+                if (!enabled || data.vscodeOnly !== true || data.turnVerified !== true ||
+                    (data.remoteAlertsSince ?? 0) !== since) continue;
                 let online = data.online === true && now - data.at < 45000;
                 if (online) {
                     try { process.kill(data.pid, 0); } catch { online = false; }
@@ -197,6 +208,7 @@ function remoteInbox(directory) {
                         error = 'state';
                         continue;
                     }
+                    if (task.client !== 'remote' || task.turnVerified !== true) continue;
                     if (index < data.tasks.length) visible.add(task.threadId);
                     else if (!(task.expires > now)) continue;
                     const row = { ...task, online, snapshotAt: task.snapshotAt ?? data.at };
@@ -209,7 +221,7 @@ function remoteInbox(directory) {
         for (const key of cache.keys()) if (!names.has(path.basename(key))) cache.delete(key);
         const events = [];
         if (batches.length || sent.length) {
-            try { error = collect({ names, batches, sent, rows, events, enabled, now }) || error; }
+            try { error = collect({ names, batches, sent, rows, events, enabled, now, since }) || error; }
             catch { error = 'ledger'; }
         }
         const tasks = [];

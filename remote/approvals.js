@@ -154,35 +154,42 @@ function hookState(directory, python = pythonPath()) {
 
 function matches(request, tool) {
     if (request.callHash) return (tool.callHash ?? digest(tool.id)) === request.callHash;
-    if ((tool.toolHash ?? digest(tool.name)) === request.toolHash) return true;
+    if ((tool.toolHash ?? digest(tool.name)) === request.toolHash ||
+        (tool.originalToolHash && tool.originalToolHash === request.toolHash)) return true;
     return request.toolHash === digest('Bash') &&
         (tool.toolHash ? tool.shell : ['shell', 'shell_command', 'exec_command', 'local_shell'].includes(tool.name));
 }
 
-// A hook can precede the rollout entry. Exclude earlier completed tools and
-// commands started after this request's first possible completion. Concurrent
-// candidates keep the request open until all of them finish.
+// A hook can precede the rollout entry. A command that started executing
+// no longer needs approval even if the command itself is still running.
+// Without an exact call ID, keep overlapping candidates until all resolve.
 function pendingApprovals(task, records) {
     if (!task.running) return [];
     const turn = digest(task.turnId);
     const pending = new Map();
     for (const record of records) {
         if (record.threadId !== task.threadId || record.turnHash !== turn) continue;
-        const matching = task.tools.filter(tool => matches(record, tool));
-        const archived = task.resolvedTools?.filter(tool => matches(record, tool)) || [];
-        const possible = tool => record.callHash || !tool.doneAt || tool.doneAt >= record.at;
-        const candidates = matching.filter(possible);
-        const firstEnd = Math.min(...candidates.map(tool => tool.doneAt || Infinity),
-            ...archived.filter(possible).map(tool => tool.doneAt || Infinity));
-        const unresolved = candidates.some(tool => !tool.done && (!tool.at || tool.at <= firstEnd));
-        if ((matching.length || archived.length) && !unresolved) continue;
+        let matched = false;
+        let firstResolution = Infinity;
+        let firstPending = Infinity;
+        for (const group of [task.tools, task.pendingTools, task.resolvedTools]) {
+            for (const tool of group || []) {
+                if (!matches(record, tool)) continue;
+                matched = true;
+                const resolvedAt = tool.approvalResolvedAt ?? tool.doneAt;
+                if (!record.callHash && resolvedAt < record.at) continue;
+                if (resolvedAt != null) firstResolution = Math.min(firstResolution, resolvedAt);
+                else if (!tool.done) firstPending = Math.min(firstPending, tool.at ?? 0);
+            }
+        }
+        if (matched && (firstPending === Infinity || firstPending > firstResolution)) continue;
         const id = record.callHash ? digest(JSON.stringify([task.threadId, turn, record.callHash])) : record.id;
         if (!pending.has(id)) pending.set(id, record.callHash ? { ...record, id } : record);
     }
     return [...pending.values()];
 }
 
-function requests(folder) {
+function requests(folder, collect = true) {
     const latest = [];
     const cutoff = Date.now() - 86400000;
     for (const name of fs.readdirSync(folder)) {
@@ -193,7 +200,7 @@ function requests(folder) {
             const item = JSON.parse(readFile(file, 1024));
             if (!Number.isSafeInteger(item.at) || item.at < cutoff) {
                 fs.rmSync(file, { force: true });
-            } else if (uuid.test(item.threadId) && item.at <= Date.now() + 1000) {
+            } else if (collect && uuid.test(item.threadId) && item.at <= Date.now() + 1000) {
                 latest.push({ ...item, id });
             }
         } catch { /* Other windows may have removed expired records. */ }

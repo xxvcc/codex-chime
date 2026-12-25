@@ -1,31 +1,32 @@
-// The rollout header identifies the client that created the conversation.
-// Desktop also uses source "vscode", so its originator takes precedence.
-const clients = ['vscode', 'remote', 'desktop', 'cli'];
+// Creation metadata identifies a candidate session, not the origin of its next turn.
+const clients = ['vscode', 'remote'];
 
 function sessionClient(meta) {
-    if (meta?.originator === 'codex_work_desktop') return 'desktop';
-    if (meta?.originator === 'codex_vscode') return 'vscode';
-    if (meta?.source === 'cli' || meta?.source === 'exec') return 'cli';
-    if (meta?.source === 'vscode' && !meta.originator) return 'vscode';
+    if (meta?.source === 'vscode' && meta.originator === 'codex_vscode') return 'vscode';
 }
 
-function sourceSettings(saved, existing) {
-    // Earlier versions monitored all clients. A new installation starts with VS Code only.
-    const sources = { vscode: true, remote: true, desktop: existing, cli: existing };
-    for (const client of clients) {
-        if (typeof saved?.[client] === 'boolean') sources[client] = saved[client];
-    }
-    return sources;
+function remoteMonitoring(settings) {
+    return settings?.monitor !== false && settings?.remoteMonitor !== false;
 }
 
-function sourceEnabled(sources, client) {
-    return !clients.includes(client) || sources?.[client] !== false;
+// Network transport alone is not proof of the client that created a session.
+function taskClient(task) {
+    if (task.turnVerified !== true) return;
+    const expected = task.remote ? 'remote' : 'vscode';
+    if (task.client === expected) return expected;
 }
 
-function receiptClient(item, ref = item) {
-    if (ref?.route?.remote || item.trigger === 'remote') return 'remote';
-    if (clients.includes(item.client)) return item.client;
-    if (clients.includes(ref?.client)) return ref.client;
+// Older remote collectors included terminal sessions. Only new receipts
+// can attest to the editor filter. Reject conflicting or missing clients.
+function receiptClient(item, ref) {
+    const client = item.client ?? ref?.client;
+    if (ref?.client != null && ref.client !== client) return;
+    if ([item.vscodeOnly, ref?.vscodeOnly].some(value => value !== undefined && value !== true)) return;
+    const remote = item.trigger === 'remote' || item.route?.remote || ref?.route?.remote;
+    if (client === 'vscode' && !remote) return client;
+    if (client !== 'remote' || item.vscodeOnly !== true || (ref && ref.vscodeOnly !== true)) return;
+    if ((item.route && !item.route.remote) || (ref?.route && !ref.route.remote)) return;
+    return client;
 }
 
-module.exports = { clients, sessionClient, sourceSettings, sourceEnabled, receiptClient };
+module.exports = { clients, sessionClient, remoteMonitoring, taskClient, receiptClient };

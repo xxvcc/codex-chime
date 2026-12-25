@@ -53,18 +53,23 @@ const extensionUuid = '90b52117-6fd1-4f1c-9e14-256bd6e21d79';
 
 // An installation can be in a custom server directory. Do not follow
 // redirects inside the extension, or run programs writable by other users.
-function trustedFile(file, executable = false) {
+function trustedPath(file, directory = false) {
     if (!path.isAbsolute(file) || path.normalize(file) !== file || /[\x00-\x1f]/.test(file)) return false;
     const uid = process.getuid();
     for (let item = file; item !== '/'; item = path.dirname(item)) {
         const stat = fs.lstatSync(item);
         if (stat.uid !== uid && stat.uid !== 0) return false;
-        if (item === file ? !stat.isFile() : !stat.isDirectory()) return false;
+        if (item === file && !directory ? !stat.isFile() : !stat.isDirectory()) return false;
         if (stat.mode & 0o022) {
             // A private installation may sit below a root-owned sticky /tmp.
             if (item === file || stat.uid !== 0 || !(stat.mode & 0o1000)) return false;
         }
     }
+    return true;
+}
+
+function trustedFile(file, executable = false) {
+    if (!trustedPath(file)) return false;
     if (executable) fs.accessSync(file, fs.constants.X_OK);
     return true;
 }
@@ -110,13 +115,61 @@ function codexPath(directory, folder) {
     if (trustedFile(executable, true)) return executable;
 }
 
+function serverLayout() {
+    const home = os.userInfo().homedir;
+    const server = path.dirname(process.execPath);
+    const layout = /^(.*)\/(?:cli\/servers\/(?:Stable|Insiders)-[a-f0-9]{40}\/server|bin\/[a-f0-9]{40})$/.exec(server);
+    const root = layout ? layout[1] : path.join(home, '.vscode-server');
+    return { home, server, layout, root };
+}
+
+// A workspace extension knows its exact extension host. Never widen that
+// scope when this window has no readable Codex output channel.
+function extensionTurnLogs(logDirectory) {
+    if (process.platform !== 'linux' || typeof logDirectory !== 'string' || !path.isAbsolute(logDirectory)) return [];
+    try {
+        const file = path.join(path.dirname(logDirectory), extensionId, 'Codex.log');
+        if (trustedFile(file)) return [{ file }];
+    } catch { /* The channel may not exist until the first submission. */ }
+    return [];
+}
+
+// The terminal worker has no ExtensionContext. Search only this Linux
+// server's extension hosts. The collector separately enforces project roots.
+function discoverTurnLogs() {
+    if (process.platform !== 'linux') return [];
+    const logs = [];
+    try {
+        const { root, layout } = serverLayout();
+        const agent = process.env.VSCODE_AGENT_FOLDER;
+        if (!layout && agent && path.resolve(agent) !== root) return [];
+        const base = path.join(root, 'data', 'logs');
+        if (!trustedPath(base, true)) return [];
+        const sessions = fs.readdirSync(base).filter(name => /^\d{8}T\d{6}$/.test(name)).sort().reverse();
+        for (const session of sessions.slice(0, 3)) {
+            const directory = path.join(base, session);
+            try {
+                if (!trustedPath(directory, true)) continue;
+                // A long-lived server can retain many closed extension hosts.
+                const hosts = fs.readdirSync(directory).filter(name => /^exthost\d+$/.test(name))
+                    .sort((a, b) => Number(b.slice(7)) - Number(a.slice(7)));
+                for (const host of hosts.slice(0, 32)) {
+                    const file = path.join(directory, host, extensionId, 'Codex.log');
+                    try {
+                        if (trustedFile(file)) logs.push({ file });
+                    } catch { /* Missing channel or a closing extension host. */ }
+                    if (logs.length === 16) return logs;
+                }
+            } catch { /* An old server session may have been removed. */ }
+        }
+    } catch { return []; }
+    return logs;
+}
+
 async function discoverCodex() {
     if (process.platform !== 'linux' || !['arm64', 'x64'].includes(process.arch)) return;
     try {
-        const home = os.userInfo().homedir;
-        const server = path.dirname(process.execPath);
-        const layout = /^(.*)\/(?:cli\/servers\/(?:Stable|Insiders)-[a-f0-9]{40}\/server|bin\/[a-f0-9]{40})$/.exec(server);
-        const root = layout ? layout[1] : path.join(home, '.vscode-server');
+        const { home, server, layout, root } = serverLayout();
         const directory = path.join(root, 'extensions');
         const location = layout ? await locateExtension(server, root, home).catch(() => undefined) : undefined;
         return codexPath(directory, location || registeredExtension(directory));
@@ -126,4 +179,4 @@ async function discoverCodex() {
     }
 }
 
-module.exports = { bootstrapShell, discoverCodex };
+module.exports = { bootstrapShell, discoverCodex, discoverTurnLogs, extensionTurnLogs };

@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { completionGroups, stalledTasks } = require('../activity');
 
 function start(threadId) {
-    return { threadId, turnId: threadId + '-turn', kind: 'started', running: true };
+    return { turnVerified: true, client: 'vscode', threadId, turnId: threadId + '-turn', kind: 'started', running: true };
 }
 
 function end(task, kind = 'complete') {
@@ -28,21 +28,23 @@ test('overlapping turns replace the last alert and share the same decision with 
     assert.equal(group.observe([single, end(single)], [], true).at(-1).kind, 'complete');
 });
 
-test('disabling a client removes running and finished contributions without losing other groups', () => {
+test('stopping SSH drops its active and finished turns and preserves the local group', () => {
     const group = completionGroups();
-    const a = { ...start('a'), client: 'desktop' };
-    const b = { ...start('b'), client: 'vscode' };
-    const c = { ...start('c'), client: 'remote' };
-    const d = { ...start('d'), client: 'desktop' };
-    group.observe([a, b, c, d, end(a), end(b)], [c, d], true);
-    group.excludeDisabled({ desktop: false });
-    const last = group.observe([end(c)], [], true);
+    const a = start('a'), b = start('b');
+    const c = { ...start('c'), client: 'remote', remote: true };
+    const d = { ...start('d'), client: 'remote', remote: true };
+    const other = { ...start('other'), client: 'desktop' };
+    const unknown = { ...start('unknown'), client: undefined };
+    group.observe([a, b, c, d, other, unknown, end(other), end(a), end(c)], [b, d, unknown], true);
+    group.excludeRemote();
+    const last = group.observe([end(b)], [], true);
     assert.equal(last[0].kind, 'allDone');
-    assert.equal(last[0].client, 'remote');
+    assert.equal(last[0].client, 'vscode');
     assert.equal(last[0].counts.total, 2);
-    group.observe([a, b, end(a)], [b], true);
-    group.excludeDisabled({ desktop: false });
-    assert.equal(group.observe([end(b)], [], true)[0].kind, 'complete');
+    group.observe([a, c, end(c)], [a], true);
+    group.excludeRemote();
+    assert.equal(group.observe([end(a)], [], true)[0].kind, 'complete');
+    assert.deepEqual(group.observe([other, end(other), unknown], [unknown], true), []);
 });
 
 test('missing logs, restored sessions and disabled summaries cannot create a phantom group', () => {
@@ -99,26 +101,23 @@ test('the next independent start cannot suppress a summary in the same scan', ()
 
 test('one stall alert per idle period, excluding restored sessions and pending prompts', () => {
     const seen = new Map();
-    const task = { ...start('a'), client: 'desktop', lastActivity: 100 };
-    const row = { id: 'receipt', running: true, stale: true, pendingCount: 1 };
-    const snapshot = { tasks: [row], routes: { receipt: { session: 'a' } } };
-    const check = (enabled = true) => stalledTasks([task], snapshot, seen, () => enabled);
+    const task = { ...start('a'), client: 'vscode', lastActivity: 100 };
+    const stalled = {};
+    const check = () => stalledTasks([task], stalled, seen);
     assert.equal(check().length, 0);
-    row.pendingCount = 0;
+    stalled.a = task.lastActivity;
     task.restored = true;
     assert.equal(check().length, 0);
     task.restored = false;
-    assert.equal(check(false).length, 0);
     const [alert] = check();
     assert.equal(alert.activityAt, 100);
-    assert.equal(alert.client, 'desktop');
+    assert.equal(alert.client, 'vscode');
     assert.equal(check().length, 0);
     task.lastActivity = 200;
-    row.stale = false;
     assert.equal(check().length, 0);
-    row.stale = true;
+    stalled.a = task.lastActivity;
     assert.equal(check()[0].activityAt, 200);
-    row.running = false;
+    task.running = false;
     assert.equal(check().length, 0);
     assert.equal(seen.size, 0);
 });

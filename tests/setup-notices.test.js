@@ -45,6 +45,19 @@ test('each issue is claimed once across windows until its last reporter recovers
     assert.notEqual(next.token, ticket.token);
 });
 
+test('failed notice replacement leaves the previous claim intact and no temporary file', t => {
+    const { first, peer, dir } = setup(t);
+    const file = path.join(dir, 'setup-notices.json');
+    assert.equal(first.sync([remote], true).key, remote);
+    const original = fs.readFileSync(file, 'utf8');
+    const fail = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    assert.equal(peer.sync([remote, local], true), undefined);
+    fail.mock.restore();
+    assert.deepEqual(fs.readdirSync(dir), ['setup-notices.json']);
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+    assert.equal(peer.sync([remote, local], true).key, local);
+});
+
 test('a 30-minute reminder survives a reload, waits out quiet mode and fires once', t => {
     const { first, peer, open, tick } = setup(t);
     const ticket = first.sync([remote], true);

@@ -7,21 +7,19 @@ const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const integration = require('./integration');
 const { confirmHook, consentMessage } = require('./consent');
-const { replay } = require('./replay');
-const { readSettings, updateSettings, setPresentation, history, pendingEntries, reference, markRead, checkWave,
-    signals, validPolicy, themes, builtins } = require('./settings');
+const { readSettings, updateSettings, createMasterSwitch, retireLegacyData, recordReader, reference, checkWave,
+    signals, validPolicy, themes, builtins, setEventRing } = require('./settings');
 const { packSounds, unpackSounds } = require('./soundpack');
 
 const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const directory = path.join(home, 'codex-chime');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-const { trackWorkspace, registrations } = require('./workspace');
-const { autoRead } = require('./auto-read');
-const { clients, receiptClient, sourceEnabled } = require('./sources');
+const { trackWorkspace, localTurnProof } = require('./workspace');
+const { receiptClient, remoteMonitoring } = require('./sources');
 const { logService } = require('./log-service');
-const { shareTasks, floatingPanel } = require('./live');
-const { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles } = require('./diagnostics');
+const { shareLive, projectRule } = require('./live');
+const { inspectAudio, diagnosticReport, setupMuted, systemQuiet, checkAudioFiles, recentDiagnostics } = require('./diagnostics');
 const { setupIssues } = require('./setup-health');
 const { setupNotices } = require('./setup-notices');
 const { remoteBridge } = require('./remote-bridge');
@@ -49,27 +47,30 @@ function webPage(context, webview) {
         .replaceAll('{{media}}', webview.asWebviewUri(base).toString());
 }
 
-async function pickMute(en) {
-    const options = [15, 30, 60].map(minutes => ({
-        label: en ? 'Mute for ' + minutes + ' minutes' : '静音 ' + minutes + ' 分钟', minutes
-    }));
-    options.unshift({ label: en ? 'Resume now' : '立即恢复', minutes: 0 });
-    const picked = await vscode.window.showQuickPick(options, { title: en ? 'Codex Chime · Snooze' : 'Codex Chime · 临时静音' });
+async function pickMute(en, paused) {
+    const options = [
+        { label: en ? 'Pause for 15 min' : '暂停 15 分钟', minutes: 15 },
+        { label: en ? 'Pause for 30 min' : '暂停 30 分钟', minutes: 30 },
+        { label: en ? 'Pause for 1 hour' : '暂停 1 小时', minutes: 60 }
+    ];
+    if (paused) options.push({ label: en ? 'Resume alerts' : '恢复提醒', minutes: 0 });
+    const picked = await vscode.window.showQuickPick(options, { title: en ? 'Codex Chime · Pause alerts' : 'Codex Chime · 暂停提醒' });
     return picked?.minutes;
 }
 
-async function preview(context, kind, project) {
+async function preview(context, kind, project, signal) {
     const player = path.join(context.extensionPath, 'codex-sound.ps1');
     const args = ['-NoProfile', '-NonInteractive', '-File', player, '-Signal', signals[kind], '-Preview'];
     if (project) args.push('-Project', project);
     try {
-        await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 9000 });
+        await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 9000, signal });
     } catch {
+        if (signal?.aborted) return;
         throw new Error('试听失败，请检查 WAV 文件、音频设备和 Windows PowerShell。');
     }
 }
 
-async function testChannel(context, channel, language, selected, kind) {
+async function testChannel(context, channel, language, selected, kind, signal) {
     const script = path.join(context.extensionPath, 'chime-windows.ps1');
     const document = vscode.window.activeTextEditor?.document;
     const workspace = (document && vscode.workspace.getWorkspaceFolder(document.uri))
@@ -80,7 +81,7 @@ async function testChannel(context, channel, language, selected, kind) {
     if (project) args.push('-TestProject', project);
     if (kind) args.push('-TestKind', kind);
     try {
-        const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 95000 });
+        const { stdout } = await promisify(execFile)(powershell, args, { windowsHide: true, timeout: 95000, signal });
         if (channel === 'all') return 'channelsDone';
         if (channel === 'voice') return 'speechDone';
         const result = stdout.trim();
@@ -95,16 +96,22 @@ async function testChannel(context, channel, language, selected, kind) {
 
 function activate(context) {
     if (process.platform !== 'win32') return;
-    const workspace = trackWorkspace(context, vscode, directory, (id, view) => {
-        markRead(directory, id);
-        refresh({ view });
-    }, view => refresh({ view }));
-    const reads = autoRead(directory, (session, sourceId, id) => workspace.notice(session, sourceId, id));
+    void retireLegacyData(directory).catch(() => {});
+    const workspace = trackWorkspace(context, vscode, directory);
+    const records = recordReader(directory);
+    let recordsUnavailable = false;
+    let invalidRecords = 0;
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
     status.name = 'Codex Chime';
     status.command = 'codexChime.open';
     let panel;
+    const setEnabled = createMasterSwitch(directory);
+    let masterAck;
+    let eventAck;
+    let lastWrite;
+    let previewing;
     let settings;
+    let settingsUnavailable = false;
     let connection = integration.inspect(home, context.extensionPath);
     let trust = {};
     let lastApproval;
@@ -125,23 +132,13 @@ function activate(context) {
     let activeTab = connection.issue ? 'check' : 'sounds';
     let scope = '';
     let busy = false;
-    let testing = false;
+    let testing;
     let checking = false;
     let pending = 0;
     let request = 0;
-    let readRefresh;
-    function onInteraction(event) {
-        if (disposed || !settings?.autoRead || settings.presentation) return;
-        reads.record(event);
-        // One log scan or remote frame can contain several answers.
-        readRefresh ??= setImmediate(() => {
-            readRefresh = undefined;
-            if (!disposed) refresh();
-        });
-    }
     const service = logService({
+        turnProof: localTurnProof(context, directory),
         directory, powershell, extensionPath: context.extensionPath,
-        onInteraction,
         onDeliveryError: recheckFiles,
         connection: () => ({
             ...connection,
@@ -150,46 +147,51 @@ function activate(context) {
         changed: refresh, includeSummary: () => settings?.showSummary
     });
     let live;
-    const shared = shareTasks(directory);
+    const shared = shareLive(directory);
     let snapshot;
-    const remote = remoteBridge(vscode, directory, workspace.windowId, workspace.setRemote, refresh, onInteraction);
+    const remote = remoteBridge(vscode, directory, workspace.windowId, workspace.setRemote, refresh);
     const consumeCards = cardActions(directory, async action => {
-        if (settings.presentation || Date.now() - action.at > 10000) return false;
+        if (action.turnVerified !== true || action.vscodeOnly !== true ||
+            !Number.isSafeInteger(action.at) || Date.now() - action.at > 10000) return false;
         const ref = reference(directory, action.id);
-        if (!sourceEnabled(settings.sources, receiptClient(action, ref))) return false;
+        if (ref && ref.turnVerified !== true) return false;
+        const client = receiptClient(action, ref);
+        if (!client || (client === 'remote' && !remoteMonitoring(settings))) return false;
         const route = ref?.route || action.route;
-        if (action.kind === 'open') return workspace.openTask(route, settings.sessions[route?.session]?.binding);
-        if (action.kind !== 'fallback' || !settings.enabled || settings.mode === 'silent' ||
-            settings.muteUntil > Date.now()) return false;
+        if (action.kind === 'open') return workspace.openNotification(route);
+        if (action.kind !== 'fallback') return false;
+        // Another window may have switched alerts off and back on since our
+        // last refresh. Don't revive the old card as a VS Code notification.
+        const current = readSettings(directory);
+        if (!current.enabled || current.alertsSince !== (action.alertsSince ?? 0) ||
+            current.mode === 'silent' || current.muteUntil > Date.now() ||
+            (client === 'remote' && (!remoteMonitoring(current) ||
+                (action.remoteAlertsSince ?? 0) !== (current.remoteAlertsSince ?? 0) ||
+                action.at <= (current.remoteAlertsSince ?? 0)))) return false;
+        if (!Object.hasOwn(signals, action.event)) return false;
+        const folder = action.ruleDirectory || route?.project;
+        const profile = action.event !== 'allDone' && typeof folder === 'string'
+            ? projectRule(current, folder) || current : current;
+        let rule = profile.events[action.event];
+        if (!rule.enabled || ((action.event === 'complete' || route?.approvalProject) && profile.muteUntil > Date.now())) return false;
+        if (action.event === 'timeout') {
+            const prompt = profile.events[action.promptKind === 'approval' ? 'approval' : 'question'];
+            if (!current.repeatSeconds || !prompt.enabled) return false;
+            if (profile.inheritTimeout) rule = prompt;
+        }
+        if (!(rule.desktop ?? current.desktop)) return false;
         const openLabel = tr('查看', 'View');
         const job = ref?.kind || action.event;
         const label = job === 'approval' ? tr('审批请求', 'Approval requested')
             : job === 'question' ? tr('等待回复', 'Awaiting input') : tr('任务提醒', 'Task notification');
         void vscode.window.showInformationMessage('Codex Chime · ' + label, openLabel).then(choice => {
-            if (choice === openLabel && !settings.presentation) {
+            if (choice === openLabel && !disposed) {
                 if (ref) return safeHandle({ type: 'openEntry', id: action.id });
                 return open('history');
             }
         });
         return true;
     });
-    const floating = floatingPanel({
-        directory, powershell, extensionPath: context.extensionPath,
-        action(action, id) {
-            if (action === 'error' || action === 'close') {
-                if (action === 'error') vscode.window.showWarningMessage(tr(
-                    'Codex Chime 无法显示悬浮窗，请检查 Windows PowerShell 和 WPF。',
-                    'Codex Chime could not show the floating panel. Check Windows PowerShell and WPF.'));
-                return safeHandle({ type: 'policy', field: 'floating', value: false });
-            }
-            if (snapshot.tasks.some(task => task.id === id)) {
-                if (action === 'open') return safeHandle({ type: 'openTask', id });
-                if (action === 'read') return safeHandle({ type: 'read', id });
-                return safeHandle({ type: 'task', action, id });
-            }
-        }
-    });
-
     function dueKeys() {
         const cutoff = Date.now() - 15000;
         return [...errorSince].filter(([, since]) => since <= cutoff).map(([key]) => key);
@@ -197,11 +199,11 @@ function activate(context) {
 
     function trackIssues() {
         const next = setupIssues({
-            settings, monitor: snapshot.monitor, remote: remote.state, diagnostics, trust, reloadPending,
+            settings, monitor: snapshot.monitor, remote: remote.state, diagnostics, trust, reloadPending, recordsUnavailable, invalidRecords,
             connection: { ...connection, issue: translatedIssue(connection.issue, settings.language) }
         });
         // A reconnect attempt is not a recovery. Keep the existing incident until the host answers.
-        if (settings.monitor && settings.sources.remote && remote.state?.status === 'starting') {
+        if (remoteMonitoring(settings) && remote.state?.status === 'starting') {
             const previous = issues.find(item => item.target === 'remoteMonitor' && item.severity === 'error' &&
                 item.key.startsWith(remote.state.host + '/'));
             if (previous) next.unshift(previous);
@@ -221,9 +223,9 @@ function activate(context) {
             healthy.push('Windows/log/error', 'Windows/log/format');
         }
         if (diagnostics?.powershell && !connection.bundledMissing) healthy.push('Windows/player');
-        if (settings.monitor && snapshot.monitor.inboxError === null) healthy.push('Windows/inbox');
+        if (remoteMonitoring(settings) && snapshot.monitor.inboxError === null) healthy.push('Windows/inbox');
         if (connection.optional || connection.script) healthy.push('Windows/runtime');
-        if (settings.monitor && ['listening', 'waiting'].includes(remote.state?.status) && !remote.state.partial) {
+        if (remoteMonitoring(settings) && ['listening', 'waiting'].includes(remote.state?.status) && !remote.state.partial) {
             healthy.push(remote.state.host);
         }
         for (const scope of confirmedHealthy) if (!healthy.includes(scope)) confirmedHealthy.delete(scope);
@@ -252,7 +254,7 @@ function activate(context) {
         checkingNotice = true;
         try {
             const prefs = readSettings(directory);
-            if (setupMuted(prefs) || prefs.monitor !== settings.monitor) return;
+            if (setupMuted(prefs) || prefs.monitor !== settings.monitor || prefs.remoteMonitor !== settings.remoteMonitor) return;
             if (prefs.followDnd) {
                 if (Date.now() < quietUntil) return;
                 if (await systemQuiet(powershell)) {
@@ -261,7 +263,7 @@ function activate(context) {
                 }
                 if (disposed || busy || !vscode.workspace.isTrusted) return;
                 const latest = readSettings(directory);
-                if (setupMuted(latest) || latest.monitor !== settings.monitor) return;
+                if (setupMuted(latest) || latest.monitor !== settings.monitor || latest.remoteMonitor !== settings.remoteMonitor) return;
             }
             if (fileIssue) recheckFiles();
             const keys = dueKeys();
@@ -276,18 +278,22 @@ function activate(context) {
             void vscode.window.showErrorMessage(message, review, later).then(choice => {
                 if (disposed || errorSince.get(ticket.key) !== since) return;
                 if (choice === later) notices.snooze(ticket);
-                if (choice === review && !settings.presentation) return open('check', issue.target);
+                if (choice === review) return open('check', issue.target);
             });
         } finally {
             checkingNotice = false;
         }
     }
 
-    function refresh(readAction) {
+    function refresh() {
         if (disposed) return;
         try {
             settings = readSettings(directory);
+            settingsUnavailable = false;
         } catch {
+            settingsUnavailable = true;
+            previewing?.abort();
+            testing?.controller.abort();
             errorSince.clear();
             notices.sync([], false);
             status.text = '$(warning) Chime';
@@ -295,68 +301,64 @@ function activate(context) {
             status.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
             status.tooltip = tr('无法读取叮咚设置，请检查 JSON 格式和文件权限。', 'Check the JSON syntax and permissions of Chime settings.');
             status.show();
-            panel?.webview.postMessage({ type: 'fault', message: status.tooltip, language: settings?.language });
+            panel?.webview.postMessage({ type: 'fault', message: status.tooltip, language: settings?.language, masterAck, eventAck });
             return;
         }
-        remote.sync(settings.monitor && settings.sources.remote);
-        live = service.sync(settings.monitor, settings.events.allDone.enabled, settings.sources);
-        const muted = settings.presentation || settings.muteUntil > Date.now() || settings.mode === 'silent';
-        const references = new Map();
-        const entries = history(directory, references, settings.sources);
-        reads.sync(settings, entries, references, readAction);
-        const tracked = pendingEntries(directory, entries, references, settings.sources);
+        const watchRemote = remoteMonitoring(settings);
+        remote.sync(watchRemote, settings.remoteAlertsSince);
+        live = service.sync(settings.monitor, settings.events.allDone.enabled, settings.remoteMonitor,
+            settings.alertsSince, settings.remoteAlertsSince);
+        const paused = settings.muteUntil > Date.now();
+        const muted = paused || settings.mode === 'silent';
+        const { entries, tracked, references, unavailable, invalidRecords: invalid } = records();
+        recordsUnavailable = !!unavailable;
+        invalidRecords = invalid || 0;
+        if (diagnostics) Object.assign(diagnostics, recentDiagnostics(entries));
         snapshot = shared.sync(live, settings, tracked, references);
-        if (settings.idleMinutes) service.checkIdle(snapshot, settings);
-        floating.sync(live.leader && snapshot.floating && !settings.presentation);
+        if (settings.idleMinutes) service.checkIdle(snapshot);
         pending = tracked.filter(item => item.pending).length;
-        const running = snapshot.tasks.filter(task => task.running && !task.stale && !task.offline).length;
-        const waiting = snapshot.tasks.reduce((total, item) => total + (item.pendingCount || 0), 0);
-        const suspected = snapshot.tasks.filter(task => task.suspected && !task.hidden).length;
+        const { pendingCount: waiting, suspectedCount: suspected } = snapshot;
         trackIssues();
-        const issue = !settings.presentation && settings.enabled && issues[0]?.severity === 'error' && issues[0];
-        status.command = issue ? 'codexChime.check' : waiting || running ? 'codexChime.history' : 'codexChime.open';
+        const issue = settings.enabled && issues[0]?.severity === 'error' && issues[0];
+        // A clear removes visible rows, but leaves the underlying requests active.
+        const hasWaitingRow = waiting && entries.some(item => item.pending && (item.client !== 'remote' || watchRemote));
+        status.command = issue ? 'codexChime.check' : hasWaitingRow ? 'codexChime.history' : 'codexChime.open';
         status.backgroundColor = issue ? new vscode.ThemeColor('statusBarItem.errorBackground') : undefined;
         const icon = issue ? 'warning' : !settings.enabled || muted ? 'bell-slash' : 'bell';
         status.text = '$(' + icon + ') Chime';
         if (issue) status.text += tr(' · 接入异常', ' · Setup error');
-        const presenting = tr('演示模式中', 'Presentation mode on');
-        if (settings.presentation) status.text += ' · ' + presenting;
-        if (running) status.text += ' · ' + running + tr(' 个运行中', ' running');
         if (waiting) status.text += ' · ' + waiting + tr(' 条待处理', ' pending');
-        if (suspected && !settings.presentation) status.text += ' · ' + suspected + tr(' 个疑似待审批', ' possible approvals');
-        const label = settings.presentation ? presenting : !settings.enabled ? tr('已关闭', 'Off') : muted ? tr('静音中', 'Muted')
-            : issue ? tr('请检查接入', 'Check connection') : tr('已开启', 'Enabled');
-        const hint = settings.presentation ? tr('点击查看演示状态或退出', 'View or exit presentation mode') :
-            waiting || running ? tr('打开任务中心', 'Open tasks') :
-            issue ? tr('打开接入检查', 'Open setup') : tr('点击调整声音和提醒', 'Open sounds and notifications');
+        if (suspected) status.text += ' · ' + suspected + tr(' 个疑似待审批', ' possible approvals');
+        const label = !settings.enabled ? tr('已关闭', 'Off') : paused ? tr('已暂停提醒', 'Alerts paused')
+            : muted ? tr('静音中', 'Muted') : tr('已开启', 'Enabled');
+        const hint = hasWaitingRow ? tr('打开提醒记录', 'Open notification history') :
+            waiting ? tr('待处理请求不在当前提醒记录中。点击调整提醒。', 'Pending requests are no longer in history. Click to adjust alerts.') :
+                tr('点击调整声音和提醒', 'Open sounds and notifications');
         status.tooltip = 'Codex Chime · ' + (issue ? issue.title + '\n' + issue.detail : label) + '\n' +
             (issue ? tr('查看接入检查', 'Open setup') : hint);
         status.show();
         if (!offered && !panel && !busy && !issues.length && !muted && settings.enabled && settings.monitor &&
             vscode.window.state.focused && vscode.workspace.isTrusted && context.globalState) {
             const target = remote.state;
-            if (target ? settings.sources.remote && target.supportsConsent && target.approval === 'off'
-                : connection.optional && (settings.sources.vscode || settings.sources.desktop || settings.sources.cli)) {
+            if (target ? watchRemote && target.supportsConsent && target.approval === 'off'
+                : connection.optional) {
                 offered = true;
                 void offerSetup(target?.host).catch(() => {});
             }
         }
         if (!panel) return;
-        if (settings.presentation) {
-            const { language, presentationUntil } = settings;
-            panel.webview.postMessage({ type: 'state', settings: { presentation: true, language, presentationUntil },
-                counts: { running, pending: waiting }, tasks: [] });
-            return;
-        }
         if (!settings.projects.some(project => project.path === scope)) scope = '';
+        if (testing?.scope !== undefined && testing.scope !== scope) testing.controller.abort();
         const { name, roots, focused } = workspace.current();
+        const history = activeTab === 'history' ? entries : [];
         panel.webview.postMessage({
-            type: 'state', settings: { ...settings, sessions: undefined }, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
+            type: 'state', settings, masterAck, eventAck, scope, trust, busy, tab: activeTab, workspace: { name, roots, focused },
             connection: { ...connection, reloadPending, issue: translatedIssue(connection.issue, settings.language),
                 lastHookAt: entries.find(entry => entry.trigger === 'hook' && entry.event === 'approval')?.at },
-            monitor: snapshot.monitor, remote: remote.state, tasks: snapshot.tasks, counts: { running, pending: waiting },
+            monitor: snapshot.monitor, remote: remote.state,
             issues, focusIssue,
-            diagnostics, entries: activeTab === 'history' ? entries : []
+            diagnostics, entries: watchRemote ? history : history.map(entry =>
+                entry.client === 'remote' && entry.pending ? { ...entry, pending: false } : entry)
         });
         focusIssue = undefined;
     }
@@ -366,7 +368,7 @@ function activate(context) {
         const key = 'approvalSetup.' + id;
         if (context.globalState.get(key)) return;
         await context.globalState.update(key, true);
-        if (disposed || panel || !vscode.window.state.focused || settings.presentation) return;
+        if (disposed || panel || !vscode.window.state.focused || setupMuted(settings)) return;
         const review = tr('查看接入', 'Review setup');
         const later = tr('稍后', 'Later');
         const result = await vscode.window.showInformationMessage('Codex Chime · ' + (host || 'Windows') + '\n' +
@@ -402,54 +404,16 @@ function activate(context) {
         refresh();
     }
 
-    async function edit(change) {
-        await updateSettings(directory, change);
-        refresh();
+    // Enqueue a ready edit immediately. File dialogs never occupy the write queue.
+    function save(change) {
+        const write = updateSettings(directory, change);
+        lastWrite = write.catch(() => {});
+        return write;
     }
 
-    async function editTask(id, action) {
-        const task = snapshot.tasks.find(row => row.id === id);
-        const thread = snapshot.routes[id]?.session;
-        if (!task || !thread) return;
-        let value;
-        if (action === 'rename') {
-            const alias = await vscode.window.showInputBox({
-                prompt: tr('会话别名，留空恢复原始标题', 'Session alias, leave blank to restore the original title'),
-                value: settings.sessions[thread]?.alias || task.title
-            });
-            if (alias === undefined) return;
-            value = alias.trim().slice(0, 60);
-        } else if (action === 'bind') {
-            if (task.hostLabel) return;
-            const options = registrations(directory).filter(owner => !owner.sourceId).flatMap(owner => owner.roots.map(project => ({
-                label: owner.name || path.basename(project),
-                description: project,
-                detail: (owner.host === process.pid ? tr('当前窗口 · ', 'Current window · ') : '') + 'PID ' + owner.host,
-                windowId: owner.windowId, project
-            })));
-            if (!options.length) return vscode.window.showInformationMessage(tr(
-                '请先打开本地项目窗口。', 'Open a local project window first.'));
-            const picked = await vscode.window.showQuickPick(options, {
-                title: tr('绑定至当前打开的项目窗口', 'Bind to an open workspace window'), matchOnDescription: true
-            });
-            if (!picked) return;
-            value = { windowId: picked.windowId, project: picked.project };
-        } else if (!['unbind', 'pin', 'dismiss', 'muteTurn', 'mute30', 'unmute'].includes(action)) return;
-        const turn = task.round;
-        await edit(next => {
-            const pref = next.sessions[thread] ??= {};
-            if (action === 'rename') pref.alias = value;
-            if (action === 'bind') pref.binding = value;
-            if (action === 'unbind') delete pref.binding;
-            if (action === 'pin') pref.pinned = !pref.pinned;
-            if (['muteTurn', 'mute30', 'unmute'].includes(action)) {
-                delete pref.mutedTurn;
-                delete pref.muteUntil;
-                if (action === 'muteTurn' && turn) pref.mutedTurn = turn;
-                if (action === 'mute30') pref.muteUntil = Date.now() + 1800000;
-            }
-            if (action === 'dismiss') pref.dismissed = pref.dismissed === task.round ? '' : task.round;
-        });
+    async function edit(change) {
+        await save(change);
+        refresh();
     }
 
     async function changeEvent(message) {
@@ -458,23 +422,42 @@ function activate(context) {
         if (kind === 'allDone' && selected) return;
         if (field === 'sound' && value === 'custom') {
             scoped(settings, selected);
+            const origin = panel;
             const paths = await vscode.window.showOpenDialog({
                 title: tr('选择 3 秒内的 16 位 PCM 音效', 'Choose a 16-bit PCM sound, up to 3 seconds'),
                 filters: { WAV: ['wav'] }, canSelectMany: false
             });
-            if (!paths) return refresh();
+            if (!paths?.length || origin !== panel || disposed) return;
             value = paths[0].fsPath;
             checkWave(value);
         } else if (field === 'sound' && !builtins.includes(value)) return;
-        else if (field === 'volume' && (!Number.isInteger(value) || value < 0 || value > 100)) return;
-        else if (field === 'enabled' && typeof value !== 'boolean') return;
-        else if (['voice', 'desktop'].includes(field) && value !== null && typeof value !== 'boolean') return;
-        if (!['volume', 'enabled', 'sound', 'voice', 'desktop'].includes(field)) return;
-        await edit(next => {
+        else if (field === 'volume' && (!Number.isInteger(value) || value < 1 || value > 100)) return;
+        const channel = ['ring', 'voice', 'desktop'].includes(field);
+        if (channel || field === 'enabled') {
+            if (typeof value !== 'boolean') return;
+        } else if (field !== 'sound' && field !== 'volume') return;
+        await save(next => {
             const target = scoped(next, selected);
-            if (kind === 'timeout') delete target.inheritTimeout;
-            if (value === null) delete target.events[kind][field];
-            else target.events[kind][field] = value;
+            const stored = target.events[kind];
+            if (field !== 'enabled' && !stored.enabled) return;
+            // The inherited editor previews the current question, not an old migration snapshot.
+            const inherited = kind === 'timeout' && target.inheritTimeout && field !== 'enabled';
+            const rule = inherited ? { ...target.events.question, enabled: stored.enabled } : stored;
+            if ((field === 'sound' || field === 'volume') && !rule.volume) return;
+            if (channel && !value) {
+                const active = { ring: rule.volume > 0, voice: rule.voice ?? next.voice, desktop: rule.desktop ?? next.desktop };
+                // Recheck the latest saved defaults under the lock. Pause without losing the last channel.
+                if (active[field] && Object.values(active).filter(Boolean).length === 1) {
+                    stored.enabled = false;
+                    return;
+                }
+            }
+            if (inherited) {
+                delete target.inheritTimeout;
+                target.events.timeout = rule;
+            }
+            if (field === 'ring') setEventRing(rule, value);
+            else rule[field] = value;
             if (field === 'enabled' && value) {
                 if (kind === 'stalled' && !next.idleMinutes) next.idleMinutes = 5;
                 if (kind === 'timeout' && !next.repeatSeconds) next.repeatSeconds = 60;
@@ -517,7 +500,7 @@ function activate(context) {
     }
 
     function canEdit() {
-        return !disposed && vscode.workspace.isTrusted && !!panel && !settings.presentation;
+        return !disposed && vscode.workspace.isTrusted && !!panel;
     }
 
     async function changeHooks(change) {
@@ -608,9 +591,10 @@ function activate(context) {
                 defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-sounds.json')), filters
             });
             if (!output) return;
-            const events = { ...scoped(readSettings(directory), selected).events };
+            const profile = scoped(readSettings(directory), selected);
+            const events = { ...profile.events };
             if (selected) delete events.allDone;
-            const contents = packSounds(events);
+            const contents = packSounds(events, profile.inheritTimeout);
             await vscode.workspace.fs.writeFile(output, Buffer.from(contents));
         } else {
             const files = await vscode.window.showOpenDialog({ filters, canSelectMany: false });
@@ -622,9 +606,10 @@ function activate(context) {
             if (answer !== confirm) return;
             await edit(next => {
                 const target = scoped(next, selected);
-                const events = unpackSounds(files[0].fsPath, directory);
+                const { events, inheritTimeout } = unpackSounds(files[0].fsPath, directory);
                 if (selected) delete events.allDone;
-                if (events.timeout) delete target.inheritTimeout;
+                if (inheritTimeout) target.inheritTimeout = true;
+                else if (events.timeout) delete target.inheritTimeout;
                 Object.assign(target.events, events);
             });
         }
@@ -632,11 +617,9 @@ function activate(context) {
 
     async function handle(message) {
         if (!message || typeof message.type !== 'string') return;
-        if (message.type === 'openSettingsFile' && panel && vscode.workspace.isTrusted && !settings?.presentation) {
+        if (message.type === 'openSettingsFile' && panel && vscode.workspace.isTrusted) {
             return vscode.window.showTextDocument(vscode.Uri.file(path.join(directory, 'settings.json')));
         }
-        if (settings?.presentation && !['ready','tab'].includes(message.type) &&
-            !(message.type === 'policy' && message.field === 'presentation')) return refresh();
         if (message.kind !== undefined && !Object.hasOwn(signals, message.kind)) return;
         switch (message.type) {
             case 'remote':
@@ -669,25 +652,27 @@ function activate(context) {
                 });
                 return;
             }
-            case 'enabled':
-                return edit(next => { next.enabled = !!message.value; });
+            case 'enabled': {
+                if (typeof message.value !== 'boolean') return refresh();
+                const origin = panel;
+                try {
+                    await setEnabled(message.value);
+                } catch {
+                    vscode.window.showErrorMessage('Codex Chime · ' + tr('无法保存提醒开关，请检查设置文件后重试。',
+                        'Could not save the alert switch. Check the settings file and try again.'));
+                }
+                if (origin === panel) masterAck = message.request;
+                return refresh();
+            }
             case 'project':
-                if (!scope || scope !== message.scope || !['displayName', 'spokenName', 'color'].includes(message.field)
+                if (!scope || scope !== message.scope || !['displayName', 'spokenName'].includes(message.field)
                     || typeof message.value !== 'string') return rejectEdit(message);
-                if (message.field === 'color' && message.value && !/^#[0-9a-f]{6}$/i.test(message.value)) return refresh();
                 return edit(next => {
                     const project = next.projects.find(item => item.path === message.scope);
                     if (project) project[message.field] = message.value.trim().slice(0, 40);
                 });
             case 'policy':
-                if (message.field === 'sources') {
-                    if (!clients.includes(message.client) || typeof message.value !== 'boolean') return rejectEdit(message);
-                    return edit(next => { next.sources[message.client] = message.value; });
-                }
                 if (!validPolicy(message.field, message.value)) return rejectEdit(message);
-                if (message.field === 'presentation') {
-                    return edit(next => setPresentation(next, message.value, message.minutes));
-                }
                 await edit(next => {
                     if (message.field === 'repeatSeconds' && message.value && !next.repeatSeconds) {
                         next.events.timeout.enabled = true;
@@ -716,44 +701,10 @@ function activate(context) {
                     const project = next.projects.find(item => item.path === message.scope);
                     if (project) project.muteUntil = message.minutes ? Date.now() + 1800000 : 0;
                 });
-            case 'viewed':
-                if (!canEdit() || !settings.autoRead || activeTab !== 'history' || !panel.active || !panel.visible ||
-                    !vscode.window.state.focused || !Array.isArray(message.ids) || message.ids.length > 100) return;
-                return refresh({ ids: new Set(message.ids) });
-            case 'read':
-                markRead(directory, message.id);
-                return refresh();
-            case 'readAll':
-                for (const item of history(directory, undefined, settings.sources)) if (item.unread) markRead(directory, item.id);
-                return refresh();
-            case 'task': return editTask(message.id, message.action);
-            case 'backTask': return workspace.back();
-            case 'nextTask': {
-                const current = workspace.current();
-                const active = current.activeSession || current.visibleSidebar;
-                const waiting = snapshot.tasks.filter(task => task.pendingCount && !task.hidden && !task.offline)
-                    .sort((a, b) => a.waitingSince - b.waitingSince);
-                if (!waiting.length) return open('history');
-                const next = waiting.find(task => snapshot.routes[task.id].session !== active) || waiting[0];
-                return handle({ type: 'openTask', id: next.id });
-            }
-            case 'replay': {
-                const target = panel;
-                let report;
-                try {
-                    report = await replay({ scenario: message.scenario, settings, scope, connection, trust,
-                        monitor: snapshot.monitor });
-                } catch {
-                    report = tr('回放未完成，请检查 PowerShell 和临时目录。', 'Replay failed. Check PowerShell and temporary storage.');
-                }
-                if (target && target === panel) target.webview.postMessage({ type: 'replayResult', message: report });
-                return;
-            }
-            case 'openTask':
             case 'openEntry': {
-                const route = message.type === 'openTask' ? snapshot.routes[message.id] : reference(directory, message.id)?.route;
-                const binding = settings.sessions[route?.session]?.binding;
-                if (!await workspace.openTask(route, binding)) {
+                const ref = reference(directory, message.id);
+                const route = ref && receiptClient(ref) ? ref.route : undefined;
+                if (!await workspace.openNotification(route)) {
                     if (panel?.visible) panel.webview.postMessage({ type: 'testResult', result: 'openFailed' });
                     else vscode.window.showInformationMessage(tr(
                         '无法打开会话。请确认 Codex 扩展已启用且会话仍可用。',
@@ -763,8 +714,8 @@ function activate(context) {
             }
             case 'clear': {
                 const action = tr('清空记录', 'Clear history');
-                const prompt = tr('清空本机的提醒记录？未处理的请求会保留在实时任务中。',
-                    'Clear local notification history? Pending requests will remain in live tasks.');
+                const prompt = tr('清空本机的提醒记录？这不会取消尚未处理的审批和提问。',
+                    'Clear local notification history? Pending requests will stay active.');
                 if (await vscode.window.showWarningMessage(prompt, { modal: true }, action) === action) {
                     const script = path.join(context.extensionPath, 'chime-pending.ps1');
                     await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', script, '-ClearHistory'],
@@ -776,16 +727,41 @@ function activate(context) {
             case 'mute':
                 if (![0, 15, 30, 60].includes(message.minutes)) return;
                 return edit(next => {
-                    next.muteUntil = message.minutes ? Date.now() + message.minutes * 60000 : 0;
+                    if (!message.minutes) next.muteUntil = 0;
+                    else if (next.enabled) next.muteUntil = Date.now() + message.minutes * 60000;
                 });
-            case 'event':
-                if (message.kind) return changeEvent(message);
-                return;
-            case 'preview':
+            case 'event': {
                 if (!message.kind) return;
-                try { await preview(context, message.kind, scope); }
-                finally { panel?.webview.postMessage({ type: 'played', kind: message.kind }); }
+                const origin = panel;
+                try { await changeEvent(message); }
+                finally {
+                    if (origin === panel) eventAck = message.request;
+                    refresh();
+                }
                 return;
+            }
+            case 'stopPreview':
+                previewing?.abort();
+                return;
+            case 'preview': {
+                if (!message.kind) return;
+                previewing?.abort();
+                const controller = previewing = new AbortController();
+                try {
+                    await lastWrite;
+                    if (controller.signal.aborted) return;
+                    const profile = scoped(readSettings(directory), message.scope);
+                    const rule = profile.events[message.kind];
+                    const sound = message.kind === 'timeout' && profile.inheritTimeout ? profile.events.question : rule;
+                    if (rule.enabled && sound.volume > 0) await preview(context, message.kind, message.scope, controller.signal);
+                } finally {
+                    if (previewing === controller) {
+                        previewing = undefined;
+                        panel?.webview.postMessage({ type: 'played', kind: message.kind, request: message.request });
+                    }
+                }
+                return;
+            }
             case 'exportDiagnostics': {
                 const file = await vscode.window.showSaveDialog({
                     defaultUri: vscode.Uri.file(path.join(os.homedir(), 'codex-chime-diagnostics.json')),
@@ -802,15 +778,24 @@ function activate(context) {
             }
             case 'testChannel': {
                 if (!['desktop', 'voice', 'all'].includes(message.channel)) return;
-                if (testing) return panel?.webview.postMessage({ type: 'testResult', result: 'testBusy' });
-                testing = true;
+                if (message.kind && typeof message.scope !== 'string') return;
+                const reply = { type: 'testResult', request: message.request, scope: message.scope };
+                if (testing && !testing.controller.signal.aborted) {
+                    return panel?.webview.postMessage({ ...reply, result: 'testBusy' });
+                }
+                const test = testing = { scope: message.scope, controller: new AbortController() };
                 const source = panel;
                 let result = 'needsRuntime';
                 try {
-                    result = await testChannel(context, message.channel, settings.language, message.kind ? scope : '', message.kind);
+                    await lastWrite;
+                    if (test.controller.signal.aborted) return;
+                    const current = readSettings(directory);
+                    if (test.scope !== undefined) scoped(current, test.scope);
+                    result = await testChannel(context, message.channel, current.language, test.scope || '', message.kind,
+                        test.controller.signal);
                 } finally {
-                    testing = false;
-                    if (panel === source) panel?.webview.postMessage({ type: 'testResult', result });
+                    if (testing === test) testing = undefined;
+                    if (panel === source) panel?.webview.postMessage({ ...reply, result });
                 }
                 return;
             }
@@ -858,24 +843,13 @@ function activate(context) {
             enableScripts: true, localResourceRoots: [media], retainContextWhenHidden: true
         });
         panel.iconPath = vscode.Uri.joinPath(media, 'icon.png');
-        panel.onDidDispose(() => { panel = undefined; });
+        panel.onDidDispose(() => {
+            previewing?.abort();
+            testing?.controller.abort();
+            previewing = panel = masterAck = eventAck = undefined;
+        });
         panel.webview.onDidReceiveMessage(safeHandle);
         panel.webview.html = webPage(context, panel.webview);
-    }
-
-    async function switchTask() {
-        if (!snapshot || settings.presentation) return open('history');
-        const items = snapshot.tasks.filter(task => !task.hidden && !task.offline).map(task => {
-            const route = snapshot.routes[task.id];
-            return { label: task.title || task.project, description: [task.project, task.hostLabel].filter(Boolean).join(' · '),
-                detail: route.remote ? undefined : route.project, route };
-        });
-        if (!items.length) return open('history');
-        const choice = await vscode.window.showQuickPick(items, {
-            title: tr('切换 Codex 会话', 'Switch Codex conversation'), matchOnDescription: true, matchOnDetail: true
-        });
-        if (choice && !settings.presentation &&
-            !await workspace.openTask(choice.route, settings.sessions[choice.route.session]?.binding)) open('history');
     }
 
     refresh();
@@ -883,7 +857,6 @@ function activate(context) {
         void diagnose().catch(() => {});
     }
     const files = ['settings.json', 'history.jsonl', 'receipts', 'workspaces'].map(file => path.join(directory, file));
-    files.push(path.join(home, 'session_index.jsonl'));
     const stateFile = path.join(directory, 'live.json');
     const readPeer = () => { if (!live?.leader) refresh(); };
     fs.watchFile(stateFile, { persistent: false, interval: 600 }, readPeer);
@@ -908,6 +881,7 @@ function activate(context) {
         catch { status.tooltip = tr('请检查卡片操作记录', 'Check Chime card actions'); }
     }, 350);
     const timer = setInterval(() => {
+        if (recordsUnavailable) refresh();
         void pollNotices().catch(() => {});
         if (live?.leader && pending && !checking) {
             checking = true;
@@ -918,40 +892,37 @@ function activate(context) {
                     refresh();
                 });
         }
-        if (snapshot?.tasks.some(task => task.muted && !settings.sessions[snapshot.routes[task.id]?.session]?.mutedTurn)) refresh();
-        if ((settings?.muteUntil && settings.muteUntil <= Date.now()) ||
-            (settings?.presentationUntil && settings.presentationUntil <= Date.now())) {
-            // updateSettings rechecks the latest presentation deadline under the shared lock.
+        if (settings?.muteUntil && settings.muteUntil <= Date.now()) {
+            // Another window may already have extended the pause.
             edit(next => {
                 if (next.muteUntil <= Date.now()) next.muteUntil = 0;
             }).catch(() => refresh());
         }
-        if (live?.leader && settings?.idleMinutes && snapshot.tasks.some(task => task.running && !task.pendingCount && !task.suspected &&
-            !task.stale && Date.now() - task.lastActivity >= settings.idleMinutes * 60000)) refresh();
     }, 5000);
     context.subscriptions.push(
         status,
         notices,
-        floating,
         shared,
         remote,
         service,
-        vscode.commands.registerCommand('codexChime.switchTask', switchTask),
         vscode.commands.registerCommand('codexChime.open', () => open()),
         vscode.commands.registerCommand('codexChime.rules', () => open('rules')),
         vscode.commands.registerCommand('codexChime.history', () => open('history')),
         vscode.commands.registerCommand('codexChime.check', () => open('check')),
-        vscode.commands.registerCommand('codexChime.nextTask', () => safeHandle({ type: 'nextTask' })),
-        vscode.commands.registerCommand('codexChime.backTask', () => safeHandle({ type: 'backTask' })),
-        vscode.commands.registerCommand('codexChime.floating', () => edit(next => { next.floating = !next.floating; })),
-        vscode.commands.registerCommand('codexChime.presentation', () => edit(next => setPresentation(next, !next.presentation))),
         vscode.commands.registerCommand('codexChime.mute', async () => {
-            const minutes = await pickMute(settings?.language === 'en');
+            if (settingsUnavailable) return open('check');
+            if (settings?.enabled === false) {
+                const review = tr('打开设置', 'Open settings');
+                const choice = await vscode.window.showInformationMessage(
+                    tr('Codex Chime 已关闭。请先打开「启用提醒」。', 'Codex Chime is off. Turn on “Enable alerts” first.'), review);
+                if (choice === review && !disposed) return open();
+                return;
+            }
+            const minutes = await pickMute(settings?.language === 'en', settings?.muteUntil > Date.now());
             if (minutes !== undefined) return safeHandle({ type: 'mute', minutes });
         }),
         { dispose() {
             disposed = true;
-            clearImmediate(readRefresh);
             request++;
             for (const file of configFiles) fs.unwatchFile(file, reloadConnection);
             for (const file of files) fs.unwatchFile(file, reload);

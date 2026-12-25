@@ -21,10 +21,19 @@ test('waiting for a session, opting out and skipping optional hooks are normal s
     }
     assert.deepEqual(check({ remote: { status: 'error', reason: 'noWorkspace' } }), []);
     assert.deepEqual(check({ remote: { status: 'unsupported' } }), []);
-    assert.deepEqual(check({ settings: { monitor: true, sources: { remote: false } },
+    assert.deepEqual(check({ settings: { monitor: true, remoteMonitor: false },
         monitor: { inboxError: true }, remote: { status: 'offline', reloadPending: true } }), []);
     assert.deepEqual(check({ settings: { monitor: false }, monitor: { status: 'format' },
         remote: { status: 'offline' } }), []);
+});
+
+test('malformed history is actionable without implying that the whole log is unavailable', () => {
+    const [issue] = check({ invalidRecords: 2 });
+    assert.equal(issue.target, 'environment');
+    assert.equal(issue.severity, 'warning');
+    assert.match(issue.detail, /2/);
+    assert.equal(check({ invalidRecords: 2, recordsUnavailable: true }).length, 1);
+    assert.deepEqual(check({ invalidRecords: 0 }), []);
 });
 
 test('only an active monitoring fault generates an error and its key survives a language switch', () => {

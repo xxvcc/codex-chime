@@ -1,5 +1,107 @@
 # Codex Chime 更新日志
 
+## 1.12.0 · 2026-12-26
+
+本次正式版包含 1.6.1 之后的本地迭代。下方 1.6.2 至 1.11.0 是开发期间的变更记录。
+
+- 每个事件都有独立开关。展开后分别设置铃声、语音播报和桌面通知。关闭铃声会记住音量，试听可随时停止。音效包会保留超时提醒的继承方式。
+- 仅提醒 VS Code 中的 Codex 主任务，支持本机和 Remote-SSH。日志分批到达时优先核对明确轮次，减少错配和漏掉恢复响应的情况。手动重开远程监听后过滤旧队列。
+- 移除任务中心、悬浮窗、已读标记、演示模式和模拟回放。保留提醒记录、会话跳转和独立的暂停提醒操作。清空记录不会取消尚未处理的请求。
+- 修复连续操作时设置顺序错乱、切换项目时误改全局或试读错误项目的问题。读取设置失败时禁用编辑，修好文件后自动恢复。
+- 送达前再次核对开关和待办。修复取消后仍显示已送达、损坏回执阻塞新记录及 SSH 任务栏窗口匹配问题。
+- 升级后请重载本机和 SSH 窗口。之前配置过 Hook 或 notify 时，请在「接入检查」更新运行文件并核对信任。
+
+### English
+
+This stable release includes the local builds after 1.6.1. The entries for 1.6.2 through 1.11.0 below describe those development builds.
+
+- Expand any event to choose a chime, speech and desktop notifications. Chime volume is remembered. Stop a preview with a second click. Sound packs preserve inherited reminder settings.
+- Verify Codex submissions in local VS Code and Remote-SSH per turn. Prefer explicit turn IDs when logs arrive in stages and discard older queued events after a manual remote restart.
+- Removed the task center, floating panel, read markers, presentation mode and simulated replay. History retains conversation links. Clearing history leaves outstanding prompts active.
+- Keep rapid settings changes in order and scope project edits and speech tests to the intended project. Editing is disabled while settings are unreadable.
+- Recheck pending requests and output preferences before delivery. Correct cancelled delivery status, recover from damaged receipts and match SSH windows for taskbar alerts.
+- Reload local and SSH windows after upgrading. If you use hooks or notify, update the runtime files in Setup and review hook trust.
+
+## 1.11.0 · 2026-12-25
+
+- 移除「智能提醒」中的本机和 Remote-SSH 来源开关。继续逐轮核验 VS Code 来源，提醒记录始终可查。
+- 「接入检查」中的「远程监听」管理所有 SSH 工作区的采集，沿用原先的 Remote-SSH 选择。暂停远程监听不会打断本机提醒。
+- 修复 SSH 跨项目汇总在清除单个会话的跳转信息后可能漏发通知卡片的问题。
+- Windows 交接播放锁时若遇到短暂的访问拒绝，播放器会保留队列位置并有限重试，减少并发漏报。
+
+### English
+
+- Removed the local and Remote-SSH switches from Rules. Each turn still requires VS Code verification. Existing alert history remains available.
+- Remote monitoring in Setup controls collection for all SSH workspaces. It honors your previous Remote-SSH preference and leaves local alerts running when paused.
+- Fixed missing SSH summary cards when combining completions across projects.
+- Retain queue position and briefly retry when Windows temporarily denies access during playback lock handoff.
+
+## 1.10.0 · 2026-12-25
+
+- 本机和 SSH 监听逐轮核验 VS Code 发起记录。同一会话换端继续时重新判断，仅打开会话不会触发提醒。
+- Windows 原生 Hook 和 notify 核对扩展进程、登记窗口及轮次。旧队列和未经轮次核验的历史请求不再触发提醒或催办。
+- 升级后请同步本机运行文件并重载所有 VS Code 窗口。SSH 使用内置监听或支持轮次核验的独立采集器。
+
+### English
+
+- Verify each local and SSH turn against VS Code submissions, including when a conversation switches clients. Viewing a chat alone cannot trigger alerts.
+- Native Windows hooks and notify check the extension process, registered window and turn. Discard old alert jobs and skip reminders for unverified historical requests.
+- Update the local runtime and reload all VS Code windows. Use built-in SSH monitoring or a collector supporting per-turn checks.
+
+## 1.9.0 · 2026-12-25
+
+- 仅提醒 VS Code 本地和 Remote-SSH 中的 Codex 主会话。删除桌面版和 CLI 来源开关与模拟选项，旧设置无法重新启用这些来源。Windows 桌面卡片仍可使用。
+- 日志和原生 Hook 核对会话来源及创建客户端。来源不明、标识冲突、子代理和未经新版筛选的远端事件不会触发提醒。旧历史只显示来源可确认的记录，原有文件按正常规则轮换。
+- 升级后请重载所有 VS Code 窗口。使用 Hook 或 notify 时请同步运行文件。旧独立采集器无法区分来源时，请使用内置 SSH 监听。
+
+### English
+
+- Alerts are limited to Codex main sessions in local VS Code and Remote-SSH. Removed Desktop and CLI source switches and replay options. Old preferences cannot restore them. Windows notification cards remain available.
+- Verify session source and creator for log and native hook alerts. Ignore missing or conflicting identities, subagents and unverified SSH data. Hide history from unverified clients while keeping normal retention.
+- Reload all VS Code windows after upgrading and update managed hook or notify files. Use the built-in SSH monitor if a standalone collector cannot verify the editor source.
+
+## 1.8.0 · 2026-12-25
+
+- 提醒记录按时间倒序排列。点击带 ↗ 的记录打开会话，展开右侧箭头查看各通道结果。可按投递状态筛选。
+- 移除已读和未读、手动标记、自动阅读计时以及专用于阅读状态的跨窗口跟踪和 SSH 事件。旧设置在下次保存时移除，旧标记随相应历史记录清理。
+- 修正通道报错导致已解决请求再次显示待处理的问题。审批复核沿用原提醒的延迟设置，清空记录后仍可复核未解决请求。
+
+### English
+
+- Combined alert history and channel details in one list, newest first. Filter by delivery status, open a conversation with ↗ or expand a row to inspect channel results.
+- Removed read status, manual controls, viewing timers and the associated cross-window tracking and SSH events. Saving settings drops the obsolete option. Clearing or rotating history removes associated legacy markers.
+- Prevented delivery errors from reopening resolved requests. Approval checks keep the original delay even when history is cleared.
+
+## 1.7.0 · 2026-12-25
+
+- 将任务中心改为独立的提醒记录页。保留提醒结果、已读状态、待处理筛选、会话跳转和诊断记录。
+- 移除实时任务列表、任务管理操作、运行计时、桌面悬浮窗以及切换会话、下一条和返回上一会话的命令与快捷键。保留按项目设置铃声和静音。
+- 精简窗口间共享的提醒状态，保留审批复核、停滞提醒、完成汇总与卡片跳转。升级后请重载所有窗口，使用 Hook 或 notify 时请在接入检查中更新运行文件。
+
+### English
+
+- Replaced Tasks with Alert history. Delivery results, read state, pending filters, conversation links and diagnostics remain available.
+- Removed the live list, session management, running timers, floating panel and conversation navigation commands and shortcuts. Project sounds and mute controls are unchanged.
+- Reduced shared state to notification evidence and counts. Reload all windows and update managed hook or notify runtime files in Setup.
+
+## 1.6.2 · 2026-12-25
+
+- 修复历史文件或回执无法读取时扩展启动失败的问题。叮咚会保留最近一次可读的待办，在接入检查中提示并自动重试。单个日志读取失败时，其他可核实的会话继续工作。
+- 同一轮内的多组提问分别核销。补齐仅有轮次上下文、过期提问、以 HTML 开头的用户消息和超长数组输出的处理。改进日志原地改写后的恢复和跨窗口关闭监听的行为。
+- 合并期间静音某个会话只撤回该会话的提醒。会议模式下的纯卡片提醒也支持短时间合并。改进子任务过滤及 VS Code Insiders 窗口识别。
+- 远端命令或文件修改开始后及时解除审批，保留长轮次中较早调用的核对信息。重连时等待尚未读到的会话，在有效期内恢复投递，丢弃项目已变更的旧提醒。
+- 远端 Hook 查询失败时提示复查，移除 Hook 后仍清理过期审批记录。支持纯十六进制 SSH 别名的自定义数据目录。
+- 关闭智能已读后，从提醒打开会话会保留未读状态。接入检查与模拟回放遵循提醒来源开关，未识别的本机新日志不再触发提醒。旧历史仍可查看。
+
+### English
+
+- Keep commands and recent task state available during history or receipt read failures. Retry automatically and distinguish partial log access from a monitoring outage.
+- Resolve independent prompts separately. Handle missing start records, expired questions, markup in user messages, large tool outputs, rewritten logs and monitor changes across windows.
+- Keep eligible completions when one session is muted during grouping. Group desktop-only alerts, filter child sessions consistently and recognize Insiders window titles.
+- Recheck queued SSH events after temporary read failures. Discard stale project events and clear approval prompts when execution starts, including late results on long turns.
+- Report failed trust checks, prune expired approval records after hook removal and respect explicit SSH home mappings for hexadecimal aliases.
+- Honor Auto-read when opening alerts. Apply source preferences to diagnostics and event simulations. Ignore new local logs with an unrecognized client while retaining older records.
+
 ## 1.6.1 · 2026-12-14
 
 - 在 **智能提醒 → 提醒来源** 分别控制 VS Code 本地、Remote-SSH、Codex 桌面版和 Codex CLI。新安装默认开启前两项。已有设置的用户升级后保留原有提醒范围。

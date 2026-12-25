@@ -19,10 +19,11 @@ test('setup notices respect global switches and quiet hours across midnight', t 
     t.mock.timers.enable({ apis: ['Date'], now });
     const quiet = options => setupMuted({ ...settings, ...options });
     assert.equal(quiet({}), false);
-    for (const option of [{ enabled: false }, { presentation: true }, { mode: 'silent' }, { muteUntil: now + 1 }]) {
+    for (const option of [{ enabled: false }, { mode: 'silent' }, { muteUntil: now + 1 }]) {
         assert.equal(quiet(option), true);
     }
     assert.equal(quiet({ muteUntil: now }), false);
+    assert.equal(quiet({ enabled: false, muteUntil: now }), true);
     assert.equal(quiet({ quietStart: '21:00', quietEnd: '23:00' }), true);
     assert.equal(quiet({ quietStart: '22:00', quietEnd: '22:00' }), false);
     assert.equal(quiet({ quietStart: '21:00', quietEnd: '' }), false);
@@ -61,9 +62,9 @@ test('local checks count unique missing sounds and waiting jobs and read final d
     fs.writeFileSync(path.join(dir, 'receipts', id + '.json'), '{"voice":"error","sound":"ok"}');
     const latest = { at: 300, event: 'question', project: 'Private project' };
     fs.writeFileSync(path.join(dir, 'history.jsonl'), [
-        JSON.stringify({ ...latest, reason: 'played' }),
-        JSON.stringify({ at: 100, event: 'complete', reason: 'audioError' }),
-        JSON.stringify({ at: 200, event: 'approval', reason: 'played', id }),
+        JSON.stringify({ ...latest, client: 'vscode', reason: 'played' }),
+        JSON.stringify({ client: 'vscode', at: 100, event: 'complete', reason: 'audioError' }),
+        JSON.stringify({ client: 'vscode', at: 200, event: 'approval', reason: 'played', id }),
         'incomplete line'
     ].join('\n'));
     const result = await inspectAudio(settings, dir, path.join(dir, 'missing.exe'));
@@ -71,6 +72,25 @@ test('local checks count unique missing sounds and waiting jobs and read final d
         powershell: false, output: false, voice: false, voices: [], missing: 1, queue: 2,
         lastError: { at: 200, reason: 'partial' }, lastEvent: latest
     });
+});
+
+test('setup diagnostics use the same source filters as history for events and errors', async t => {
+    const dir = sandbox(t);
+    const settings = readSettings(dir);
+    const file = path.join(dir, 'history.jsonl');
+    fs.writeFileSync(file, [
+        { at: 20, event: 'complete', project: 'hidden', client: 'desktop', reason: 'error' },
+        { at: 10, event: 'approval', project: 'shown', client: 'vscode', reason: 'played' }
+    ].map(item => JSON.stringify(item)).join('\n'));
+    const inspect = () => inspectAudio(settings, dir, path.join(dir, 'missing.exe'));
+    const result = await inspect();
+    assert.equal(result.lastEvent.project, 'shown');
+    assert.equal(result.lastError, null);
+    settings.remoteMonitor = false;
+    assert.deepEqual(await inspect(), result);
+    fs.appendFileSync(file, '\n' + JSON.stringify({ at: 30, event: 'complete', project: 'ssh', client: 'remote',
+        vscodeOnly: true, turnVerified: true, trigger: 'remote', reason: 'played' }));
+    assert.equal((await inspect()).lastEvent.project, 'ssh');
 });
 
 test('Windows audio inspection works without playing sounds or assuming an installed language', {

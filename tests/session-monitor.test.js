@@ -11,7 +11,7 @@ function line(type, payload, timestamp = new Date().toISOString()) {
     return JSON.stringify({ timestamp, type, payload }) + '\n';
 }
 
-const meta = (id, extra) => line('session_meta', { id, source: 'vscode', cwd: 'D:\\工作', ...extra });
+const meta = (id, extra) => line('session_meta', { id, source: 'vscode', originator: 'codex_vscode', cwd: 'D:\\工作', ...extra });
 const start = turn_id => line('event_msg', { type: 'task_started', turn_id });
 const done = (turn_id, extra) => line('event_msg', { type: 'task_complete', turn_id, ...extra });
 const prompt = (call_id, name = 'request_user_input_async') => line('response_item', {
@@ -39,7 +39,8 @@ function setup(t, options = {}) {
     async function restart() {
         monitor?.dispose();
         monitor = createMonitor({
-            sessionsDir, onEvent: event => events.push(event), onChange: next => { tasks = next; },
+            sessionsDir, turnProof: () => true,
+            onEvent: event => events.push(event), onChange: next => { tasks = next; },
             onError: error => errors.push(error), ...options
         });
         await monitor.ready;
@@ -56,52 +57,247 @@ function setup(t, options = {}) {
     fs.mkdirSync(directory, { recursive: true });
     return { thread, directory, sessionsDir, file, fileFor, restart, append, events,
         tasks: () => tasks, refresh: () => monitor.refresh(), stop: () => monitor.dispose(),
-        setSources: next => monitor.setSources(next) };
+        checkpoint: () => monitor.checkpoint([]) };
 }
 
-test('client switches filter live tasks before the recent limit and never replay disabled events', async t => {
-    const interactions = [];
-    const s = setup(t, { sources: { desktop: false, cli: false }, onInteraction: event => interactions.push(event) });
-    const desktop = { originator: 'codex_work_desktop' };
-    const editor = randomUUID();
-    fs.writeFileSync(s.fileFor(editor), meta(editor, { originator: 'codex_vscode' }) + start('ide') + done('ide'));
-    for (let i = 0; i < 21; i++) {
-        const id = randomUUID();
-        fs.writeFileSync(s.fileFor(id), meta(id, desktop) + start('desktop') + done('desktop'));
-    }
-    const cli = randomUUID();
-    fs.writeFileSync(s.fileFor(cli), meta(cli, { source: 'cli' }) + start('cli'));
+for (const client of ['vscode', 'remote']) {
+    test(client + ' stays silent without a proof provider, including for editor-created sessions', async t => {
+        const s = setup(t, { remoteProject: client === 'remote' ? () => true : undefined,
+            turnProof: undefined, includeFailures: true, includeLifecycle: true });
+        await s.restart();
+        await s.append(meta(s.thread) + start('one') + context('one') + command('tool', escalated) + prompt('question'));
+        assert.deepEqual(s.tasks(), []);
+        await s.append(done('one', { status: 'failed' }) + start('two') + done('two'));
+        assert.deepEqual(s.tasks(), []);
+        assert.deepEqual(s.events, []);
+    });
+
+    test(client + ' identifies each turn independently when users switch apps', async t => {
+        const windowId = randomUUID();
+        const checks = [];
+        const s = setup(t, { remoteProject: client === 'remote' ? () => true : undefined,
+            includeLifecycle: true, includeFailures: true,
+            turnProof(thread, turn, at, cwd) {
+                checks.push([thread, turn, at, cwd]);
+                if (turn === 'editor') return { windowId };
+                return turn === 'next';
+            } });
+        await s.restart();
+        for (const extra of [{}, { originator: 'Codex Desktop' }, { originator: 'codex_work_desktop' },
+            { source: 'cli', originator: 'codex_cli_rs' }]) {
+            const id = randomUUID();
+            const file = s.fileFor(id);
+            const at = new Date().toISOString();
+            fs.writeFileSync(file, meta(id, extra) + start('other') + prompt('ignored') + done('other') +
+                line('event_msg', { type: 'task_started', turn_id: 'editor' }, at) + context('editor') +
+                command('shell', escalated));
+            await s.refresh();
+            const task = s.tasks().find(row => row.threadId === id);
+            assert.deepEqual(checks.find(([thread, turn]) => thread === id && turn === 'editor'),
+                [id, 'editor', Date.parse(at), 'D:\\工作']);
+            assert.equal(task.client, client);
+            assert.equal(task.turnVerified, true);
+            assert.equal(task.originWindowId, windowId);
+            assert.ok(task.approvalProbeKey);
+            assert.deepEqual(task.questionIds, []);
+            fs.appendFileSync(file, done('editor') + start('desktop') + context('desktop') +
+                command('tool', escalated) + prompt('untrusted') + done('desktop', { status: 'failed' }));
+            await s.refresh();
+            assert.ok(!s.tasks().some(row => row.threadId === id));
+            fs.appendFileSync(file, start('next') + done('next'));
+            await s.refresh();
+            const events = s.events.filter(event => event.threadId === id);
+            assert.deepEqual(events.map(e => [e.turnId, e.kind, e.originWindowId]), [
+                ['editor', 'started', windowId], ['editor', 'complete', windowId],
+                ['next', 'started', undefined], ['next', 'complete', undefined]
+            ]);
+            assert.ok(events.every(e => e.turnVerified === true));
+        }
+    });
+
+    test(client + ' rejects noninteractive, unknown and child sessions even with matching proof', async t => {
+        const health = [];
+        const s = setup(t, { remoteProject: client === 'remote' ? () => true : undefined,
+            includeFailures: true, includeLifecycle: true, onHealth: state => health.push(state) });
+        await s.restart();
+        const blocked = [
+            { source: 'cli' }, { source: 'exec' }, { source: 'mcp' }, { source: 'unknown' },
+            { source: 'exec', originator: 'codex_exec' }, { originator: 'new_client' },
+            { originator: undefined }, { originator: '' }, { originator: 'CODEX_VSCODE' }, { source: undefined },
+            { source: { subagent: {} } }, { thread_source: 'subagent' }, { thread_source: 'guardian_review' },
+            { threadSource: 'subagent' }, { thread_id: randomUUID() }, { parentThreadId: randomUUID() },
+            { parent_thread_id: s.thread }, { agent_path: '/root/reviewer' }, { thread_source: 'future_type' }
+        ];
+        for (const extra of blocked) {
+            const id = randomUUID();
+            fs.writeFileSync(s.fileFor(id), meta(id, extra) + start('other') + context('other') +
+                command('shell', escalated) + prompt('ignored') + done('other'));
+        }
+        await s.refresh();
+        assert.deepEqual(s.tasks(), []);
+        assert.deepEqual(s.events, []);
+        assert.equal(health.at(-1).status, 'waiting');
+        assert.equal(health.at(-1).files, 0);
+        await s.append(meta(s.thread, { thread_source: 'user', agent_path: '/root' }) +
+            start('editor') + context('editor') + command('shell', escalated));
+        assert.equal(s.tasks().length, 1);
+        assert.equal(s.tasks()[0].client, client);
+        assert.ok(s.tasks()[0].approvalProbeKey);
+        await s.append(done('editor'));
+        assert.deepEqual(s.events.map(e => [e.client, e.kind]), [[client, 'started'], [client, 'complete']]);
+        assert.equal(health.at(-1).files, 1);
+    });
+
+    test(client + ' checks turns before the recent limit and skips completions while stopped', async t => {
+        const s = setup(t, { remoteProject: client === 'remote' ? () => true : undefined,
+            turnProof: (_, turn) => turn !== 'other' });
+        fs.writeFileSync(s.file, meta(s.thread) + start('old') + done('old'));
+        for (let i = 0; i < 21; i++) {
+            const id = randomUUID();
+            fs.writeFileSync(s.fileFor(id), meta(id, { originator: 'Codex Desktop' }) + start('other') + done('other'));
+        }
+        await s.restart();
+        assert.deepEqual(s.tasks().map(task => task.client), [client]);
+        s.stop();
+        fs.appendFileSync(s.file, start('disabled') + done('disabled'));
+        await s.restart();
+        assert.deepEqual(s.events, []);
+        await s.append(start('fresh') + done('fresh'));
+        assert.deepEqual(s.events.map(event => event.turnId), ['fresh']);
+    });
+}
+
+test('only a dated task_started with consistent identifiers can be verified', async t => {
+    const checks = [];
+    const s = setup(t, { includeLifecycle: true, includeFailures: true,
+        turnProof: (_, turn) => { checks.push(turn); return true; } });
     await s.restart();
-    await s.append(meta(s.thread, desktop) + start('old') +
-        line('event_msg', { type: 'user_message', message: 'ignored' }) + prompt('ignored'));
-    assert.deepEqual(s.tasks().map(t => t.client), ['vscode']);
-    assert.deepEqual(interactions, []);
+    const marker = { type: 'task_started', turn_id: 'bad', started_at: Date.now() / 1000 };
+    await s.append(meta(s.thread) + context('bad') + prompt('question') + done('bad') +
+        line('event_msg', marker, null) + done('bad') +
+        line('event_msg', marker, 'invalid') + done('bad') +
+        line('event_msg', { ...marker, turnId: 'conflict' }) + done('bad') +
+        line('event_msg', { ...marker, thread_id: randomUUID() }) + done('bad') +
+        line('response_item', marker) + prompt('other') + done('bad'));
+    assert.deepEqual(checks, []);
+    assert.deepEqual(s.tasks(), []);
     assert.deepEqual(s.events, []);
-    // This completion is on disk but its watcher flush may arrive after re-enabling.
-    fs.appendFileSync(s.file, output('ignored', {}) + done('old'));
-    await sleep(15);
-    s.setSources({ desktop: true, cli: true, vscode: false });
-    await s.refresh();
-    assert.ok(s.tasks().every(t => t.client === 'cli' || t.client === 'desktop'));
-    assert.deepEqual(s.events, []);
-    fs.appendFileSync(s.fileFor(cli), done('cli'));
-    await s.append(start('fresh') + done('fresh'));
-    assert.deepEqual(s.events.map(e => e.client).sort(), ['cli', 'desktop']);
-    s.setSources({ desktop: false, cli: false });
-    assert.deepEqual(s.tasks().map(t => t.client), ['vscode']);
+    await s.append(start('editor') + done('foreign') + done('editor', { threadId: randomUUID() }));
+    assert.equal(s.tasks()[0].running, true);
+    await s.append(line('event_msg', { type: 'task_started' }) + prompt('invalid') + done('editor'));
+    assert.deepEqual(s.events.map(event => event.kind), ['started']);
+    assert.deepEqual(s.tasks(), []);
 });
 
-test('a desktop conversation sharing the VS Code source cannot create an editor probe', async t => {
-    const s = setup(t);
+test('malformed proof responses cannot authorize turns', async t => {
+    const results = ['vscode', {}, { windowId: ' ' }, { windowId: 5 }, { turnVerified: true }];
+    const s = setup(t, { includeLifecycle: true, turnProof: (_, turn) => results[Number(turn)] });
     await s.restart();
-    const call = () => line('turn_context', { turn_id: 'test', approval_policy: 'on-request' }) + prompt('a', 'exec_command');
-    await s.append(meta(s.thread, { originator: 'codex_work_desktop' }) + start('test') + call());
-    assert.equal(s.tasks()[0].client, 'desktop');
-    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
-    const editor = randomUUID();
-    fs.writeFileSync(s.fileFor(editor), meta(editor, { originator: 'codex_vscode' }) + start('test') + call());
+    await s.append(meta(s.thread) + results.map((_, index) => start(String(index)) + done(String(index))).join(''));
+    assert.deepEqual(s.events, []);
+    assert.deepEqual(s.tasks(), []);
+});
+
+test('a delayed editor log verifies recent work once without rereading old or still-unconfirmed rollouts', async t => {
+    t.mock.method(fs, 'watch', () => ({ on() {}, close() {} }));
+    let available = false;
+    let indexed = false;
+    let scans = 0;
+    const turnProof = () => indexed;
+    turnProof.refresh = () => { scans++; indexed = available; };
+    const s = setup(t, { turnProof, includeLifecycle: true });
+    const old = randomUUID();
+    const stamp = new Date(Date.now() - 60000).toISOString();
+    fs.writeFileSync(s.fileFor(old), meta(old) +
+        line('event_msg', { type: 'task_started', turn_id: 'old' }, stamp) +
+        line('event_msg', { type: 'task_complete', turn_id: 'old' }, stamp));
+    await s.restart();
+    await s.append(meta(s.thread) + start('editor') + done('editor') + start('second') + done('second'));
+    assert.deepEqual(s.events, []);
+    const open = t.mock.method(fs.promises, 'open');
     await s.refresh();
-    assert.ok(s.tasks().find(task => task.client === 'vscode').approvalProbeKey);
+    assert.equal(scans, 3);
+    assert.equal(open.mock.callCount(), 0);
+    available = true;
+    for (let n = 0; !s.events.length && n < 60; n++) await sleep(25);
+    assert.equal(s.events.length, 4);
+    await s.refresh();
+    assert.deepEqual(s.events.map(e => e.turnId), ['editor', 'editor', 'second', 'second']);
+    assert.deepEqual(s.tasks().map(task => task.turnId), ['second']);
+    assert.deepEqual(open.mock.calls.map(call => call.arguments[0]), [s.file]);
+});
+
+test('a live proof retry survives handoff without replaying the cold prefix of the same file', async t => {
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    let available = false;
+    const s = setup(t, { turnProof: () => available, includeLifecycle: true });
+    fs.writeFileSync(s.file, meta(s.thread) + start('cold') + done('cold'));
+    await s.restart();
+    t.mock.timers.tick(100);
+    await s.append(start('fresh') + done('fresh'));
+    t.mock.timers.tick(3000);
+    await s.refresh();
+    assert.equal(s.checkpoint().since, now + 100);
+    available = true;
+    await s.refresh();
+    assert.deepEqual(s.events.map(event => event.turnId), ['fresh', 'fresh']);
+    assert.ok(s.checkpoint().since > now + 100);
+});
+
+test('unmatched starts stop probing and cannot replay after their retry window', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    let lookups = 0;
+    const s = setup(t, { turnProof: () => ++lookups > 1, includeLifecycle: true });
+    await s.restart();
+    await s.append(meta(s.thread) + start('unknown') + done('unknown'));
+    t.mock.timers.tick(6000);
+    await s.refresh();
+    await s.append(start('editor') + done('editor'));
+    assert.equal(lookups, 2);
+    assert.deepEqual(s.events.map(event => event.turnId), ['editor', 'editor']);
+});
+
+test('answers from another client can close editor prompts without importing its questions or recovery', async t => {
+    const s = setup(t, { includeLifecycle: true, includeFailures: true,
+        turnProof: (_, turn) => turn.startsWith('editor') });
+    await s.restart();
+    await s.append(meta(s.thread) + start('editor') + prompt('ask') + done('editor'));
+    await s.append(start('other') + reply('ask', 0) + prompt('ignored') + done('other'));
+    assert.deepEqual(s.tasks(), []);
+    await s.append(start('editor-2'));
+    assert.equal(s.tasks()[0].remaining, 1);
+    await s.append(reply('ask', 1) + done('editor-2', { error: { codex_error_info: 'http_connection_failed' } }));
+    const answer = line('event_msg', { type: 'agent_message' });
+    await s.append(start('desktop') + answer + done('desktop') + start('editor-3') + answer + done('editor-3'));
+    assert.deepEqual(s.events.map(event => event.kind), ['started', 'question', 'started', 'disconnected', 'started', 'complete']);
+});
+
+test('a conflicting thread header cancels its snapshot and pending batch', async t => {
+    const s = setup(t, { includeLifecycle: true });
+    fs.writeFileSync(s.file, meta(s.thread) + start('editor'));
+    await s.restart();
+    assert.equal(s.tasks()[0].turnId, 'editor');
+    await s.append(done('editor') + meta(randomUUID()) + start('desktop') + prompt('other'));
+    assert.deepEqual(s.tasks(), []);
+    assert.deepEqual(s.events, []);
+    await s.append(done('desktop') + start('second') + done('second'));
+    await s.restart();
+    assert.deepEqual(s.tasks(), []);
+    assert.deepEqual(s.events, []);
+});
+
+test('rewriting an originator beyond the first 4 KiB invalidates the previous VS Code cursor', async t => {
+    const s = setup(t);
+    const header = line('session_meta', { id: s.thread, source: 'vscode', extra: 'X'.repeat(5000), originator: 'codex_vscode' });
+    const initial = header + start('editor') + line('event_msg', { type: 'token_count', pad: 'X'.repeat(500) });
+    fs.writeFileSync(s.file, initial);
+    await s.restart();
+    assert.equal(s.tasks().length, 1);
+    fs.writeFileSync(s.file, initial.replace('codex_vscode', 'other_client') + done('editor'));
+    await s.refresh();
+    assert.deepEqual(s.tasks(), []);
+    assert.deepEqual(s.events, []);
 });
 
 test('restores without replay and tracks a partial async answer across turns and restarts', async t => {
@@ -126,8 +322,7 @@ test('restores without replay and tracks a partial async answer across turns and
 });
 
 test('cold scans distinguish new work from undated, old and future completions', async t => {
-    const interactions = [];
-    const s = setup(t, { onInteraction: event => interactions.push(event) });
+    const s = setup(t);
     const now = Date.now();
     t.mock.timers.enable({ apis: ['Date'], now });
     const entries = when => line('event_msg', { type: 'task_complete', turn_id: 'old' }, when);
@@ -147,27 +342,11 @@ test('cold scans distinguish new work from undated, old and future completions',
     await s.restart();
     await s.refresh();
     assert.deepEqual(s.events.map(event => event.turnId), ['new']);
-    assert.deepEqual(interactions.map(event => event.turnId), ['new']);
     assert.equal(s.tasks().find(task => task.threadId === s.thread).restored, false);
 });
 
-test('a small writer clock lead is clamped once and distant future interactions are ignored', async t => {
-    const interactions = [];
-    const s = setup(t, { onInteraction: item => interactions.push(item) });
-    await s.restart();
-    const at = Date.now();
-    const user = offset => line('event_msg', { type: 'user_message', message: 'continue' },
-        new Date(at + offset).toISOString());
-    await s.append(meta(s.thread) + start('one') + user(600));
-    assert.equal(interactions.length, 1);
-    assert.ok(interactions[0].at >= at && interactions[0].at <= Date.now());
-    await s.append(user(600) + user(60000));
-    assert.equal(interactions.length, 1);
-});
-
-test('only new explicit user events mark a conversation as viewed, including after takeover', async t => {
-    const interactions = [];
-    const s = setup(t, { onInteraction: item => interactions.push(item), resume: { since: Date.now() - 60000 } });
+test('continuing a conversation does not emit user messages or copies of their text', async t => {
+    const s = setup(t, { resume: { since: Date.now() - 60000 } });
     const user = message => line('event_msg', { type: 'user_message', message });
     fs.writeFileSync(s.file, meta(s.thread) + start('previous') + user('old') + done('previous'));
     await s.restart();
@@ -176,37 +355,55 @@ test('only new explicit user events mark a conversation as viewed, including aft
         line('response_item', { type: 'message', role: 'user', content: [{ text: 'injected' }] }) +
         line('event_msg', { type: 'user_message', message: 'stale' }, '2000-01-01T00:00:00Z') +
         line('event_msg', { type: 'user_message', message: 'unknown' }, null));
-    assert.deepEqual(interactions, []);
     const message = user('private');
     await s.append(message + message);
-    const at = Date.parse(JSON.parse(message).timestamp);
-    assert.deepEqual(interactions, [{ kind: 'message', threadId: s.thread, turnId: 'next', callId: '', at }]);
     const id = randomUUID();
     fs.writeFileSync(s.fileFor(id), meta(id, { source: 'exec' }) + start('exec') + user('automated'));
     fs.writeFileSync(s.file, meta(s.thread) + start('next') + message);
     await s.refresh();
-    assert.equal(interactions.length, 1);
-    assert.ok(s.events.every(e => e.kind !== 'message'));
+    assert.deepEqual(s.events.map(event => event.kind), ['complete']);
+    assert.doesNotMatch(JSON.stringify([s.events, s.tasks()]), /private|injected|automated/);
 });
 
-test('one valid partial reply marks only its original prompt across turns and keeps the remaining questions', async t => {
-    const interactions = [];
-    const s = setup(t, { onInteraction: item => interactions.push(item) });
+test('partial replies reduce only their matching question group across turns and restart', async t => {
+    const s = setup(t);
     await s.restart();
     await s.append(meta(s.thread) + start('one') + prompt('a') + prompt('b') +
         output('a', { accepted: true }) + done('one') + start('two'));
     await s.append(reply('a', -1) + reply('unknown', 0) + reply('b', 2));
-    assert.deepEqual(interactions, []);
+    assert.equal(s.tasks()[0].remaining, 4);
     const first = reply('a', 0);
     await s.append(first + first);
     assert.equal(s.tasks()[0].remaining, 3);
-    assert.deepEqual(interactions, [{ kind: 'answer', threadId: s.thread, turnId: 'one', callId: 'a',
-        at: Date.parse(JSON.parse(first).timestamp) }]);
     await s.restart();
-    assert.equal(interactions.length, 1);
-    await s.append(reply('a', 0) + reply('a', 1) + line('event_msg', { type: 'turn_aborted' }));
-    assert.deepEqual(interactions.map(item => item.callId), ['a', 'a']);
+    assert.equal(s.tasks()[0].remaining, 3);
+    await s.append(reply('a', 0) + reply('a', 1));
+    assert.deepEqual(s.tasks()[0].questionIds, ['b']);
+    assert.equal(s.tasks()[0].remaining, 2);
+    await s.append(line('event_msg', { type: 'turn_aborted' }));
+    assert.equal(s.tasks()[0].remaining, 0);
     assert.deepEqual(s.events.map(e => e.kind), ['question', 'question']);
+});
+
+test('the live count drops immediately after one independent request closes, even before receipt cleanup', async t => {
+    const { snapshot } = require('../live');
+    const s = setup(t);
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + prompt('q1') + prompt('q2') +
+        output('q1', { accepted: true }) + output('q2', { accepted: true }));
+    const entries = ['q1', 'q2'].map(call => ({ id: randomUUID(), client: 'vscode', turnVerified: true, event: 'question', pending: true,
+        at: Date.now(), call }));
+    const refs = new Map(entries.map(e => [e.id, { client: 'vscode', turnVerified: true, turn_id: 'one', tool_use_id: e.call, route: { session: s.thread } }]));
+    const view = () => snapshot(s.directory, { tasks: s.tasks() }, { projects: [] }, entries, refs);
+    await s.append(reply('q1', 0));
+    assert.equal(view().pendingCount, 2);
+    await s.append(reply('q1', 1));
+    assert.equal(view().pendingCount, 1);
+    assert.deepEqual(s.tasks()[0].questionIds, ['q2']);
+    assert.doesNotMatch(JSON.stringify(view()), /closedQuestions|q1/);
+    // An early hook for a different call may still precede the rollout.
+    refs.get(entries[0].id).tool_use_id = 'not-yet-flushed';
+    assert.equal(view().pendingCount, 2);
 });
 
 test('ignores inherited parent transcripts, subagents, unverified sources and long tools', async t => {
@@ -328,6 +525,35 @@ test('typed failures produce one alert and recovery needs a new assistant output
     assert.equal(s.tasks().find(task => task.threadId === s.thread).status, 'failed');
 });
 
+test('a delayed proof rebuilds the outage and announces its recovery only once', async t => {
+    let ready = false;
+    const s = setup(t, { includeLifecycle: true, includeFailures: true,
+        turnProof: (_, turn) => turn === 'first' || ready });
+    await s.restart();
+    await s.append(meta(s.thread) + start('first') +
+        done('first', { error: { codex_error_info: 'response_stream_disconnected' } }));
+    await s.append(start('again') + line('event_msg', { type: 'agent_message' }) + done('again'));
+    assert.deepEqual(s.events.map(event => event.kind), ['started', 'disconnected']);
+    ready = true;
+    await s.refresh();
+    await s.refresh();
+    assert.deepEqual(s.events.map(event => event.kind), ['started', 'disconnected', 'started', 'recovered', 'complete']);
+});
+
+test('a peer taking over a live outage can announce recovery without repeating the outage', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const options = { includeLifecycle: true, includeFailures: true };
+    const s = setup(t, options);
+    await s.restart();
+    await s.append(meta(s.thread) + start('lost') +
+        done('lost', { error: { codex_error_info: 'response_stream_disconnected' } }));
+    options.resume = s.checkpoint();
+    t.mock.timers.tick(300);
+    await s.restart();
+    await s.append(start('back') + line('event_msg', { type: 'agent_message' }) + done('back'));
+    assert.deepEqual(s.events.map(event => event.kind), ['started', 'disconnected', 'started', 'recovered', 'complete']);
+});
+
 test('restarting does not replay an old outage and old subscribers retain failure semantics', async t => {
     const s = setup(t, { includeLifecycle: true });
     const error = { codex_error_info: { http_connection_failed: {} } };
@@ -388,6 +614,32 @@ test('handles rewritten and rotated files, concurrent scans and imported old rec
     assert.deepEqual(s.events.map(e => e.turnId), ['one', 'another', 'fresh']);
 });
 
+test('equal-length rewrites and rapid regrowth with unchanged suffixes replace the active turn', async t => {
+    const s = setup(t);
+    await s.restart();
+    const noise = output('other', 'x'.repeat(5000));
+    const old = meta(s.thread) + noise + start('turn-a') + noise;
+    await s.append(old);
+    const replacement = old.replace('turn-a', 'turn-b');
+    fs.writeFileSync(s.file, replacement);
+    fs.utimesSync(s.file, new Date(), new Date(Date.now() + 1000));
+    await s.refresh();
+    assert.equal(s.tasks()[0].turnId, 'turn-b');
+    await s.append(done('turn-b') + start('turn-x') + noise);
+    // A rewrite and an append can be coalesced into one filesystem event.
+    const next = fs.readFileSync(s.file, 'utf8').replace('turn-x', 'turn-c') + done('turn-c');
+    fs.writeFileSync(s.file, next);
+    await s.refresh();
+    fs.writeFileSync(s.file, next.replace('工作', '目录') + noise);
+    await s.refresh();
+    assert.equal(s.tasks()[0].cwd, 'D:\\目录');
+    assert.equal(s.tasks()[0].status, 'completed');
+    assert.deepEqual(s.events.map(e => e.turnId), ['turn-b', 'turn-c']);
+    await s.restart();
+    assert.equal(s.tasks()[0].turnId, 'turn-c');
+    assert.equal(s.tasks()[0].status, 'completed');
+});
+
 test('native watcher discovers nested logs, limits recent results and respects disposal', async t => {
     const s = setup(t);
     await s.restart();
@@ -419,12 +671,10 @@ test('reports an empty directory separately from recognized activity', async t =
 });
 
 for (const failure of ['fingerprint', 'close']) {
-    test('a failed ' + failure + ' rolls back the cursor, event keys and interactions together', async t => {
-        const interactions = [];
+    test('a failed ' + failure + ' rolls back the cursor, event keys and question answers together', async t => {
         const errors = [];
         const s = setup(t, {
-            onError: error => errors.push(error.code),
-            onInteraction: event => interactions.push(event)
+            onError: error => errors.push(error.code)
         });
         fs.writeFileSync(s.file, meta(s.thread) + start('one') + prompt('old'));
         await s.restart();
@@ -450,12 +700,12 @@ for (const failure of ['fingerprint', 'close']) {
         assert.deepEqual(errors, ['EIO']);
         assert.equal(s.tasks()[0].remaining, 2);
         assert.deepEqual(s.events, []);
-        assert.deepEqual(interactions, []);
+        assert.deepEqual(s.tasks()[0].questionIds, ['old']);
         await s.refresh();
         await s.refresh();
         assert.equal(s.tasks()[0].status, 'completed');
         assert.deepEqual(s.events.map(event => event.kind), ['complete']);
-        assert.equal(interactions[0].callId, 'old');
+        assert.equal(s.tasks()[0].closedQuestions.get('old'), 'one');
     });
 }
 
@@ -525,7 +775,42 @@ test('unrelated incremental scans cannot clear an unreadable remote log', async 
     assert.equal(s.tasks().length, 2);
 });
 
-test('a remote delivery snapshot includes terminal tasks beyond the 20 recent UI rows', async t => {
+test('local file failures retain only restored evidence and distinguish partial and total failure', async t => {
+    let health;
+    let unavailable;
+    const s = setup(t, {
+        onHealth(info, missing) { health = info; unavailable = missing; },
+        onError(error, scope) { assert.equal(error.code, 'EACCES'); assert.ok(scope.partial); }
+    });
+    const other = randomUUID();
+    const locked = new Set();
+    const lstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', async file => {
+        if (locked.has(file)) throw Object.assign(new Error('in use'), { code: 'EACCES' });
+        return lstat(file);
+    });
+    await s.restart();
+    fs.writeFileSync(s.fileFor(other), meta(other) + start('other'));
+    await s.append(meta(s.thread, { cwd: 'C:\\Known' }) + start('ok'));
+    locked.add(s.file);
+    await s.refresh();
+    assert.equal(health.status, 'error');
+    assert.equal(health.partial, true);
+    assert.deepEqual(unavailable, [{ threadId: s.thread, cwd: 'C:\\Known' }]);
+    assert.equal(s.tasks().find(task => task.threadId === s.thread).restored, true);
+    assert.equal(s.tasks().find(task => task.threadId === other).restored, false);
+    locked.add(s.fileFor(other));
+    await s.refresh();
+    assert.equal(health.status, 'error');
+    assert.equal(health.partial, undefined);
+    locked.clear();
+    await s.refresh();
+    assert.equal(health.status, 'listening');
+    assert.deepEqual(unavailable, []);
+    assert.ok(s.tasks().every(task => !task.restored));
+});
+
+test('a remote delivery snapshot includes terminal tasks beyond the recent 20', async t => {
     let visible;
     let all;
     const s = setup(t, {
@@ -541,7 +826,8 @@ test('a remote delivery snapshot includes terminal tasks beyond the 20 recent UI
     assert.equal(visible.length, 20);
     assert.equal(all.length, 33);
     assert.deepEqual(new Set(all.map(row => row.threadId)), new Set(s.events.map(event => event.threadId)));
-    fs.unlinkSync(all.at(-1).file);
+    assert.equal(all.some(row => Object.hasOwn(row, 'file')), false);
+    fs.unlinkSync(s.fileFor(all.at(-1).threadId));
     await s.refresh();
     assert.equal(all.length, 32);
 });
@@ -591,7 +877,8 @@ test('starts before the sessions directory exists and recovers on rescan', async
     assert.deepEqual(s.tasks(), []);
     fs.mkdirSync(s.directory, { recursive: true });
     await s.append(meta(s.thread) + line('turn_context', { turn_id: 'resume', cwd: 'C:\\新项目' }));
-    await s.append(prompt('ask') + output('ask', { status: 'pending' }));
+    assert.deepEqual(s.tasks(), []);
+    await s.append(start('resume') + prompt('ask') + output('ask', { status: 'pending' }));
     assert.equal(s.events[0].cwd, 'C:\\新项目');
     await s.append(line('event_msg', { type: 'user_message', message: '继续' }));
     assert.equal(s.tasks()[0].status, 'running');
@@ -641,6 +928,55 @@ test('a bounded restart skips injected context when searching for the last real 
     assert.deepEqual(s.tasks()[0].questionIds, ['older']);
     await s.append(done('answer'));
     assert.deepEqual(s.events, []);
+});
+
+test('markup at the start of new user text resumes a prompt, injected context does not', async t => {
+    const s = setup(t);
+    const user = message => line('event_msg', { type: 'user_message', message });
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + prompt('ask') + done('one') + start('next'));
+    for (const message of ['', '  ', '<environment_context>auto</environment_context>', '# AGENTS.md instructions',
+        '<subagent_notification>notice</subagent_notification>', '<send_user_message_question_reply>invalid']) {
+        await s.append(user(message));
+        assert.equal(s.tasks()[0].remaining, 2);
+    }
+    await s.append(user('<button>Test</button> Please replace this') + done('next'));
+    assert.equal(s.tasks()[0].remaining, 0);
+    assert.equal(s.tasks()[0].closedQuestions.get('ask'), 'one');
+    await s.append(start('again') + prompt('second') +
+        line('response_item', { type: 'message', role: 'user', content: [{ text: '<xml>Test</xml>' }] }) + done('again'));
+    assert.deepEqual(s.events.map(e => e.kind), ['question', 'complete', 'complete']);
+    assert.equal(s.tasks()[0].closedQuestions.get('second'), 'again');
+    await s.restart();
+    assert.equal(s.tasks()[0].status, 'completed');
+});
+
+test('a quiet sweep expires each question after 24 hours and a late completion agrees with restart', async t => {
+    const s = setup(t);
+    const hour = 3600000;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const append = async text => {
+        fs.appendFileSync(s.file, text);
+        fs.utimesSync(s.file, new Date(), new Date());
+        await s.refresh();
+    };
+    await s.restart();
+    await append(meta(s.thread) + start('one') + prompt('old') + done('one'));
+    t.mock.timers.tick(23 * hour);
+    await append(start('next') + prompt('new'));
+    t.mock.timers.tick(hour - 1);
+    await s.refresh();
+    assert.deepEqual(s.tasks()[0].questionIds, ['old', 'new']);
+    t.mock.timers.tick(1);
+    await s.refresh();
+    assert.deepEqual(s.tasks()[0].questionIds, ['new']);
+    t.mock.timers.tick(24 * hour);
+    await append(done('next'));
+    assert.deepEqual(s.events.map(e => e.kind), ['question', 'question', 'complete']);
+    assert.equal(s.tasks()[0].status, 'completed');
+    await s.restart();
+    assert.equal(s.tasks()[0].status, 'completed');
+    assert.equal(s.tasks()[0].remaining, 0);
 });
 
 test('a bounded restart cannot declare completion when a previous prompt may be outside the snapshot', async t => {
@@ -702,17 +1038,52 @@ test('oversized outputs close only the matching tool after a complete line acros
     await s.append(bytes.slice(-1000, -1));
     assert.equal(task().suspectedCount, 1);
     await s.append('\n' + command('second', escalated));
-    assert.deepEqual(task().suspectedIds, ['second']);
+    assert.equal(task().suspectedCount, 1);
+    assert.doesNotMatch(JSON.stringify(task()), /second|suspectedIds|longCommand/);
     assert.ok(task().approvalProbeKey);
     await s.append(line('response_item', { type: 'custom_tool_call_output', output: large, call_id: 'second' }));
     assert.equal(task().suspectedCount, 0);
-    assert.equal(task().longCommand, false);
     assert.equal(task().approvalProbeKey, undefined);
     await s.append(command('third', escalated) + output('unknown', large));
-    assert.deepEqual(task().suspectedIds, ['third']);
+    assert.equal(task().suspectedCount, 1);
     await s.append(output('third', [{ type: 'input_text', text: large }]));
     assert.equal(task().suspectedCount, 0);
     assert.deepEqual(s.events, []);
+});
+
+test('oversized arrays tolerate nested items, punctuation in text and a trailing call ID', async t => {
+    const s = setup(t);
+    await s.restart();
+    await s.append(meta(s.thread) + start('one') + context('one') + command('a', escalated));
+    const body = [{ text: 'x'.repeat(3 * 1024 * 1024) + ' [1,2], text ]} "quoted" \\ end' },
+        { values: [[1, 2], [3]], text: 'tail ], or ]} more' }];
+    const data = line('response_item', { type: 'custom_tool_call_output', output: body, call_id: 'a' });
+    await s.append(data.slice(0, -50));
+    assert.equal(s.tasks()[0].suspectedCount, 1);
+    await s.append(data.slice(-50));
+    assert.equal(s.tasks()[0].suspectedCount, 0);
+    assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+});
+
+test('a remote shell retains its execution state after approval and late archive updates', async t => {
+    const s = setup(t, { remoteProject: () => true });
+    await s.restart();
+    const task = () => s.tasks()[0];
+    const overflow = Array.from({ length: 64 }, (_, i) => command('other-' + i, {}, 'other')).join('');
+    await s.append(meta(s.thread) + start('one') + command('a', escalated, 'functions.exec_command') + overflow);
+    assert.equal(task().pendingTools.length, 1);
+    assert.match(task().pendingTools[0].originalToolHash, /^[a-f0-9]{32}$/);
+    const at = Date.now();
+    const begin = time => line('event_msg', { type: 'exec_command_begin', call_id: 'a' }, new Date(time).toISOString());
+    await s.append(begin(at) + begin(at + 1));
+    const previous = task();
+    assert.equal(previous.pendingTools, undefined);
+    assert.equal(previous.resolvedTools[0].approvalResolvedAt, at);
+    await s.append(output('a', [{ text: 'x'.repeat(3 * 1024 * 1024) + ' [1,2], text' }]));
+    assert.equal(previous.resolvedTools[0].doneAt, undefined);
+    assert.ok(task().resolvedTools[0].doneAt);
+    await s.restart();
+    assert.equal(task().resolvedTools[0].approvalResolvedAt, at);
 });
 
 test('evicted remote tool completions retain only matching metadata for the current turn', async t => {
@@ -746,7 +1117,7 @@ test('literal and symbolic permission entries require a recognized path and gran
         request('wrong', { type: 'path', value: 'private-path' }) +
         request('denied', { type: 'path', path: '/private-path' }, 'deny') +
         request('null', null));
-    assert.deepEqual(s.tasks()[0].suspectedIds, ['literal', 'project']);
+    assert.equal(s.tasks()[0].suspectedCount, 2);
     assert.doesNotMatch(JSON.stringify(s.tasks()), /private-path/);
     assert.deepEqual(s.events, []);
 });
@@ -786,7 +1157,6 @@ test('UI probes track interactive calls independently of approval evidence and l
     assert.equal(current().approvalProbeKey, key);
     await s.append(line('event_msg', { type: 'exec_command_begin', call_id: 'private-call' }));
     assert.equal(current().approvalProbeKey, undefined);
-    assert.equal(current().longCommand, true);
     await s.append(start('two') + context('two') + command('private-call', { cmd: 'private-command' }));
     assert.match(current().approvalProbeKey, /^[0-9a-f]{32}$/);
     assert.notEqual(current().approvalProbeKey, key);
@@ -804,7 +1174,7 @@ test('non-interactive sessions and requests outside the current approval policy 
     for (const source of ['exec', 'mcp', 'cli']) {
         fs.writeFileSync(s.file, meta(s.thread, { source }) + start('one') + context('one') + command('one', {}));
         await s.restart();
-        assert.equal(s.tasks()[0].approvalProbeKey, undefined);
+        assert.deepEqual(s.tasks(), []);
     }
     fs.writeFileSync(s.file, meta(s.thread) + start('one') +
         context('one', { granular: { request_permissions: true } }) + command('one', {}));
@@ -832,19 +1202,18 @@ test('manual permission candidates use exact fields and follow per-call results 
     assert.doesNotMatch(JSON.stringify(current()), /private-path|private-command/);
     await s.append(output('one', {}) + first);
     await s.restart();
-    assert.deepEqual(current().suspectedIds, ['two']);
+    assert.equal(current().suspectedCount, 1);
     assert.equal(current().suspectedSince, initial + 2);
     await s.append(output('two', {}) + second);
     assert.equal(current().suspectedCount, 0);
     assert.equal(current().suspectedSince, undefined);
     await s.append(command('three', { sandbox_permissions: 'with_additional_permissions',
         additional_permissions: { network: { enabled: true } } }));
-    assert.deepEqual(current().suspectedIds, ['three']);
+    assert.equal(current().suspectedCount, 1);
     await s.append(line('event_msg', { type: 'exec_command_begin', call_id: 'three' }));
     assert.equal(current().suspectedCount, 0);
-    assert.equal(current().longCommand, true);
     await s.append(line('event_msg', { type: 'exec_command_end', call_id: 'three' }));
-    assert.equal(current().longCommand, false);
+    assert.equal(current().suspectedCount, 0);
     await s.append(start('next') + command('same', escalated));
     assert.equal(current().suspectedCount, 0);
     assert.deepEqual(s.events, []);
@@ -863,7 +1232,7 @@ test('parallel candidates stay bounded and reset on interruption or a new turn',
     await s.append(begin + parallel);
     assert.equal(s.tasks()[0].suspectedCount, 32);
     await s.append(start('two') + context('two') + command('new', escalated));
-    assert.deepEqual(s.tasks()[0].suspectedIds, ['new']);
+    assert.equal(s.tasks()[0].suspectedCount, 1);
     await s.append(line('event_msg', { type: 'turn_aborted', turn_id: 'two' }));
     assert.equal(s.tasks()[0].suspectedCount, 0);
     assert.deepEqual(s.events, []);
@@ -878,7 +1247,6 @@ test('policy and reviewer checks exclude ordinary long tools and unrecognized or
         command('empty', { permissions: {} }, 'request_permissions') +
         command('other', { permissions: { file_system: { entries: [] } } }, 'request_permissions') +
         command('previous', escalated, 'exec_command', new Date(Date.now() - 60000).toISOString()));
-    assert.equal(s.tasks()[0].longCommand, true);
     assert.equal(s.tasks()[0].suspectedCount, 0);
     for (const [policy, reviewer] of [
         ['never'], ['unknown'], ['on-request', 'auto_review'], ['on-request', 'guardian_subagent'],
@@ -892,10 +1260,10 @@ test('policy and reviewer checks exclude ordinary long tools and unrecognized or
     }
     await s.append(start('granular') + context('granular', { granular: { request_permissions: true } }) +
         command('one', escalated) + command('two', { permissions: access }, 'request_permissions'));
-    assert.deepEqual(s.tasks()[0].suspectedIds, ['two']);
+    assert.equal(s.tasks()[0].suspectedCount, 1);
     await s.append(start('untrusted') + context('untrusted', 'untrusted') +
         command('plain', { cmd: 'test' }) + command('patch', {}, 'apply_patch'));
-    assert.deepEqual(s.tasks()[0].suspectedIds, ['plain', 'patch']);
+    assert.equal(s.tasks()[0].suspectedCount, 2);
     await s.append(line('event_msg', { type: 'thread_settings_applied', thread_id: s.thread,
         thread_settings: { approval_policy: 'on-request', approvals_reviewer: 'auto_review' } }));
     assert.equal(s.tasks()[0].suspectedCount, 0);

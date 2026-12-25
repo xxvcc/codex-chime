@@ -18,13 +18,6 @@ function Get-ChimeProfile {
     return $profile
 }
 
-function Test-ChimeSessionMuted($Settings, [string]$Session, [string]$Turn) {
-    if (-not $Session) { return $false }
-    $pref = $Settings.sessions.$Session
-    if ($Turn -and $pref.mutedTurn -and $pref.mutedTurn -ceq (Get-ChimeDigest $Turn -Hex)) { return $true }
-    return $pref.muteUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-}
-
 # Both the foreground player and the delayed worker may run before the
 # extension has saved settings written by a previous release.
 function Get-ChimeRule($Settings, $Profile, [string]$Kind, [string]$PromptKind) {
@@ -39,7 +32,9 @@ function Get-ChimeRule($Settings, $Profile, [string]$Kind, [string]$PromptKind) 
             voice = $false
         }
     }
-    if ($Kind -eq 'timeout' -and $Settings.repeatSeconds -and (-not $rule -or $Profile.inheritTimeout -eq $true)) {
+    # Inheriting a prompt's channels must never override the timeout switch.
+    $timeoutDisabled = $Kind -eq 'timeout' -and $rule.enabled -eq $false
+    if ($Kind -eq 'timeout' -and ($Profile.inheritTimeout -eq $true -or ($Settings.repeatSeconds -and -not $rule))) {
         # Legacy reminders repeated the original prompt sound.
         if ($PromptKind -notin @('approval','question')) { $PromptKind = 'question' }
         $Kind = $PromptKind
@@ -52,7 +47,7 @@ function Get-ChimeRule($Settings, $Profile, [string]$Kind, [string]$PromptKind) 
     # Older profiles shared the volume with speech, but the ring switch muted only the chime.
     $volume = if ($null -eq $rule.volume) { 100 } else { [int]$rule.volume }
     return @{
-        enabled = $enabled
+        enabled = $enabled -and -not $timeoutDisabled
         sound = $clip
         volume = if ($rule.ring -eq $false) { 0 } else { $volume }
         voiceVolume = if ($null -ne $Settings.voiceVolume) { [int]$Settings.voiceVolume } else { $volume }
@@ -95,18 +90,10 @@ function Test-ChimeQuietHours {
     return $Time -ge $Start -and $Time -lt $End
 }
 
-function Test-ChimePresentationActive($Settings) {
-    if (-not $Settings.presentation) { return $false }
-    # A manual session, including older profiles, stays private until explicitly ended.
-    $until = $Settings.presentationUntil
-    if ($until -isnot [long] -and $until -isnot [int]) { return $true }
-    return $until -le 0 -or $until -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-}
-
 function Get-ChimeMode {
     param($Settings, $Profile, [string]$Kind)
 
-    if ($Settings.mode -eq 'silent' -or (Test-ChimePresentationActive $Settings)) { return 'silent' }
+    if ($Settings.mode -eq 'silent') { return 'silent' }
     $now = [DateTimeOffset]::Now
     $until = 0L
     if ($Kind -eq 'complete' -and [long]::TryParse([string]$Profile.muteUntil, [ref]$until) -and

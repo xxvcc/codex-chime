@@ -5,6 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
 const { createCollector } = require('./collector');
+const { extensionTurnLogs } = require('./runtime');
 const { hookState } = require('./approvals');
 const { uuid } = require('./storage');
 const { bundledCodex } = require(fs.existsSync(path.join(__dirname, 'hooks.js')) ? './hooks' : '../hooks');
@@ -32,10 +33,12 @@ function activate(context) {
             !uuid.test(request.clientId) || !uuid.test(request.windowId) || !uuid.test(request.token) ||
             typeof request.enabled !== 'boolean') return { reason: 'unsupported' };
         disconnect();
-        if (!request.enabled) return { protocol: 1, status: 'off' };
+        // Report startup problems separately from incompatible collector versions.
+        const capabilities = { protocol: 1, vscodeOnly: true, turnVerified: true };
+        if (!request.enabled) return { ...capabilities, status: 'off' };
         const folders = vscode.workspace.workspaceFolders || [];
         if (folders.some(folder => !['file', 'vscode-remote'].includes(folder.uri.scheme))) {
-            return { protocol: 1, status: 'error', reason: 'unsupported' };
+            return { ...capabilities, status: 'error', reason: 'unsupported' };
         }
         try {
             const codex = vscode.extensions.getExtension('openai.chatgpt');
@@ -43,11 +46,12 @@ function activate(context) {
                 home: codexHome(), folders: folders.map(folder => folder.uri.path),
                 clientId: request.clientId, token: request.token, enabled: request.enabled,
                 codex: !!codex, executable: bundledCodex(codex?.extensionPath),
+                turnLogs: () => extensionTurnLogs(context.logUri?.fsPath),
                 send: message => vscode.commands.executeCommand('codexChime.receiveRemote', message)
             });
             return { ...collector.handshake(), supportsHookTrust: true, supportsConsent: true };
         } catch (error) {
-            return { protocol: 1, status: 'error', reason: error.code === 'EACCES' ? 'permission' : 'storage' };
+            return { ...capabilities, status: 'error', reason: error.code === 'EACCES' ? 'permission' : 'storage' };
         }
     }
 
